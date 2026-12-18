@@ -110,6 +110,9 @@ async function requestJson(url, options = {}) {
     } catch {
       err.payload = null;
     }
+    if (res.status === 401 && !url.startsWith('/api/auth/') && typeof window !== 'undefined') {
+      window.dispatchEvent(new CustomEvent('riffle:unauthorized'));
+    }
     throw err;
   }
 
@@ -183,6 +186,74 @@ export async function getDeck({ mode = 'for-you', blogId = null } = {}) {
     }
     throw err;
   }
+}
+
+export async function getAuthStatus() {
+  return requestJson('/api/auth/status');
+}
+
+export async function setupAccount({ username, displayName = '', password }) {
+  return requestJson('/api/auth/setup', {
+    method: 'POST',
+    body: JSON.stringify({ username, displayName, password })
+  });
+}
+
+export async function loginAccount({ username, password }) {
+  return requestJson('/api/auth/login', {
+    method: 'POST',
+    body: JSON.stringify({ username, password })
+  });
+}
+
+export async function logoutAccount() {
+  return requestJson('/api/auth/logout', {
+    method: 'POST',
+    body: JSON.stringify({})
+  });
+}
+
+export async function logoutAllAccounts() {
+  return requestJson('/api/auth/logout-all', {
+    method: 'POST',
+    body: JSON.stringify({})
+  });
+}
+
+export async function changePassword({ currentPassword, newPassword }) {
+  return requestJson('/api/auth/password', {
+    method: 'POST',
+    body: JSON.stringify({ currentPassword, newPassword })
+  });
+}
+
+export async function listUsers() {
+  return requestJson('/api/users');
+}
+
+export async function createUser({ username, displayName = '', password, isAdmin = false }) {
+  return requestJson('/api/users', {
+    method: 'POST',
+    body: JSON.stringify({ username, displayName, password, isAdmin })
+  });
+}
+
+export async function deleteUser(userId) {
+  return requestJson(`/api/users/${encodeURIComponent(userId)}`, {
+    method: 'DELETE',
+    body: JSON.stringify({})
+  });
+}
+
+export async function clearSessionLocalState() {
+  try {
+    const keys = [];
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith('riffle_')) keys.push(key);
+    }
+    keys.forEach((key) => localStorage.removeItem(key));
+  } catch {}
 }
 
 export async function getArticle(articleId) {

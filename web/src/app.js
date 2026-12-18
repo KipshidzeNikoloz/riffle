@@ -13,7 +13,14 @@ import {
   flushPendingEvents,
   flushOfflineTaste,
   hasPendingOfflineChanges,
-  searchArticles
+  searchArticles,
+  getAuthStatus,
+  setupAccount,
+  loginAccount,
+  logoutAccount,
+  logoutAllAccounts,
+  createUser,
+  clearSessionLocalState
 } from './engine/api.js';
 import { paginateArticle } from './engine/paginator.js';
 import { attachGestures } from './ui/gestures.js';
@@ -151,6 +158,13 @@ const sessionEmitted = new Map(); // articleId -> Set(signal)
 const dismissedSessionIds = new Set();
 const pendingSeenRequests = new Set();
 let endOfDeckFetchInFlight = false;
+
+// Auth state
+const AUTH_USER_CACHE_KEY = 'riffle_auth_user_v1';
+let authState = { checked: false, needsSetup: false, user: null };
+let authView = null; // 'setup' | 'login' | null
+let authError = '';
+let authBusy = false;
 
 // Overlays
 let readerState = null; // { articleId, resumeAnchorId, openedAt, loading, restoreRatio, restored }
@@ -959,6 +973,8 @@ async function initApp() {
     history.replaceState({ riffleLayer: 'base' }, '');
   } catch {}
   applyThemeAndReaderVars();
+  const authReady = await initializeAuth();
+  if (!authReady) return;
   renderOnboarding();
   if (state.onboardingComplete) {
     renderStream();
@@ -2433,7 +2449,204 @@ async function refreshSavedShelf() {
 /* ============================================================
    RENDERERS (TARGETED MOUNTS)
    ============================================================ */
+function readCachedAuthUser() {
+  try {
+    const raw = localStorage.getItem(AUTH_USER_CACHE_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed && typeof parsed === 'object' && parsed.id ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function cacheAuthUser(user) {
+  try {
+    if (user) localStorage.setItem(AUTH_USER_CACHE_KEY, JSON.stringify(user));
+    else localStorage.removeItem(AUTH_USER_CACHE_KEY);
+  } catch {}
+}
+
+function renderAuthScreen(mode = 'login') {
+  authView = mode === 'setup' ? 'setup' : 'login';
+  const isSetup = authView === 'setup';
+  readerState = null;
+  savedShelfOpen = false;
+  tuneDrawerOpen = false;
+  moreSheetArticleId = null;
+  searchOpen = false;
+  readerMount.innerHTML = '';
+  sheetMount.innerHTML = '';
+  streamMount.hidden = true;
+  onboardingMount.hidden = false;
+  onboardingMount.innerHTML = `
+    <main class="onboarding-shell auth-shell">
+      <section class="onboarding-card auth-card" aria-labelledby="auth-title">
+        <div class="brand-wordmark">Riffle</div>
+        <div>
+          <h1 id="auth-title" class="onboarding-title">${
+            isSetup ? 'Set up Riffle' : 'Welcome back'
+          }</h1>
+          <p class="onboarding-sub">${
+            isSetup
+              ? 'Create the first admin account for this self-hosted instance.'
+              : 'Sign in to your reading stream.'
+          }</p>
+        </div>
+        <form id="auth-form" class="auth-form" data-auth-mode="${authView}" novalidate>
+          <label class="auth-field">
+            <span>Username</span>
+            <input
+              id="auth-username"
+              name="username"
+              type="text"
+              autocomplete="username"
+              required
+              minlength="2"
+              maxlength="32"
+              pattern="[A-Za-z0-9_.-]+"
+            />
+          </label>
+          ${
+            isSetup
+              ? `<label class="auth-field">
+                   <span>Display name (optional)</span>
+                   <input id="auth-display-name" name="displayName" type="text" autocomplete="name" maxlength="80" />
+                 </label>`
+              : ''
+          }
+          <label class="auth-field">
+            <span>Password</span>
+            <input
+              id="auth-password"
+              name="password"
+              type="password"
+              autocomplete="${isSetup ? 'new-password' : 'current-password'}"
+              required
+              minlength="8"
+              maxlength="128"
+            />
+          </label>
+          ${
+            isSetup
+              ? `<label class="auth-field">
+                   <span>Confirm password</span>
+                   <input id="auth-confirm" name="confirm" type="password" autocomplete="new-password" required minlength="8" maxlength="128" />
+                 </label>`
+              : ''
+          }
+          <p id="auth-error" class="auth-error" role="alert" ${authError ? '' : 'hidden'}>${esc(authError)}</p>
+          <button type="submit" class="btn-primary auth-submit" ${authBusy ? 'disabled' : ''}>
+            ${isSetup ? 'Create admin account' : 'Sign in'}
+          </button>
+        </form>
+        <p class="auth-footnote">Self-hosted instance. Your reading profile stays on this server.</p>
+      </section>
+    </main>
+  `;
+  requestAnimationFrame(() => {
+    const input = document.getElementById('auth-username');
+    if (input instanceof HTMLInputElement) input.focus({ preventScroll: true });
+  });
+}
+
+function showAuthError(message) {
+  authError = message || '';
+  const el = document.getElementById('auth-error');
+  if (el) {
+    el.textContent = authError;
+    el.hidden = !authError;
+  }
+}
+
+async function handleAuthSubmit(event) {
+  event.preventDefault();
+  if (authBusy) return;
+  const form = event.target;
+  if (!(form instanceof HTMLFormElement) || form.id !== 'auth-form') return;
+  const mode = form.getAttribute('data-auth-mode') === 'setup' ? 'setup' : 'login';
+  const username = document.getElementById('auth-username')?.value?.trim() || '';
+  const password = document.getElementById('auth-password')?.value || '';
+  const displayName = document.getElementById('auth-display-name')?.value?.trim() || '';
+  const confirm = document.getElementById('auth-confirm')?.value || '';
+  if (!username || !password) {
+    showAuthError('Enter your username and password.');
+    return;
+  }
+  if (mode === 'setup') {
+    if (password.length < 8) {
+      showAuthError('Password must be at least 8 characters.');
+      return;
+    }
+    if (password !== confirm) {
+      showAuthError('Passwords do not match.');
+      return;
+    }
+  }
+  authBusy = true;
+  authError = '';
+  showAuthError('');
+  const submitBtn = form.querySelector('button[type="submit"]');
+  if (submitBtn instanceof HTMLButtonElement) submitBtn.disabled = true;
+  try {
+    const result =
+      mode === 'setup'
+        ? await setupAccount({ username, displayName, password })
+        : await loginAccount({ username, password });
+    if (result?.user) cacheAuthUser(result.user);
+    await clearSessionLocalState();
+    window.location.reload();
+  } catch (err) {
+    authBusy = false;
+    if (submitBtn instanceof HTMLButtonElement) submitBtn.disabled = false;
+    showAuthError(err?.payload?.error || 'Could not sign in. Please try again.');
+  }
+}
+
+async function initializeAuth() {
+  try {
+    const status = await getAuthStatus();
+    authState.checked = true;
+    authState.needsSetup = Boolean(status?.needsSetup);
+    authState.user = status?.authenticated ? status.user : null;
+    if (authState.needsSetup) {
+      authView = 'setup';
+      renderAuthScreen('setup');
+      return false;
+    }
+    if (!authState.user) {
+      authView = 'login';
+      renderAuthScreen('login');
+      return false;
+    }
+    authView = null;
+    authError = '';
+    cacheAuthUser(authState.user);
+    return true;
+  } catch (err) {
+    const cached = readCachedAuthUser();
+    if (cached && !err?.status) {
+      // Server unreachable: allow cached offline reading for the last signed-in user.
+      authState.checked = true;
+      authState.user = cached;
+      authState.needsSetup = false;
+      authView = null;
+      isOffline = true;
+      return true;
+    }
+    authState.checked = true;
+    authState.needsSetup = false;
+    authState.user = null;
+    authError = err?.status ? 'Session check failed. Please sign in.' : 'Cannot reach Riffle server.';
+    renderAuthScreen('login');
+    return false;
+  }
+}
+
 function renderOnboarding() {
+  if (authView || !authState.user) {
+    renderAuthScreen(authView || 'login');
+    return;
+  }
   if (state.onboardingComplete) {
     onboardingMount.hidden = true;
     onboardingMount.innerHTML = '';
@@ -2453,7 +2666,7 @@ function renderOnboarding() {
         <div class="brand-wordmark">Riffle</div>
         <div>
           <h1 id="onboarding-title" class="onboarding-title">What are you curious about right now?</h1>
-          <p class="onboarding-sub">Pick 3 or more genres to shape your stream. Zero login, zero unread counters.</p>
+          <p class="onboarding-sub">Pick 3 or more genres to shape your stream. Zero unread counters.</p>
         </div>
 
         <div class="topic-grid" role="group" aria-label="Interest topics">
@@ -3113,6 +3326,10 @@ function renderRiverPanel() {
 }
 
 function renderStream() {
+  if (authView || !authState.user) {
+    renderAuthScreen(authView || 'login');
+    return;
+  }
   if (!state.onboardingComplete) {
     stopFirstBootPolling();
     onboardingMount.hidden = true;
@@ -4221,6 +4438,42 @@ function renderSheetInner() {
                 ${syncing ? 'Syncing…' : 'Refresh feeds now'}
               </button>
             </div>
+
+            <div class="tune-box account-box">
+              <strong>Account</strong>
+              <div class="list-row-sub">Signed in as ${esc(authState.user?.username || '')}${
+                authState.user?.displayName && authState.user.displayName !== authState.user.username
+                  ? ` (${esc(authState.user.displayName)})`
+                  : ''
+              }</div>
+              <div class="account-actions">
+                <button type="button" class="btn-secondary" data-action="logout">Log out</button>
+                <button type="button" class="btn-secondary" data-action="logout-all">Log out everywhere</button>
+              </div>
+              ${
+                authState.user?.isAdmin
+                  ? `<details class="auth-admin-details">
+                       <summary>Create another account</summary>
+                       <div class="auth-admin-form">
+                         <label class="auth-field">
+                           <span>Username</span>
+                           <input id="new-user-username" type="text" autocomplete="off" minlength="2" maxlength="32" />
+                         </label>
+                         <label class="auth-field">
+                           <span>Display name (optional)</span>
+                           <input id="new-user-display" type="text" autocomplete="off" maxlength="80" />
+                         </label>
+                         <label class="auth-field">
+                           <span>Password</span>
+                           <input id="new-user-password" type="password" autocomplete="new-password" minlength="8" maxlength="128" />
+                         </label>
+                         <button type="button" class="btn-secondary" data-action="create-user">Create account</button>
+                         <p id="auth-admin-status" class="list-row-sub" role="status"></p>
+                       </div>
+                     </details>`
+                  : ''
+              }
+            </div>
           </div>
         </section>
       </div>
@@ -4696,6 +4949,40 @@ appEl.addEventListener('click', async (e) => {
       });
       break;
     }
+    case 'logout':
+    case 'logout-all': {
+      try {
+        if (action === 'logout-all') await logoutAllAccounts();
+        else await logoutAccount();
+      } catch {}
+      cacheAuthUser(null);
+      authState.user = null;
+      authView = 'login';
+      await clearSessionLocalState();
+      window.location.reload();
+      break;
+    }
+    case 'create-user': {
+      const username = document.getElementById('new-user-username')?.value?.trim() || '';
+      const displayName = document.getElementById('new-user-display')?.value?.trim() || '';
+      const password = document.getElementById('new-user-password')?.value || '';
+      const statusEl = document.getElementById('auth-admin-status');
+      if (!username || password.length < 8) {
+        if (statusEl) statusEl.textContent = 'Enter a username and password of at least 8 characters.';
+        break;
+      }
+      try {
+        const res = await createUser({ username, displayName, password });
+        if (statusEl) statusEl.textContent = `Created account ${res?.user?.username || username}.`;
+        ['new-user-username', 'new-user-display', 'new-user-password'].forEach((id) => {
+          const input = document.getElementById(id);
+          if (input instanceof HTMLInputElement) input.value = '';
+        });
+      } catch (err) {
+        if (statusEl) statusEl.textContent = err?.payload?.error || 'Could not create account.';
+      }
+      break;
+    }
     case 'refresh-feeds':
       await startManualRefresh();
       break;
@@ -4795,6 +5082,17 @@ window.addEventListener('resize', () => {
     }
   }, 150);
 });
+
+window.addEventListener('riffle:unauthorized', () => {
+  if (authView) return;
+  cacheAuthUser(null);
+  authState.user = null;
+  authError = 'Your session expired. Please sign in again.';
+  renderAuthScreen('login');
+  syncBackgroundInert();
+});
+
+onboardingMount.addEventListener('submit', handleAuthSubmit);
 
 attachGestures({
   getStageEl: () => document.getElementById('card-stage'),
