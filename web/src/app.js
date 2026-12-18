@@ -1216,6 +1216,23 @@ function syncCarouselChrome(newIdx, card, slides) {
 
   const contentTotal = slides.filter((s) => s.kind === 'content').length;
   const activeSlide = clamped === 0 ? null : slides[clamped - 1];
+
+  const rail = document.querySelector('#card-stage .slide-rail');
+  if (rail) {
+    const slideKind = activeSlide?.kind;
+    let railLabel = `Page ${clamped + 1} of ${maxIdx + 1}`;
+    if (clamped === 0) railLabel = 'Cover page';
+    else if (slideKind === 'outtro') railLabel = 'Finished page';
+    else if (slideKind === 'reader-handoff') railLabel = 'Continue reading page';
+    const ratio = maxIdx > 0 ? (clamped / maxIdx) * 100 : 0;
+    rail.setAttribute('aria-valuenow', String(clamped + 1));
+    rail.setAttribute('aria-valuetext', railLabel);
+    const fill = rail.querySelector('.slide-rail-fill');
+    const thumb = rail.querySelector('.slide-rail-thumb');
+    if (fill) fill.style.width = `${ratio.toFixed(2)}%`;
+    if (thumb) thumb.style.left = `${ratio.toFixed(2)}%`;
+  }
+
   const pad2 = (n) => String(n).padStart(2, '0');
   const totalSlides = maxIdx + 1;
   const counterLabel =
@@ -3693,11 +3710,32 @@ function renderStream() {
     return `Page ${idx + 1} of ${totalSlides}`;
   };
 
-  const slideBars = Array.from({ length: totalSlides }, (_, idx) => {
-    const cls = idx < slideIndex ? 'is-done' : idx === slideIndex ? 'is-active' : '';
-    const currentAttr = idx === slideIndex ? ' aria-current="step"' : '';
-    return `<button type="button" class="slide-bar ${cls}" data-action="go-to-slide" data-slide-index="${idx}" aria-label="${esc(slideLabelFor(idx))}"${currentAttr}><span class="slide-bar-track" aria-hidden="true"></span></button>`;
-  }).join('');
+  const useContinuousRail = totalSlides > 8;
+  const progressRatio = totalSlides > 1 ? (slideIndex / (totalSlides - 1)) * 100 : 0;
+  const currentSlideLabel = slideLabelFor(slideIndex);
+  const slideBars = useContinuousRail
+    ? `<div
+         class="slide-rail"
+         data-slide-rail="true"
+         data-no-drag="true"
+         role="slider"
+         tabindex="0"
+         aria-label="Article progress"
+         aria-valuemin="1"
+         aria-valuemax="${totalSlides}"
+         aria-valuenow="${slideIndex + 1}"
+         aria-valuetext="${esc(currentSlideLabel)}"
+       >
+         <span class="slide-rail-track" aria-hidden="true">
+           <span class="slide-rail-fill" style="width: ${progressRatio.toFixed(2)}%"></span>
+           <span class="slide-rail-thumb" style="left: ${progressRatio.toFixed(2)}%"></span>
+         </span>
+       </div>`
+    : Array.from({ length: totalSlides }, (_, idx) => {
+        const cls = idx < slideIndex ? 'is-done' : idx === slideIndex ? 'is-active' : '';
+        const currentAttr = idx === slideIndex ? ' aria-current="step"' : '';
+        return `<button type="button" class="slide-bar ${cls}" data-action="go-to-slide" data-slide-index="${idx}" aria-label="${esc(slideLabelFor(idx))}"${currentAttr}><span class="slide-bar-track" aria-hidden="true"></span></button>`;
+      }).join('');
 
   const postAnimClass =
     pendingAnim === 'post-next' ? 'anim-post-next' : pendingAnim === 'post-prev' ? 'anim-post-prev' : '';
@@ -3760,7 +3798,7 @@ function renderStream() {
               </div>
 
               <div class="card-progress-row" role="group" aria-label="Article pages">
-                <div class="slide-bars">${slideBars}</div>
+                <div class="slide-bars ${useContinuousRail ? 'is-continuous' : ''}">${slideBars}</div>
               </div>
             </article>
 
@@ -5265,6 +5303,73 @@ if (window.visualViewport) {
   window.visualViewport.addEventListener('resize', syncSearchViewportHeight);
   window.visualViewport.addEventListener('scroll', syncSearchViewportHeight);
 }
+
+let slideRailDragging = false;
+
+function seekFromSlideRail(clientX, rail) {
+  if (!rail) return;
+  const card = currentCard();
+  if (!card) return;
+  const rect = rail.getBoundingClientRect();
+  if (rect.width <= 0) return;
+  const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  const slides = getSlidesForCard(card, getCachedSlideLayout());
+  const target = Math.round(ratio * slides.length);
+  if (target === slideIndex) return;
+  scrollToSlide(target);
+  announce(target === 0 ? 'Cover' : `Page ${target} of ${slides.length}`);
+}
+
+appEl.addEventListener('pointerdown', (e) => {
+  const rail = e.target.closest?.('[data-slide-rail]');
+  if (!rail) return;
+  e.preventDefault();
+  slideRailDragging = true;
+  try {
+    rail.setPointerCapture?.(e.pointerId);
+  } catch {}
+  seekFromSlideRail(e.clientX, rail);
+});
+
+appEl.addEventListener('pointermove', (e) => {
+  if (!slideRailDragging) return;
+  const rail = document.querySelector('#card-stage [data-slide-rail]');
+  if (rail) seekFromSlideRail(e.clientX, rail);
+});
+
+document.addEventListener('pointerup', () => {
+  slideRailDragging = false;
+});
+
+document.addEventListener('pointercancel', () => {
+  slideRailDragging = false;
+});
+
+appEl.addEventListener('keydown', (e) => {
+  const rail = e.target.closest?.('[data-slide-rail]');
+  if (!rail) return;
+  const card = currentCard();
+  if (!card) return;
+  const slides = getSlidesForCard(card, getCachedSlideLayout());
+  const maxIdx = slides.length;
+  let target = null;
+  if (e.key === 'ArrowRight' || e.key === 'ArrowUp' || e.key === 'PageDown') {
+    target = Math.min(maxIdx, slideIndex + 1);
+  } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown' || e.key === 'PageUp') {
+    target = Math.max(0, slideIndex - 1);
+  } else if (e.key === 'Home') {
+    target = 0;
+  } else if (e.key === 'End') {
+    target = maxIdx;
+  }
+  if (target === null) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (target !== slideIndex) {
+    scrollToSlide(target);
+    announce(target === 0 ? 'Cover' : `Page ${target} of ${slides.length}`);
+  }
+});
 
 window.addEventListener('riffle:unauthorized', () => {
   if (authView) return;
