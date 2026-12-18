@@ -798,6 +798,66 @@ async def api_saved(request: Request) -> JSONResponse:
     return JSONResponse({"items": items})
 
 
+async def api_highlights(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user_id = int(request.state.user["id"])
+    article_id = (request.query_params.get("articleId") or "").strip() or None
+    return JSONResponse({"items": database.list_highlights(user_id, article_id)})
+
+
+async def api_highlight_create(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user_id = int(request.state.user["id"])
+    payload = await _json_object(request)
+    if payload is None:
+        return JSONResponse({"error": "JSON body must be an object"}, status_code=400)
+    article_id = payload.get("articleId")
+    quote = payload.get("quote")
+    if not isinstance(article_id, str) or not article_id.strip():
+        return JSONResponse({"error": "articleId is required"}, status_code=400)
+    if not isinstance(quote, str) or not quote.strip():
+        return JSONResponse({"error": "quote is required"}, status_code=400)
+    if len(quote.strip()) > 2000:
+        return JSONResponse({"error": "quote is too long"}, status_code=400)
+    for field, limit in (("prefix", 400), ("suffix", 400), ("note", 1000)):
+        value = payload.get(field, "")
+        if value is not None and not isinstance(value, str):
+            return JSONResponse({"error": f"{field} must be a string"}, status_code=400)
+        if isinstance(value, str) and len(value) > limit:
+            return JSONResponse({"error": f"{field} is too long"}, status_code=400)
+
+    article = database.get_article(article_id.strip())
+    if not article:
+        return JSONResponse({"error": "Article not found"}, status_code=404)
+    feed = database.get_feed(article["feedId"])
+    if feed and feed.get("ownerUserId") is not None and int(feed["ownerUserId"]) != user_id:
+        return JSONResponse({"error": "Article not found"}, status_code=404)
+
+    try:
+        highlight = database.create_highlight(
+            user_id,
+            article["id"],
+            quote,
+            prefix=payload.get("prefix") or "",
+            suffix=payload.get("suffix") or "",
+            note=payload.get("note") or "",
+        )
+    except ValueError as exc:
+        if str(exc) == "article_not_found":
+            return JSONResponse({"error": "Article not found"}, status_code=404)
+        return JSONResponse({"error": "Invalid highlight"}, status_code=400)
+    return JSONResponse({"highlight": highlight}, status_code=201)
+
+
+async def api_highlight_delete(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user_id = int(request.state.user["id"])
+    highlight_id = request.path_params.get("highlight_id", "")
+    if not database.delete_highlight(user_id, highlight_id):
+        return JSONResponse({"error": "Highlight not found"}, status_code=404)
+    return JSONResponse({"ok": True})
+
+
 async def api_opml_import(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
     sync_mgr: worker.SyncManager = request.app.state.sync_manager
@@ -979,6 +1039,9 @@ routes = [
     Route("/api/events", api_events, methods=["POST"]),
     Route("/api/taste", api_put_taste, methods=["PUT"]),
     Route("/api/saved", api_saved, methods=["GET"]),
+    Route("/api/highlights", api_highlights, methods=["GET"]),
+    Route("/api/highlights", api_highlight_create, methods=["POST"]),
+    Route("/api/highlights/{highlight_id}", api_highlight_delete, methods=["DELETE"]),
     Route("/api/opml/import", api_opml_import, methods=["POST"]),
     Route("/api/opml/export", api_opml_export, methods=["GET"]),
     Route("/api/status", api_status, methods=["GET"]),
