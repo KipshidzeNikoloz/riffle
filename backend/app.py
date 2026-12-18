@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import base64
 from contextlib import asynccontextmanager, suppress
+from datetime import datetime, timezone
 import json
 import logging
 import os
@@ -214,6 +215,7 @@ _PUBLIC_API_PATHS = frozenset({
     "/api/auth/login",
     "/api/auth/logout",
     "/api/health",
+    "/api/ready",
 })
 
 
@@ -539,6 +541,18 @@ async def api_health(request: Request) -> JSONResponse:
     try:
         database.get_schema_version()
         return JSONResponse({"status": "ok"})
+    except Exception:
+        return JSONResponse({"status": "error"}, status_code=503)
+
+
+async def api_ready(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    try:
+        version = database.get_schema_version()
+        database.count_articles()
+        if version < db_mod.SCHEMA_VERSION:
+            return JSONResponse({"status": "migrating"}, status_code=503)
+        return JSONResponse({"status": "ready"})
     except Exception:
         return JSONResponse({"status": "error"}, status_code=503)
 
@@ -1198,6 +1212,35 @@ async def api_put_taste(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True, "taste": taste})
 
 
+async def api_export(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user_id = int(request.state.user["id"])
+    user = database.get_user(user_id)
+    taste = _merged_taste(database, user_id)
+    feeds = database.get_feeds(user_id=user_id)
+    imported_feeds = [
+        feed
+        for feed in feeds
+        if feed.get("sourceTier") == "imported"
+        and feed.get("ownerUserId") is not None
+        and int(feed["ownerUserId"]) == user_id
+        and feed.get("status") != "removed"
+    ]
+    payload = {
+        "schemaVersion": db_mod.SCHEMA_VERSION,
+        "exportedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+        "user": user,
+        "taste": taste,
+        "saved": database.get_saved_rows(user_id),
+        "highlights": database.list_highlights(user_id),
+        "importedFeeds": imported_feeds,
+    }
+    return JSONResponse(
+        payload,
+        headers={"Content-Disposition": 'attachment; filename="riffle-export.json"'},
+    )
+
+
 async def api_saved(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
     user_id = int(request.state.user["id"])
@@ -1513,6 +1556,7 @@ async def api_sync_refresh(request: Request) -> JSONResponse:
 
 routes = [
     Route("/api/health", api_health, methods=["GET"]),
+    Route("/api/ready", api_ready, methods=["GET"]),
     Route("/api/auth/status", api_auth_status, methods=["GET"]),
     Route("/api/auth/setup", api_auth_setup, methods=["POST"]),
     Route("/api/auth/login", api_auth_login, methods=["POST"]),
@@ -1535,6 +1579,7 @@ routes = [
     Route("/api/events", api_events, methods=["POST"]),
     Route("/api/taste", api_put_taste, methods=["PUT"]),
     Route("/api/saved", api_saved, methods=["GET"]),
+    Route("/api/export", api_export, methods=["GET"]),
     Route("/api/highlights", api_highlights, methods=["GET"]),
     Route("/api/highlights", api_highlight_create, methods=["POST"]),
     Route("/api/highlights/{highlight_id}", api_highlight_delete, methods=["DELETE"]),

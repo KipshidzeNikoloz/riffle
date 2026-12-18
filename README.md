@@ -70,7 +70,19 @@ The example `docker-compose.yml` pulls `ghcr.io/kipshidzenikoloz/riffle:latest`,
 docker compose pull && docker compose up -d
 ```
 
-To build from source instead, run `docker build -t riffle:local .` and set `image: riffle:local` in the compose file. Published images also carry branch, commit-SHA, and semver tags.
+To build from source instead, run `docker build -t riffle:local .` and set `image: riffle:local` in the compose file. Published images also carry branch, commit-SHA, and semver tags. The image includes a healthcheck against `/api/health`; `/api/ready` additionally reports database readiness/schema state.
+
+### Backup, Restore & Data Export
+
+SQLite runs in WAL mode, so use SQLite’s online backup API (or stop the container before copying) instead of copying only `riffle.db` while it is live. From the running container:
+
+```bash
+docker compose exec riffle python -c "import sqlite3; src=sqlite3.connect('/data/riffle.db'); dst=sqlite3.connect('/data/riffle-backup.db'); src.backup(dst); dst.close(); src.close()"
+```
+
+To restore: stop the service, replace `data/riffle.db` with the backup, delete stale `data/riffle.db-wal` and `data/riffle.db-shm` files, then start the service again. Keep backups when using `docker compose down` so volumes remain intact.
+
+Per-user data (profile, taste, saved rows/snapshots, highlights, and imported feed metadata) can be downloaded as JSON from **Tune → Account → Export my data** or `GET /api/export` while signed in.
 
 ### Run Backend Tests
 

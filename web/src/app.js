@@ -5828,6 +5828,7 @@ function renderSheetInner() {
               <div class="account-actions">
                 <button type="button" class="btn-secondary" data-action="logout">Log out</button>
                 <button type="button" class="btn-secondary" data-action="logout-all">Log out everywhere</button>
+                <a class="btn-secondary" href="/api/export" download="riffle-export.json">Export my data</a>
               </div>
               ${
                 authState.user?.isAdmin

@@ -1,0 +1,105 @@
+from starlette.testclient import TestClient
+
+from backend import app as app_mod
+
+
+def _configure(tmp_path, monkeypatch):
+    monkeypatch.setenv("RIFFLE_DISABLE_STARTUP_SYNC", "1")
+    monkeypatch.setattr(app_mod.config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(app_mod.config, "DB_PATH", tmp_path / "riffle.db")
+
+
+def test_user_export_readiness_and_scoping(tmp_path, monkeypatch):
+    _configure(tmp_path, monkeypatch)
+    with TestClient(app_mod.app) as client:
+        headers = {"Origin": "http://testserver", "Content-Type": "application/json"}
+        assert client.get("/api/ready").status_code == 200
+        assert client.get("/api/ready").json() == {"status": "ready"}
+        assert client.get("/api/export").status_code == 401
+        assert (
+            client.post(
+                "/api/auth/setup",
+                json={"username": "admin", "password": "test-password-123"},
+                headers=headers,
+            ).status_code
+            == 200
+        )
+        database = app_mod.app.state.db
+        feed = database.get_feeds()[0]
+        database.upsert_article(
+            {
+                "id": "art-export-1",
+                "feedId": feed["id"],
+                "externalId": "export-1",
+                "canonicalUrl": "https://example.org/export-1",
+                "title": "Exportable Article",
+                "author": "Author",
+                "publishedAt": "2026-12-16T10:00:00Z",
+                "wordCount": 180,
+                "estimatedReadMinutes": 2,
+                "isEvergreen": True,
+                "topics": feed["topics"],
+            }
+        )
+        assert (
+            client.post(
+                "/api/events", json={"articleId": "art-export-1", "signal": "save"}, headers=headers
+            ).status_code
+            == 200
+        )
+        assert (
+            client.post(
+                "/api/highlights",
+                json={"articleId": "art-export-1", "quote": "Export quote", "note": "Keep this"},
+                headers=headers,
+            ).status_code
+            == 201
+        )
+        database.upsert_feed(
+            {
+                "id": "feed-export-admin",
+                "title": "Admin Import",
+                "domain": "admin.example",
+                "feedUrl": "https://admin.example/feed.xml",
+                "siteUrl": "https://admin.example",
+                "sourceTier": "imported",
+                "ownerUserId": 1,
+            }
+        )
+        bob = client.post(
+            "/api/users",
+            json={"username": "bob", "password": "bob-password-123"},
+            headers=headers,
+        ).json()["user"]
+        database.upsert_feed(
+            {
+                "id": "feed-export-bob",
+                "title": "Bob Import",
+                "domain": "bob.example",
+                "feedUrl": "https://bob.example/feed.xml",
+                "siteUrl": "https://bob.example",
+                "sourceTier": "imported",
+                "ownerUserId": bob["id"],
+            }
+        )
+
+        exported = client.get("/api/export")
+        assert exported.status_code == 200
+        assert "attachment" in exported.headers.get("content-disposition", "")
+        payload = exported.json()
+        assert payload["schemaVersion"] == app_mod.db_mod.SCHEMA_VERSION
+        assert payload["exportedAt"].endswith("Z")
+        assert payload["user"]["username"] == "admin"
+        assert "passwordHash" not in payload["user"]
+        assert "password" not in str(payload["user"]).lower()
+        assert payload["taste"]["theme"] in ("light", "dark")
+        assert [row["articleId"] for row in payload["saved"]] == ["art-export-1"]
+        assert payload["saved"][0]["snapshot"]["title"] == "Exportable Article"
+        assert [h["quote"] for h in payload["highlights"]] == ["Export quote"]
+        assert [f["id"] for f in payload["importedFeeds"]] == ["feed-export-admin"]
+
+        # Readiness fails while the schema is behind.
+        monkeypatch.setattr(database, "get_schema_version", lambda: 1)
+        not_ready = client.get("/api/ready")
+        assert not_ready.status_code == 503
+        assert not_ready.json() == {"status": "migrating"}
