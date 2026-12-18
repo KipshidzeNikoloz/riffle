@@ -1,0 +1,201 @@
+from starlette.testclient import TestClient
+
+from backend import app as app_mod
+
+
+def _configure(tmp_path, monkeypatch):
+    monkeypatch.setenv("RIFFLE_DISABLE_STARTUP_SYNC", "1")
+    monkeypatch.setattr(app_mod.config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(app_mod.config, "DB_PATH", tmp_path / "riffle.db")
+
+
+def _seed_article(database):
+    feed = database.get_feeds()[0]
+    database.upsert_article(
+        {
+            "id": "art-auth-test",
+            "feedId": feed["id"],
+            "externalId": "auth-test",
+            "canonicalUrl": "https://example.org/auth-test",
+            "title": "Auth Test Article",
+            "author": "Author",
+            "publishedAt": "2026-12-16T10:00:00Z",
+            "wordCount": 200,
+            "estimatedReadMinutes": 2,
+            "topics": feed["topics"],
+            "isEvergreen": True,
+        }
+    )
+    return feed
+
+
+def test_auth_setup_login_session_policy_and_csrf(tmp_path, monkeypatch):
+    _configure(tmp_path, monkeypatch)
+    with TestClient(app_mod.app) as client:
+        headers = {"Origin": "http://testserver"}
+        status = client.get("/api/auth/status").json()
+        assert status["needsSetup"] is True
+        assert status["authenticated"] is False
+        assert client.get("/api/health").status_code == 200
+        assert client.get("/api/bootstrap").status_code == 401
+        assert client.post("/api/auth/setup", json={"username": "admin", "password": "short"}).status_code == 403
+
+        # Every mutating endpoint requires an Origin/Sec-Fetch-Site signal.
+        assert (
+            client.post(
+                "/api/auth/setup",
+                json={"username": "admin", "password": "test-password-123"},
+            ).status_code
+            == 403
+        )
+
+        setup = client.post(
+            "/api/auth/setup",
+            json={"username": "Admin", "displayName": "Owner", "password": "test-password-123"},
+            headers=headers,
+        )
+        assert setup.status_code == 200
+        assert setup.json()["user"]["username"] == "admin"
+        assert setup.json()["user"]["isAdmin"] is True
+        set_cookie = setup.headers.get("set-cookie", "")
+        assert "riffle_session=" in set_cookie
+        assert "HttpOnly" in set_cookie
+        assert "SameSite=lax" in set_cookie.lower() or "samesite=lax" in set_cookie.lower()
+        assert "Secure" not in set_cookie
+
+        status = client.get("/api/auth/status").json()
+        assert status["needsSetup"] is False
+        assert status["authenticated"] is True
+        assert status["user"]["username"] == "admin"
+        assert client.get("/api/bootstrap").status_code == 200
+
+        # Setup can only run once.
+        again = client.post(
+            "/api/auth/setup",
+            json={"username": "other", "password": "test-password-123"},
+            headers=headers,
+        )
+        assert again.status_code == 403
+
+        # Logout clears access; wrong password fails and eventually locks out.
+        out = client.post("/api/auth/logout", json={}, headers=headers)
+        assert out.status_code == 200
+        assert client.get("/api/bootstrap").status_code == 401
+        for _ in range(5):
+            bad = client.post(
+                "/api/auth/login",
+                json={"username": "admin", "password": "wrong-password"},
+                headers=headers,
+            )
+            assert bad.status_code == 401
+        locked = client.post(
+            "/api/auth/login",
+            json={"username": "admin", "password": "test-password-123"},
+            headers=headers,
+        )
+        assert locked.status_code == 429
+
+
+def test_multi_user_isolation_and_password_change(tmp_path, monkeypatch):
+    _configure(tmp_path, monkeypatch)
+    with TestClient(app_mod.app) as client:
+        headers = {"Origin": "http://testserver"}
+        setup = client.post(
+            "/api/auth/setup",
+            json={"username": "admin", "password": "test-password-123"},
+            headers=headers,
+        )
+        assert setup.status_code == 200
+        database = app_mod.app.state.db
+        feed = _seed_article(database)
+
+        created = client.post(
+            "/api/users",
+            json={"username": "bob", "displayName": "Bob", "password": "bob-password-123"},
+            headers=headers,
+        )
+        assert created.status_code == 201
+        bob = created.json()["user"]
+        assert bob["isAdmin"] is False
+        assert "password" not in str(bob).lower()
+
+        # Admin saves article.
+        save_admin = client.post(
+            "/api/events",
+            json={"articleId": "art-auth-test", "signal": "save"},
+            headers=headers,
+        )
+        assert save_admin.status_code == 200
+        assert client.get("/api/saved").json()["items"][0]["id"] == "art-auth-test"
+
+        # Switch to bob; bob has isolated taste and saved shelf.
+        client.post("/api/auth/logout", json={}, headers=headers)
+        login_bob = client.post(
+            "/api/auth/login",
+            json={"username": "BOB", "password": "bob-password-123"},
+            headers=headers,
+        )
+        assert login_bob.status_code == 200
+        assert client.get("/api/saved").json()["items"] == []
+        assert client.get("/api/bootstrap").json()["taste"]["savedIds"] == []
+        assert (
+            client.post(
+                "/api/users",
+                json={"username": "eve", "password": "eve-password-123"},
+                headers=headers,
+            ).status_code
+            == 403
+        )
+        bob_save = client.post(
+            "/api/events",
+            json={"articleId": "art-auth-test", "signal": "save"},
+            headers=headers,
+        )
+        assert bob_save.status_code == 200
+        assert bob_save.json()["taste"]["savedIds"] == ["art-auth-test"]
+
+        # Admin still has their own saved article.
+        client.post("/api/auth/logout", json={}, headers=headers)
+        client.post(
+            "/api/auth/login",
+            json={"username": "admin", "password": "test-password-123"},
+            headers=headers,
+        )
+        assert client.get("/api/saved").json()["items"][0]["id"] == "art-auth-test"
+        users = client.get("/api/users").json()["users"]
+        assert [u["username"] for u in users] == ["admin", "bob"]
+
+        wrong_current = client.post(
+            "/api/auth/password",
+            json={"currentPassword": "wrong", "newPassword": "new-password-123"},
+            headers=headers,
+        )
+        assert wrong_current.status_code == 403
+        changed = client.post(
+            "/api/auth/password",
+            json={"currentPassword": "test-password-123", "newPassword": "new-password-123"},
+            headers=headers,
+        )
+        assert changed.status_code == 200
+        client.post("/api/auth/logout", json={}, headers=headers)
+        assert (
+            client.post(
+                "/api/auth/login",
+                json={"username": "admin", "password": "test-password-123"},
+                headers=headers,
+            ).status_code
+            == 401
+        )
+        assert (
+            client.post(
+                "/api/auth/login",
+                json={"username": "admin", "password": "new-password-123"},
+                headers=headers,
+            ).status_code
+            == 200
+        )
+
+        # Admin can delete bob, but cannot delete themselves.
+        assert client.request("DELETE", f"/api/users/{bob['id']}", headers={**headers, "Content-Type": "application/json"}).status_code == 200
+        assert client.request("DELETE", "/api/users/1", headers={**headers, "Content-Type": "application/json"}).status_code == 400
+        assert feed["id"]

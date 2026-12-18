@@ -1,3 +1,4 @@
+from contextlib import contextmanager
 import sqlite3
 
 from starlette.testclient import TestClient
@@ -5,11 +6,19 @@ from starlette.testclient import TestClient
 from backend import app as app_mod, extractor, ranking
 
 
+@contextmanager
 def _make_client(tmp_path, monkeypatch):
     monkeypatch.setenv("RIFFLE_DISABLE_STARTUP_SYNC", "1")
     monkeypatch.setattr(app_mod.config, "DATA_DIR", tmp_path)
     monkeypatch.setattr(app_mod.config, "DB_PATH", tmp_path / "riffle.db")
-    return TestClient(app_mod.app)
+    with TestClient(app_mod.app) as client:
+        client.headers.update({"Origin": "http://testserver"})
+        setup = client.post(
+            "/api/auth/setup",
+            json={"username": "admin", "password": "test-password-123"},
+        )
+        assert setup.status_code == 200
+        yield client
 
 
 def _seed_article(
@@ -210,14 +219,14 @@ def test_opml_reimport_existing_curated_no_sync_and_muted_export(tmp_path, monke
         body = res.json()
         assert body["importedCount"] == 0
         assert body["feeds"] == []
-        assert database.get_taste().get("importedFeeds", []) == []
+        assert database.get_taste(1).get("importedFeeds", []) == []
         assert app_mod.app.state.sync_task is None
 
         target = curated[0]
-        taste = database.get_taste()
+        taste = database.get_taste(1)
         taste["mutedFeedIds"] = [target["id"]]
         taste["importedFeeds"] = [{"title": target["title"], "feedUrl": target["feedUrl"]}]
-        database.save_taste(taste)
+        database.save_taste(1, taste)
         exported = client.get("/api/opml/export")
         assert exported.status_code == 200
         exported_urls = {item["feedUrl"] for item in ranking.parse_opml(exported.text)}
@@ -257,9 +266,9 @@ def test_for_you_surfaces_older_unseen_article_past_seen_window(tmp_path, monkey
         finally:
             conn.close()
 
-        taste = database.get_taste()
+        taste = database.get_taste(1)
         taste["seenArticleIds"] = [f"art-seen-{i}" for i in range(410)]
-        database.save_taste(taste)
+        database.save_taste(1, taste)
 
         deck = client.get("/api/deck?mode=for-you&limit=24").json()["items"]
         assert any(item["id"] == "art-old-unseen" for item in deck)

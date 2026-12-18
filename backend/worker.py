@@ -142,14 +142,19 @@ def _row_to_feed_dict(row: Any) -> dict[str, Any]:
 
 async def _load_feeds(db: Any, limit: int) -> list[dict[str, Any]]:
     priority_topics: list[str] = []
-    get_taste_fn = getattr(db, "get_taste", None)
-    if callable(get_taste_fn):
-        try:
-            taste = await _maybe_await(get_taste_fn())
+    get_topics_fn = getattr(db, "get_all_selected_topics", None)
+    try:
+        if callable(get_topics_fn):
+            topics = await _maybe_await(get_topics_fn())
+            if isinstance(topics, list):
+                priority_topics = [str(t) for t in topics if isinstance(t, str)]
+        elif callable(getattr(db, "get_taste", None)):
+            # Legacy test doubles may still implement only get_taste().
+            taste = await _maybe_await(db.get_taste())
             if isinstance(taste, dict) and isinstance(taste.get("selectedTopics"), list):
                 priority_topics = [str(t) for t in taste["selectedTopics"] if isinstance(t, str)]
-        except Exception:
-            priority_topics = []
+    except Exception:
+        priority_topics = []
 
     for method_name in ("get_feeds_due_for_sync", "list_feeds_for_sync", "get_feeds", "list_feeds"):
         fn = getattr(db, method_name, None)
