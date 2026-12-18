@@ -181,6 +181,7 @@ let authBusy = false;
 // Overlays
 let readerState = null; // { articleId, resumeAnchorId, openedAt, loading, restoreRatio, restored }
 const READER_POSITIONS_KEY = 'riffle_reader_positions_v1';
+const PENDING_HIGHLIGHTS_KEY = 'riffle_pending_highlights_v1';
 const READER_POSITIONS_MAX = 200;
 let readerPositionSaveTimer = null;
 let aaPopoverOpen = false;
@@ -1221,6 +1222,9 @@ async function initApp() {
     } catch {}
     try {
       await flushOfflineTaste();
+    } catch {}
+    try {
+      await flushPendingHighlights();
     } catch {}
   }
 
@@ -2926,7 +2930,16 @@ function toggleSave(articleId) {
     }).catch(() => {});
   }
 
-  showToast(exists ? 'Removed from Saved' : 'Saved to your shelf');
+  if (exists) {
+    showToast('Removed from Saved', {
+      undoLabel: 'Undo',
+      onUndo: () => {
+        toggleSave(articleId);
+      }
+    });
+  } else {
+    showToast('Saved to your shelf');
+  }
   updateDockStates();
 
   if (readerState && readerState.articleId === articleId) {
@@ -2969,11 +2982,16 @@ async function toggleFollowBlog(feedId) {
   persistTastePatch({ followedFeedIds: nextFollowed }, { localOnly: true });
   invalidateStreamCaches(['following']);
 
-  showToast(
-    exists
-      ? `Unfollowed ${blog?.title || 'blog'}`
-      : `Following ${blog?.title || 'blog'}`
-  );
+  if (exists) {
+    showToast(`Unfollowed ${blog?.title || 'blog'}`, {
+      undoLabel: 'Undo',
+      onUndo: () => {
+        toggleFollowBlog(feedId).catch(() => {});
+      }
+    });
+  } else {
+    showToast(`Following ${blog?.title || 'blog'}`);
+  }
 
   if (wasPickerVisible) {
     // Keep the starter picker open while following multiple blogs; update in place.
@@ -5354,6 +5372,98 @@ document.addEventListener('pointerdown', (e) => {
   if (e.target?.closest?.('#reader-selection-bar')) e.preventDefault();
 });
 
+function loadPendingHighlights() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(PENDING_HIGHLIGHTS_KEY) || '[]');
+    return Array.isArray(parsed) ? parsed.filter((item) => item && item.tempId && item.articleId && item.quote) : [];
+  } catch {
+    return [];
+  }
+}
+
+function savePendingHighlights(items) {
+  try {
+    localStorage.setItem(PENDING_HIGHLIGHTS_KEY, JSON.stringify(Array.isArray(items) ? items : []));
+  } catch {}
+}
+
+function queuePendingHighlight(selection) {
+  const item = {
+    tempId: `pending-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+    articleId: selection.articleId,
+    quote: selection.quote,
+    prefix: selection.prefix || '',
+    suffix: selection.suffix || '',
+    note: selection.note || '',
+    blockId: selection.blockId || '',
+    createdAt: new Date().toISOString()
+  };
+  const queue = loadPendingHighlights();
+  queue.push(item);
+  savePendingHighlights(queue);
+  return item;
+}
+
+function pendingToHighlight(item) {
+  return {
+    id: item.tempId,
+    articleId: item.articleId,
+    quote: item.quote,
+    prefix: item.prefix || '',
+    suffix: item.suffix || '',
+    note: item.note || '',
+    blockId: item.blockId || '',
+    createdAt: item.createdAt,
+    pending: true
+  };
+}
+
+async function flushPendingHighlights() {
+  const queue = loadPendingHighlights();
+  if (queue.length === 0) return { flushed: 0 };
+  let flushed = 0;
+  while (queue.length > 0) {
+    const item = queue[0];
+    try {
+      await createHighlight({
+        articleId: item.articleId,
+        quote: item.quote,
+        prefix: item.prefix || '',
+        suffix: item.suffix || '',
+        note: item.note || '',
+        blockId: item.blockId || ''
+      });
+      queue.shift();
+      savePendingHighlights(queue);
+      flushed += 1;
+    } catch (err) {
+      if (!err?.status || err.status >= 500) break;
+      queue.shift();
+      savePendingHighlights(queue);
+    }
+  }
+  if (flushed > 0) {
+    if (readerState) refreshReaderHighlights(readerState.articleId);
+    showToast(
+      flushed === 1 ? 'Offline highlight synced' : `${flushed} offline highlights synced`
+    );
+  }
+  return { flushed };
+}
+
+function markArticleSavedLocally(articleId) {
+  if (!articleId || state.savedIds.includes(articleId)) return;
+  state = normalizeTaste({ ...state, savedIds: [articleId, ...state.savedIds] });
+  saveLocalTaste(state);
+  const saveBtn = document.getElementById('reader-save-btn');
+  if (saveBtn) {
+    saveBtn.classList.add('is-saved');
+    saveBtn.setAttribute('aria-pressed', 'true');
+    saveBtn.setAttribute('aria-label', 'Remove from Saved');
+    saveBtn.innerHTML = icon('bookmarkFilled', { size: 16 });
+  }
+}
+
 function renderReaderHighlightsHtml() {
   if (readerHighlightsError) {
     return `<p class="reader-highlights-state" role="alert">${esc(readerHighlightsError)}</p>`;
@@ -5474,7 +5584,10 @@ async function refreshReaderHighlights(articleId) {
   try {
     const items = await getHighlights(articleId);
     if (token !== readerHighlightsToken || readerState?.articleId !== articleId) return;
-    readerHighlights = Array.isArray(items) ? items : [];
+    const pending = loadPendingHighlights()
+      .filter((item) => item.articleId === articleId)
+      .map(pendingToHighlight);
+    readerHighlights = [...pending, ...(Array.isArray(items) ? items : [])];
   } catch {
     if (token !== readerHighlightsToken || readerState?.articleId !== articleId) return;
     readerHighlightsError = 'Highlights could not load.';
@@ -6618,6 +6731,9 @@ window.addEventListener('online', async () => {
     await flushOfflineTaste();
   } catch {}
   try {
+    await flushPendingHighlights();
+  } catch {}
+  try {
     const boot = await getBootstrap();
     ingestBootstrapPayload(boot);
     renderOnboarding();
@@ -7078,20 +7194,7 @@ appEl.addEventListener('click', async (e) => {
         const hl = res?.highlight;
         if (readerState?.articleId === selection.articleId && hl) {
           readerHighlights = [hl, ...readerHighlights.filter((item) => item.id !== hl.id)];
-          if (!state.savedIds.includes(selection.articleId)) {
-            state = normalizeTaste({
-              ...state,
-              savedIds: [selection.articleId, ...state.savedIds]
-            });
-            saveLocalTaste(state);
-          }
-          const saveBtn = document.getElementById('reader-save-btn');
-          if (saveBtn) {
-            saveBtn.classList.add('is-saved');
-            saveBtn.setAttribute('aria-pressed', 'true');
-            saveBtn.setAttribute('aria-label', 'Remove from Saved');
-            saveBtn.innerHTML = icon('bookmarkFilled', { size: 16 });
-          }
+          markArticleSavedLocally(selection.articleId);
           const savedList = savedItemsList;
           if (savedList.length > 0 && !savedList.some((item) => (item.id || item.articleId) === selection.articleId)) {
             const art = articleById.get(selection.articleId);
@@ -7109,8 +7212,21 @@ appEl.addEventListener('click', async (e) => {
         window.getSelection?.()?.removeAllRanges?.();
         hideHighlightSelectionBar();
       } catch (err) {
-        showToast(err?.status === 401 ? 'Sign in to save highlights' : 'Could not save highlight');
-        announce('Could not save highlight');
+        if (!err?.status && readerState?.articleId === selection.articleId) {
+          const pending = queuePendingHighlight(selection);
+          readerHighlights = [pendingToHighlight(pending), ...readerHighlights];
+          markArticleSavedLocally(selection.articleId);
+          patchReaderHighlights();
+          applyReaderHighlights();
+          showToast('Saved offline · will sync when back online');
+          announce('Highlight saved offline');
+          pendingHighlightSelection = null;
+          window.getSelection?.()?.removeAllRanges?.();
+          hideHighlightSelectionBar();
+        } else {
+          showToast(err?.status === 401 ? 'Sign in to save highlights' : 'Could not save highlight');
+          announce('Could not save highlight');
+        }
       } finally {
         highlightSaving = false;
         if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
@@ -7169,6 +7285,17 @@ appEl.addEventListener('click', async (e) => {
     case 'delete-reader-highlight': {
       const highlightId = trigger.getAttribute('data-highlight-id');
       if (!highlightId) break;
+      if (highlightId.startsWith('pending-')) {
+        const pending = loadPendingHighlights().filter((item) => item.tempId !== highlightId);
+        savePendingHighlights(pending);
+        if (readerNoteEditingId === highlightId) readerNoteEditingId = null;
+        readerHighlights = readerHighlights.filter((item) => item.id !== highlightId);
+        patchReaderHighlights();
+        applyReaderHighlights();
+        showToast('Queued highlight removed');
+        announce('Queued highlight removed');
+        break;
+      }
       if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
       try {
         await deleteHighlight(highlightId);

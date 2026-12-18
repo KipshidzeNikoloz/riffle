@@ -129,6 +129,8 @@ def _row_to_feed_dict(row: Any) -> dict[str, Any]:
         "feedUrl": d.get("feedUrl") or d.get("feed_url") or "",
         "siteUrl": d.get("siteUrl") or d.get("site_url") or "",
         "title": d.get("title") or "Untitled Feed",
+        "author": d.get("author") or "",
+        "bio": d.get("bio") or "",
         "topics": topics if isinstance(topics, list) else [],
         "etag": d.get("etag"),
         "lastModified": d.get("lastModified") or d.get("last_modified"),
