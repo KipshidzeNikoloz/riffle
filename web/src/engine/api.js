@@ -162,17 +162,25 @@ export async function getBootstrap() {
   }
 }
 
-export async function getDeck({ mode = 'for-you', blogId = null } = {}) {
+export async function getDeck({ mode = 'for-you', blogId = null, limit = null, cursor = null } = {}) {
   const params = new URLSearchParams();
   if (mode) params.set('mode', mode);
   if (blogId) params.set('blogId', blogId);
+  if (limit) params.set('limit', String(limit));
+  if (cursor) params.set('cursor', cursor);
   const query = params.toString();
   const url = query ? `/api/deck?${query}` : '/api/deck';
   const key = deckCacheKey(mode, blogId);
+  const useCache = !cursor;
 
   try {
     const data = await requestJson(url);
-    if (writeCache(key, leanDeckPayload(data)) && !blogId && mode === 'for-you') {
+    if (
+      useCache &&
+      writeCache(key, leanDeckPayload(data)) &&
+      !blogId &&
+      mode === 'for-you'
+    ) {
       // Lean cache is stored under the keyed entry; drop the old duplicate full payload.
       try {
         localStorage.removeItem(CACHE_KEYS.deckLatest);
@@ -180,8 +188,9 @@ export async function getDeck({ mode = 'for-you', blogId = null } = {}) {
     }
     return data;
   } catch (err) {
-    if (isNetworkOrServerFailure(err)) {
-      const cached = readCache(key) || (!blogId && mode === 'for-you' ? readCache(CACHE_KEYS.deckLatest) : null);
+    if (useCache && isNetworkOrServerFailure(err)) {
+      const cached =
+        readCache(key) || (!blogId && mode === 'for-you' ? readCache(CACHE_KEYS.deckLatest) : null);
       if (cached) return { ...cached, offline: true };
     }
     throw err;
@@ -265,6 +274,27 @@ export async function searchArticles(query) {
   const q = String(query || '').trim();
   if (!q) return { query: '', results: [] };
   return requestJson(`/api/search?q=${encodeURIComponent(q)}`);
+}
+
+export async function searchFeeds(query, limit = 30) {
+  const q = String(query || '').trim();
+  const params = new URLSearchParams();
+  if (q) params.set('q', q);
+  params.set('limit', String(limit));
+  return requestJson(`/api/feeds?${params.toString()}`);
+}
+
+export async function getFeed(feedId) {
+  if (!feedId) return null;
+  return requestJson(`/api/feeds/${encodeURIComponent(feedId)}`);
+}
+
+export async function getFeedArticles(feedId, cursor = null, limit = 24) {
+  if (!feedId) return { items: [], nextCursor: null };
+  const params = new URLSearchParams();
+  params.set('limit', String(limit));
+  if (cursor) params.set('cursor', cursor);
+  return requestJson(`/api/feeds/${encodeURIComponent(feedId)}/articles?${params.toString()}`);
 }
 
 const MAX_EVENT_BATCH = 50;
