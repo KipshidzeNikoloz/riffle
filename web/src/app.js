@@ -232,6 +232,7 @@ let searchBlogsError = '';
 let searchLoading = false;
 let searchLoadingMore = false;
 let searchHasMore = false;
+let searchOffline = false;
 let searchError = '';
 let searchDebounceTimer = null;
 let searchRequestToken = 0;
@@ -2522,6 +2523,67 @@ function renderCreatorProfileSheetHtml() {
   `;
 }
 
+function isNetworkSearchFailure(reason) {
+  return !Number(reason?.status || 0);
+}
+
+function localSearchTokens(q) {
+  return String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
+}
+
+function localCachedArticleResults(q, tokens) {
+  if (!tokens.length) return [];
+  const seen = new Set();
+  const candidates = [];
+  const add = (item) => {
+    if (item && item.id && !seen.has(item.id)) {
+      seen.add(item.id);
+      candidates.push(item);
+    }
+  };
+  deck.forEach(add);
+  savedItemsList.forEach(add);
+  likedItemsList.forEach(add);
+  articleById.forEach(add);
+  return candidates
+    .filter((article) => {
+      const blog = resolveBlogForArticle(article);
+      const haystack = [
+        article.title,
+        article.hookExcerpt,
+        article.author,
+        blog?.title,
+        blog?.domain,
+        article.feedTitle,
+        ...(Array.isArray(article.topics) ? article.topics : [])
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return tokens.every((token) => haystack.includes(token));
+    })
+    .slice(0, 20)
+    .map((article) => ({ ...article, blog: resolveBlogForArticle(article) }));
+}
+
+function localCachedFeedResults(q, tokens) {
+  if (!tokens.length) return [];
+  return Array.from(blogById.values())
+    .filter((blog) => {
+      const haystack = [
+        blog.title,
+        blog.domain,
+        blog.bio,
+        ...(Array.isArray(blog.topics) ? blog.topics : [])
+      ]
+        .filter(Boolean)
+        .join(' ')
+        .toLowerCase();
+      return tokens.every((token) => haystack.includes(token));
+    })
+    .slice(0, 12);
+}
+
 function renderSearchResultsHtml() {
   const q = searchQuery.trim();
   if (!q) {
@@ -2534,6 +2596,9 @@ function renderSearchResultsHtml() {
   const hasBlogs = searchBlogResults.length > 0;
   const errorParts = [searchError, searchBlogsError].filter(Boolean);
   let html = '';
+  if (searchOffline && (hasArticles || hasBlogs)) {
+    html += `<p class="search-state" role="status">Showing cached results while offline.</p>`;
+  }
   if (hasBlogs) {
     html += `
       <section class="search-section" aria-label="Blog results">
@@ -2669,6 +2734,7 @@ async function runSearch(query, { append = false } = {}) {
   searchLoading = true;
   searchLoadingMore = false;
   searchHasMore = false;
+  searchOffline = false;
   searchError = '';
   searchBlogsError = '';
   patchSearchResults();
@@ -2677,6 +2743,8 @@ async function runSearch(query, { append = false } = {}) {
     searchFeeds(q, 12)
   ]);
   if (token !== searchRequestToken || !searchOpen) return;
+  const tokens = localSearchTokens(q);
+  let offlineFallback = false;
   let articles = null;
   let blogs = null;
   if (articlesRes.status === 'fulfilled') {
@@ -2687,6 +2755,9 @@ async function runSearch(query, { append = false } = {}) {
     });
     articles = results.filter((item) => item && item.id);
     searchHasMore = Boolean(data?.hasMore);
+  } else if (isNetworkSearchFailure(articlesRes.reason)) {
+    articles = localCachedArticleResults(q, tokens);
+    offlineFallback = true;
   }
   if (blogsRes.status === 'fulfilled') {
     const data = blogsRes.value;
@@ -2695,7 +2766,11 @@ async function runSearch(query, { append = false } = {}) {
       if (feed && feed.id) registerBlog(feed);
     });
     blogs = feeds.filter((feed) => feed && feed.id);
+  } else if (isNetworkSearchFailure(blogsRes.reason)) {
+    blogs = localCachedFeedResults(q, tokens);
+    offlineFallback = true;
   }
+  searchOffline = offlineFallback;
   searchResults = articles || [];
   searchBlogResults = blogs || [];
   if (articles === null && blogs === null) {
@@ -2716,6 +2791,7 @@ function scheduleSearch() {
   searchLoading = Boolean(q);
   searchLoadingMore = false;
   searchHasMore = false;
+  searchOffline = false;
   searchError = '';
   searchBlogsError = '';
   if (!q) {
@@ -2751,6 +2827,7 @@ function openSearchSheet() {
   searchLoading = false;
   searchLoadingMore = false;
   searchHasMore = false;
+  searchOffline = false;
   searchError = '';
   searchRequestToken += 1;
   clearTimeout(searchDebounceTimer);
