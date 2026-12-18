@@ -183,3 +183,22 @@ def test_blog_deck_stream_cursor_pagination(tmp_path, monkeypatch):
         missing = client.get("/api/deck?mode=blog&blogId=missing-blog").json()
         assert missing["items"] == []
         assert missing["nextCursor"] is None
+
+
+def test_spa_deep_link_routes_serve_index_without_breaking_assets(tmp_path, monkeypatch):
+    _configure(tmp_path, monkeypatch)
+    with TestClient(app_mod.app) as client:
+        for path in (
+            "/articles/art-deep-link",
+            "/feeds/kottke",
+            "/feeds/kottke?stream=1",
+            "/saved",
+            "/saved/highlights",
+        ):
+            res = client.get(path)
+            assert res.status_code == 200, path
+            assert "text/html" in res.headers.get("content-type", "")
+            assert '<div id="app"' in res.text or "id=\"app\"" in res.text
+        asset = client.get("/src/app.js")
+        assert asset.status_code == 200
+        assert "javascript" in asset.headers.get("content-type", "")
