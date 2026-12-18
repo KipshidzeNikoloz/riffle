@@ -764,16 +764,37 @@ async def api_saved(request: Request) -> JSONResponse:
     user_id = int(request.state.user["id"])
     flt = request.query_params.get("filter", "all")
     feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)}
-    articles = database.get_articles_by_ids(database.get_saved_ids(user_id))
+    saved_rows = database.get_saved_rows(user_id)
+    article_map = {
+        a["id"]: a for a in database.get_articles_by_ids([row["articleId"] for row in saved_rows])
+    }
 
     items = []
-    for a in articles:
-        mins = a.get("estimatedReadMinutes", 3)
+    for saved in saved_rows:
+        article = article_map.get(saved["articleId"])
+        if article is None:
+            snapshot = saved.get("snapshot") or {}
+            article = {
+                "id": saved["articleId"],
+                "title": snapshot.get("title") or saved["articleId"],
+                "canonicalUrl": snapshot.get("canonicalUrl") or "",
+                "estimatedReadMinutes": snapshot.get("estimatedReadMinutes") or 3,
+                "hookExcerpt": snapshot.get("hookExcerpt") or "",
+                "heroImage": snapshot.get("heroImage"),
+                "snapshotOnly": True,
+            }
+        mins = article.get("estimatedReadMinutes", 3)
         if flt == "quick" and mins >= 5:
             continue
         if flt == "deep" and mins < 5:
             continue
-        items.append({**a, "blog": feeds_by_id.get(a["feedId"])})
+        items.append(
+            {
+                **article,
+                "savedAt": saved.get("savedAt"),
+                "blog": feeds_by_id.get(article.get("feedId")),
+            }
+        )
     return JSONResponse({"items": items})
 
 

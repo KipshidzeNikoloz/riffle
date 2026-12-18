@@ -1163,6 +1163,27 @@ class Database:
             )
         return json.loads(serialized)
 
+    def get_saved_rows(self, user_id: int) -> list[dict[str, Any]]:
+        """Return a user's saved rows ordered by saved_at descending."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT article_id, saved_at, snapshot_json
+                FROM user_saved_items
+                WHERE user_id = ?
+                ORDER BY saved_at DESC, article_id ASC
+                """,
+                (int(user_id),),
+            ).fetchall()
+            return [
+                {
+                    "articleId": row["article_id"],
+                    "savedAt": row["saved_at"],
+                    "snapshot": _json_loads(row["snapshot_json"], {}),
+                }
+                for row in rows
+            ]
+
     def get_saved_ids(self, user_id: int) -> list[str]:
         """Return a user's saved article IDs ordered most-recently-saved first."""
         with self._connect() as conn:

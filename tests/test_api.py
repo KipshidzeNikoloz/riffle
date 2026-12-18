@@ -493,6 +493,35 @@ def test_saved_and_blog_sql_scoping_beyond_global_limits(tmp_path, monkeypatch):
         assert boot["stats"]["articleCount"] == database.count_articles()
 
 
+def test_saved_endpoint_preserves_saved_order_and_includes_saved_at(tmp_path, monkeypatch):
+    with _make_client(tmp_path, monkeypatch) as client:
+        database = app_mod.app.state.db
+        feed = database.get_feeds()[0]
+        _seed_article(database, feed["id"], "art-save-a", title="Saved First")
+        _seed_article(database, feed["id"], "art-save-b", title="Saved Second")
+        assert client.post("/api/events", json={"articleId": "art-save-a", "signal": "save"}).status_code == 200
+        assert client.post("/api/events", json={"articleId": "art-save-b", "signal": "save"}).status_code == 200
+
+        conn = sqlite3.connect(database.db_path)
+        try:
+            conn.execute(
+                "UPDATE user_saved_items SET saved_at = ? WHERE user_id = 1 AND article_id = ?",
+                ("2026-01-01T00:00:00Z", "art-save-a"),
+            )
+            conn.execute(
+                "UPDATE user_saved_items SET saved_at = ? WHERE user_id = 1 AND article_id = ?",
+                ("2026-02-01T00:00:00Z", "art-save-b"),
+            )
+            conn.commit()
+        finally:
+            conn.close()
+
+        items = client.get("/api/saved").json()["items"]
+        assert [item["id"] for item in items] == ["art-save-b", "art-save-a"]
+        assert items[0]["savedAt"] == "2026-02-01T00:00:00Z"
+        assert items[1]["savedAt"] == "2026-01-01T00:00:00Z"
+
+
 def test_search_api_returns_summary_with_blog_and_guards(tmp_path, monkeypatch):
     with _make_client(tmp_path, monkeypatch) as client:
         database = app_mod.app.state.db
