@@ -25,6 +25,7 @@ export function attachGestures({
 }) {
   let pointerState = null;
   let touchBoundaryState = null;
+  let touchAllowsNativeScroll = false;
   let lastTapAt = 0;
   let lastTapX = 0;
   let lastTapY = 0;
@@ -83,8 +84,12 @@ export function attachGestures({
     if (!isStreamActive() || isModalOpen()) return;
     if (e.touches.length !== 1 || isInteractiveTarget(e.target)) {
       touchBoundaryState = null;
+      touchAllowsNativeScroll = false;
       return;
     }
+    touchAllowsNativeScroll = Boolean(
+      e.target?.closest?.('.river-timeline, .starter-follow-list, .blogroll-list')
+    );
     const track = getSlidesTrackEl?.();
     const touch = e.touches[0];
     touchBoundaryState = {
@@ -98,7 +103,21 @@ export function attachGestures({
     };
   }
 
+  function onTouchMove(e) {
+    if (!touchBoundaryState || touchAllowsNativeScroll) return;
+    if (!isStreamActive() || isModalOpen()) return;
+    if (e.touches.length !== 1) return;
+    const touch = e.touches[0];
+    const dx = touch.clientX - touchBoundaryState.startX;
+    const dy = touch.clientY - touchBoundaryState.startY;
+    // Prevent browser pull-to-refresh / rubber-banding on vertical card swipes.
+    if (Math.abs(dy) > 6 && Math.abs(dy) > Math.abs(dx)) {
+      e.preventDefault();
+    }
+  }
+
   function onTouchEnd(e) {
+    touchAllowsNativeScroll = false;
     if (!touchBoundaryState) return;
     const state = touchBoundaryState;
     touchBoundaryState = null;
@@ -487,6 +506,7 @@ export function attachGestures({
   }
 
   document.addEventListener('touchstart', onTouchStart, { passive: true });
+  document.addEventListener('touchmove', onTouchMove, { passive: false });
   document.addEventListener('touchend', onTouchEnd, { passive: true });
   document.addEventListener('pointerdown', onPointerDown);
   document.addEventListener('pointermove', onPointerMove);
@@ -500,6 +520,7 @@ export function attachGestures({
     clearTimeout(singleTapTimer);
     clearTimeout(wheelUnlockTimer);
     document.removeEventListener('touchstart', onTouchStart);
+    document.removeEventListener('touchmove', onTouchMove);
     document.removeEventListener('touchend', onTouchEnd);
     document.removeEventListener('pointerdown', onPointerDown);
     document.removeEventListener('pointermove', onPointerMove);
