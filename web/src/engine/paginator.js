@@ -396,38 +396,6 @@ function packBlocksIntoPages(rawBlocks, metrics, budget, viewportHeight) {
   return rebalancePages(pages, metrics, budget, viewportHeight);
 }
 
-function selectHighlightGroups(blocks) {
-  const resumeIdx = blocks.findIndex((b) => Boolean(b?.isResumeAnchor || b?.resumeAnchor));
-  const pool = resumeIdx > 0 ? blocks.slice(0, resumeIdx) : blocks;
-
-  const indexed = pool
-    .map((block, idx) => ({ block, idx }))
-    .filter(({ block }) => block && block.type !== 'heading');
-
-  if (indexed.length === 0) {
-    return pool.length > 0 ? [pool.slice(0, 3)] : [];
-  }
-
-  const targetCount = Math.min(4, Math.max(1, indexed.length));
-  const opening = indexed[0];
-  const rest = indexed.slice(1).sort((a, b) => {
-    const scoreDiff = (Number(b.block.highlightScore) || 0) - (Number(a.block.highlightScore) || 0);
-    return scoreDiff !== 0 ? scoreDiff : a.idx - b.idx;
-  });
-
-  const chosen = [opening, ...rest.slice(0, targetCount - 1)].sort((a, b) => a.idx - b.idx);
-
-  // Group each selected highlight block with its immediately preceding section heading.
-  return chosen.map((entry) => {
-    const group = [];
-    if (entry.idx > 0 && pool[entry.idx - 1]?.type === 'heading') {
-      group.push(pool[entry.idx - 1]);
-    }
-    group.push(entry.block);
-    return group;
-  });
-}
-
 /**
  * Dynamically paginates an article's Block AST into viewport-safe Carousel slides.
  * Slide 0 (the Hero Card) is rendered separately; returned slides correspond to Slides 1..N.
@@ -455,38 +423,6 @@ export function paginateArticle(
     Number.isFinite(measuredBudget) && measuredBudget > 0
       ? Math.max(140, measuredBudget)
       : getContentBudget(viewportHeight);
-  const isTrailer = article.carouselMode === 'highlight-trailer';
-
-  if (isTrailer) {
-    const resumeIdx = blocks.findIndex((b) => Boolean(b?.isResumeAnchor || b?.resumeAnchor));
-    const resumeAnchorId =
-      (resumeIdx >= 0 && blocks[resumeIdx]?.id) || article.resumeAnchorId || 'resume-anchor';
-    const remainingMinutes = Number.isFinite(Number(article.remainingMinutes))
-      ? Math.max(1, Number(article.remainingMinutes))
-      : Math.max(1, Math.round((Number(article.estimatedReadMinutes) || 6) * 0.7));
-
-    const highlightGroups = selectHighlightGroups(blocks);
-    const highlightBlocks = highlightGroups.flat();
-    const highlightPages = packBlocksIntoPages(highlightBlocks, metrics, budget, viewportHeight);
-    const contentSlides = highlightPages.map((pageBlocks, idx) => ({
-      index: idx + 1,
-      kind: 'content',
-      eyebrow: highlightPages.length > 1 ? `Highlights · ${idx + 1}/${highlightPages.length}` : 'Highlights',
-      blocks: pageBlocks
-    }));
-
-    return [
-      ...contentSlides,
-      {
-        index: contentSlides.length + 1,
-        kind: 'reader-handoff',
-        blocks: [],
-        remainingMinutes,
-        resumeAnchorId
-      }
-    ];
-  }
-
   const pages = packBlocksIntoPages(blocks, metrics, budget, viewportHeight);
   const totalContent = pages.length;
 
