@@ -596,8 +596,27 @@ async def api_deck(request: Request) -> JSONResponse:
     taste = _merged_taste(database, user_id)
     feeds = database.get_feeds(user_id=user_id)
     if mode == "blog":
-        articles = database.get_articles_by_feed(blog_id, 400, user_id=user_id) if blog_id else []
-    elif mode == "following":
+        try:
+            cursor = _decode_archive_cursor(request.query_params.get("cursor"))
+        except ValueError:
+            return JSONResponse({"error": "Invalid cursor"}, status_code=400)
+        if blog_id:
+            rows = database.get_articles_by_feed_page(
+                blog_id,
+                limit=limit + 1,
+                before_published_at=cursor[0] if cursor else None,
+                before_id=cursor[1] if cursor else None,
+                user_id=user_id,
+            )
+        else:
+            rows = []
+        has_more = len(rows) > limit
+        page = rows[:limit]
+        result = ranking.compose_deck("blog", taste, page, feeds, blog_id=blog_id, limit=limit)
+        result["nextCursor"] = _encode_archive_cursor(page[-1]) if has_more and page else None
+        result["syncStatus"] = sync_mgr.get_status()
+        return JSONResponse(result)
+    if mode == "following":
         followed_ids = [
             fid for fid in (taste.get("followedFeedIds") or [])
             if isinstance(fid, str) and fid
