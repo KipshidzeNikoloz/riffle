@@ -284,6 +284,27 @@ export async function searchFeeds(query, limit = 30) {
   return requestJson(`/api/feeds?${params.toString()}`);
 }
 
+export async function addFeed({ feedUrl, title = '', siteUrl = '', topics = [] }) {
+  return requestJson('/api/feeds', {
+    method: 'POST',
+    body: JSON.stringify({ feedUrl, title, siteUrl, topics })
+  });
+}
+
+export async function updateFeed(feedId, patch) {
+  return requestJson(`/api/feeds/${encodeURIComponent(feedId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch)
+  });
+}
+
+export async function deleteFeed(feedId) {
+  return requestJson(`/api/feeds/${encodeURIComponent(feedId)}`, {
+    method: 'DELETE',
+    body: JSON.stringify({})
+  });
+}
+
 export async function getFeed(feedId) {
   if (!feedId) return null;
   return requestJson(`/api/feeds/${encodeURIComponent(feedId)}`);
