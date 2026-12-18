@@ -1,6 +1,6 @@
 services:
   riffle:
-    build: .
+    image: ghcr.io/kipshidzenikoloz/riffle:latest
     container_name: riffle
     ports:
       - "8768:8768"
