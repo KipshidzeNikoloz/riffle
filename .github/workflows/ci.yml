@@ -37,3 +37,30 @@ jobs:
 
       - name: Syntax check web JavaScript
         run: find web -name "*.js" -print0 | xargs -0 -n1 node --check
+
+  container-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build container image
+        run: docker build -t riffle:ci .
+
+      - name: Smoke test health and readiness
+        run: |
+          docker run -d --name riffle-smoke -p 8876:8768 -e RIFFLE_DISABLE_STARTUP_SYNC=1 riffle:ci
+          ready=""
+          for i in $(seq 1 30); do
+            if ready=$(curl -fsS http://127.0.0.1:8876/api/ready 2>/dev/null); then
+              break
+            fi
+            sleep 1
+          done
+          echo "ready: $ready"
+          test -n "$ready"
+          curl -fsS http://127.0.0.1:8876/api/health
+          docker exec riffle-smoke id
+
+      - name: Stop container
+        if: always()
+        run: docker rm -f riffle-smoke || true
