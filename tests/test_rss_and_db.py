@@ -509,3 +509,11 @@ def test_worker_selects_unseen_entries_beyond_first_fifty(tmp_path):
     assert result["articlesUpserted"] == 5
     for i in range(5):
         assert database.has_stored_article(feed_id, f"https://example.org/new-{i}") is True
+
+
+def test_worker_feed_dict_preserves_author_and_bio():
+    parsed = worker._row_to_feed_dict(
+        {"id": "f1", "title": "Feed", "author": "Ada Writer", "bio": "Essays"}
+    )
+    assert parsed["author"] == "Ada Writer"
+    assert parsed["bio"] == "Essays"
