@@ -1,23 +1,27 @@
 const FONT_METRICS = {
-  sm: { fontScale: 0.9, charsPerLine: 48, lineHeight: 24 },
-  md: { fontScale: 1.0, charsPerLine: 42, lineHeight: 27 },
-  lg: { fontScale: 1.15, charsPerLine: 36, lineHeight: 31 }
+  sm: { fontScale: 0.9, charsPerLine: 48, lineHeight: 25 },
+  md: { fontScale: 1.0, charsPerLine: 42, lineHeight: 28 },
+  lg: { fontScale: 1.15, charsPerLine: 36, lineHeight: 32 }
 };
 
 const BLOCK_GAP = 12;
 const CODE_OVERHEAD = 38;
 
-function getMetrics(fontSize, viewportWidth) {
+function getMetrics(fontSize, viewportWidth, contentWidth = null) {
   const base = FONT_METRICS[fontSize] || FONT_METRICS.md;
   const vw = Number.isFinite(Number(viewportWidth)) && Number(viewportWidth) > 0
     ? Number(viewportWidth)
     : 420;
-  const cardTextWidth = Math.max(240, Math.min(vw, 500) - 40);
-  const widthScale = Math.max(0.76, Math.min(1.36, cardTextWidth / 335));
+  const measuredWidth = Number(contentWidth);
+  const cardTextWidth =
+    Number.isFinite(measuredWidth) && measuredWidth > 0
+      ? measuredWidth
+      : Math.max(240, Math.min(vw, 500) - 40);
+  const charsPerLine = Math.max(18, Math.floor(cardTextWidth / (7.9 * base.fontScale)));
   return {
     fontScale: base.fontScale,
     lineHeight: base.lineHeight,
-    charsPerLine: Math.max(24, Math.round(base.charsPerLine * widthScale))
+    charsPerLine
   };
 }
 
@@ -69,16 +73,19 @@ function estimateBlockHeight(block, metrics, viewportHeight) {
       return estimateCodeHeight(block.code, metrics);
     }
     case 'image': {
-      const imgH = Math.min(200, Math.max(115, effectiveVp * 0.22));
-      return imgH + (block.caption ? 24 : 0) + 6;
+      const imgH = Math.min(220, Math.max(140, effectiveVp * 0.24));
+      return imgH + (block.caption ? 34 : 0) + 6;
     }
     case 'list': {
       const items = Array.isArray(block.items) ? block.items : [];
-      const cpl = Math.max(18, metrics.charsPerLine - 4);
-      return items.reduce(
-        (sum, item) => sum + Math.max(1, Math.ceil(String(item || '').length / cpl)) * metrics.lineHeight + 5,
-        8
+      const cpl = Math.max(18, metrics.charsPerLine - 2);
+      const listLineHeight = metrics.lineHeight * 0.89;
+      const linesHeight = items.reduce(
+        (sum, item) =>
+          sum + Math.max(1, Math.ceil(String(item || '').length / cpl)) * listLineHeight,
+        0
       );
+      return linesHeight + Math.max(0, items.length - 1) * 6;
     }
     default:
       return metrics.lineHeight * 2;
@@ -151,7 +158,7 @@ function splitLongTextBlock(block, metrics, limit, viewportHeight) {
   if (!text) return [];
   if (estimateBlockHeight(block, metrics, viewportHeight) <= limit) return [block];
 
-  const fitLimit = limit * 0.94;
+  const fitLimit = limit * 0.98;
   const fits = (t) => estimateBlockHeight({ ...block, text: t }, metrics, viewportHeight) <= fitLimit;
   const sentences = text.split(/(?<=[.!?])\s+/).filter(Boolean);
 
@@ -336,41 +343,56 @@ function packBlocksIntoPages(rawBlocks, metrics, budget, viewportHeight) {
   if (blocks.length === 0) return [];
 
   const pages = [];
-  let current = [];
-  let currentHeight = 0;
+  const queue = [...blocks];
+  const minSplitFill = Math.max(metrics.lineHeight * 2.4, budget * 0.16);
 
-  for (let i = 0; i < blocks.length; i += 1) {
-    const block = blocks[i];
-    const blockHeight = estimateBlockHeight(block, metrics, viewportHeight);
-    const gap = current.length > 0 ? BLOCK_GAP : 0;
+  while (queue.length > 0) {
+    const page = [];
+    let pageHeight = 0;
+    let guard = 0;
 
-    // Never leave a heading orphaned at the bottom of a slide without its following block
-    if (block.type === 'heading' && i + 1 < blocks.length) {
-      const nextHeight = estimateBlockHeight(blocks[i + 1], metrics, viewportHeight);
-      if (current.length > 0 && currentHeight + gap + blockHeight + BLOCK_GAP + nextHeight > budget) {
-        pages.push(current);
-        current = [block];
-        currentHeight = blockHeight;
+    while (queue.length > 0 && guard < 2000) {
+      guard += 1;
+      const block = queue[0];
+      const blockHeight = estimateBlockHeight(block, metrics, viewportHeight);
+      const gap = page.length > 0 ? BLOCK_GAP : 0;
+
+      // Never orphan a heading at the bottom of a page without its following block.
+      if (block.type === 'heading' && queue.length > 1 && page.length > 0) {
+        const nextHeight = estimateBlockHeight(queue[1], metrics, viewportHeight);
+        if (pageHeight + gap + blockHeight + BLOCK_GAP + nextHeight > budget) break;
+      }
+
+      if (pageHeight + gap + blockHeight <= budget) {
+        page.push(block);
+        pageHeight += gap + blockHeight;
+        queue.shift();
         continue;
       }
-      current.push(block);
-      currentHeight += gap + blockHeight;
-      continue;
+
+      // Fill leftover space by splitting the next text/list/code block across pages.
+      const remaining = budget - pageHeight - gap;
+      if (page.length > 0 && remaining >= minSplitFill && SPLITTABLE_TYPES.has(block.type)) {
+        const pieces = splitBlockToFit(block, metrics, remaining, viewportHeight);
+        if (pieces.length > 1) {
+          const firstHeight = estimateBlockHeight(pieces[0], metrics, viewportHeight);
+          if (firstHeight <= remaining + 0.5) {
+            page.push(pieces[0]);
+            pageHeight += gap + firstHeight;
+            queue.splice(0, 1, ...pieces.slice(1));
+            break;
+          }
+        }
+      }
+      break;
     }
 
-    if (current.length > 0 && currentHeight + gap + blockHeight > budget) {
-      pages.push(current);
-      current = [block];
-      currentHeight = blockHeight;
-    } else {
-      current.push(block);
-      currentHeight += gap + blockHeight;
+    if (page.length === 0) {
+      page.push(queue.shift());
     }
+    pages.push(page);
   }
 
-  if (current.length > 0) {
-    pages.push(current);
-  }
   return rebalancePages(pages, metrics, budget, viewportHeight);
 }
 
@@ -412,7 +434,13 @@ function selectHighlightGroups(blocks) {
  */
 export function paginateArticle(
   article,
-  { viewportHeight = 800, viewportWidth = 420, fontSize = 'md', contentBudget = null } = {}
+  {
+    viewportHeight = 800,
+    viewportWidth = 420,
+    fontSize = 'md',
+    contentBudget = null,
+    contentWidth = null
+  } = {}
 ) {
   if (!article) return [];
 
@@ -421,7 +449,7 @@ export function paginateArticle(
     return article.slides.map((s, idx) => ({ ...s, index: s.index ?? idx + 1 }));
   }
 
-  const metrics = getMetrics(fontSize, viewportWidth);
+  const metrics = getMetrics(fontSize, viewportWidth, contentWidth);
   const measuredBudget = Number(contentBudget);
   const budget =
     Number.isFinite(measuredBudget) && measuredBudget > 0
@@ -438,20 +466,14 @@ export function paginateArticle(
       : Math.max(1, Math.round((Number(article.estimatedReadMinutes) || 6) * 0.7));
 
     const highlightGroups = selectHighlightGroups(blocks);
-    const totalHighlights = Math.max(1, highlightGroups.length);
-    const contentSlides = [];
-
-    highlightGroups.forEach((groupBlocks, groupIdx) => {
-      const pages = packBlocksIntoPages(groupBlocks, metrics, budget, viewportHeight);
-      pages.forEach((pageBlocks) => {
-        contentSlides.push({
-          index: contentSlides.length + 1,
-          kind: 'content',
-          eyebrow: `Highlight ${groupIdx + 1} of ${totalHighlights}`,
-          blocks: pageBlocks
-        });
-      });
-    });
+    const highlightBlocks = highlightGroups.flat();
+    const highlightPages = packBlocksIntoPages(highlightBlocks, metrics, budget, viewportHeight);
+    const contentSlides = highlightPages.map((pageBlocks, idx) => ({
+      index: idx + 1,
+      kind: 'content',
+      eyebrow: highlightPages.length > 1 ? `Highlights · ${idx + 1}/${highlightPages.length}` : 'Highlights',
+      blocks: pageBlocks
+    }));
 
     return [
       ...contentSlides,
