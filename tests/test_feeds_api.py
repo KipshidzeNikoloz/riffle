@@ -139,3 +139,47 @@ def test_feeds_directory_creator_profile_and_archive_pagination(tmp_path, monkey
         assert bob_detail.status_code == 200
         assert bob_detail.json()["feed"]["bio"] == "Quiet joinery notes for bob only."
         assert client.get("/api/feeds/feed-bob-private/articles").status_code == 200
+
+
+def test_blog_deck_stream_cursor_pagination(tmp_path, monkeypatch):
+    _configure(tmp_path, monkeypatch)
+    with TestClient(app_mod.app) as client:
+        headers = {"Origin": "http://testserver", "Content-Type": "application/json"}
+        assert (
+            client.post(
+                "/api/auth/setup",
+                json={"username": "admin", "password": "test-password-123"},
+                headers=headers,
+            ).status_code
+            == 200
+        )
+        database = app_mod.app.state.db
+        feed = database.get_feeds()[0]
+        for idx in range(1, 6):
+            _seed_article(database, feed["id"], f"art-deck-{idx}", f"2026-12-1{idx}T10:00:00Z")
+
+        collected = []
+        cursor = None
+        for _ in range(4):
+            url = f"/api/deck?mode=blog&blogId={feed['id']}&limit=2"
+            if cursor:
+                url += f"&cursor={cursor}"
+            page = client.get(url)
+            assert page.status_code == 200
+            body = page.json()
+            assert body["blog"]["id"] == feed["id"]
+            assert len(body["items"]) <= 2
+            assert all(item["feedId"] == feed["id"] for item in body["items"])
+            collected.extend(item["id"] for item in body["items"])
+            cursor = body["nextCursor"]
+            if not cursor:
+                break
+
+        assert cursor is None
+        assert len(collected) == 5
+        assert len(set(collected)) == 5
+        assert set(collected) == {f"art-deck-{idx}" for idx in range(1, 6)}
+        assert client.get(f"/api/deck?mode=blog&blogId={feed['id']}&cursor=bad").status_code == 400
+        missing = client.get("/api/deck?mode=blog&blogId=missing-blog").json()
+        assert missing["items"] == []
+        assert missing["nextCursor"] is None
