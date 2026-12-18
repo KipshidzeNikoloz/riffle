@@ -4,6 +4,7 @@ import asyncio
 import base64
 from contextlib import asynccontextmanager, suppress
 import json
+import logging
 import os
 from pathlib import Path
 from typing import Any
@@ -20,6 +21,11 @@ from starlette.staticfiles import StaticFiles
 from backend import auth as auth_mod, config, db as db_mod, ranking, worker
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
+logger = logging.getLogger(__name__)
+
+_SYNC_BATCH_LIMIT_ENV = "RIFFLE_SYNC_BATCH_LIMIT"
+_DEFAULT_SYNC_BATCH_LIMIT = 200
+_SYNC_BATCH_LIMIT_MAX = 500
 
 CSP_HEADER = (
     "default-src 'self'; "
@@ -326,14 +332,47 @@ def _merged_taste(database: db_mod.Database, user_id: int) -> dict[str, Any]:
     return merged
 
 
+def _sync_batch_limit() -> int:
+    raw = os.environ.get(_SYNC_BATCH_LIMIT_ENV, "")
+    try:
+        value = int(raw) if raw.strip() else _DEFAULT_SYNC_BATCH_LIMIT
+    except ValueError:
+        value = _DEFAULT_SYNC_BATCH_LIMIT
+    return max(1, min(_SYNC_BATCH_LIMIT_MAX, value))
+
+
+def _start_sync_task(app: Starlette):
+    """Start a background sync pass unless one is already running."""
+    task = app.state.sync_task
+    if task is not None and not task.done():
+        return task
+    sync_mgr: worker.SyncManager = app.state.sync_manager
+    task = asyncio.create_task(sync_mgr.sync_once(limit=_sync_batch_limit()))
+    app.state.sync_task = task
+
+    def _done(finished) -> None:
+        try:
+            finished.result()
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            logger.exception("Background feed sync failed")
+
+    task.add_done_callback(_done)
+    return task
+
+
 async def _periodic_sync_loop(app: Starlette, interval_seconds: int = 1800) -> None:
     while True:
         await asyncio.sleep(interval_seconds)
-        sync_mgr: worker.SyncManager = app.state.sync_manager
-        task = app.state.sync_task
-        if task is None or task.done():
-            app.state.sync_task = asyncio.create_task(sync_mgr.sync_once(limit=30))
-            await app.state.sync_task
+        try:
+            task = _start_sync_task(app)
+            await task
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # The done callback logs the failure; keep the scheduler alive.
+            pass
 
 
 @asynccontextmanager
@@ -351,7 +390,7 @@ async def lifespan(app: Starlette):
         has_zero_articles = database.count_articles() == 0
         has_due_feeds = len(database.get_feeds_due_for_sync(limit=1)) > 0
         if has_zero_articles or has_due_feeds:
-            app.state.sync_task = asyncio.create_task(sync_mgr.sync_once(limit=30))
+            _start_sync_task(app)
 
     app.state.scheduler_task = asyncio.create_task(_periodic_sync_loop(app, interval_seconds=1800))
 
@@ -1144,9 +1183,7 @@ async def api_status(request: Request) -> JSONResponse:
 
 async def api_sync_refresh(request: Request) -> JSONResponse:
     sync_mgr: worker.SyncManager = request.app.state.sync_manager
-    task = request.app.state.sync_task
-    if task is None or task.done():
-        request.app.state.sync_task = asyncio.create_task(sync_mgr.sync_once(limit=30))
+    _start_sync_task(request.app)
     return JSONResponse({"ok": True, "status": sync_mgr.get_status()})
 
 
