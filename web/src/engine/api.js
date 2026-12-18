@@ -429,6 +429,26 @@ export async function putTaste(patch) {
   }
 }
 
+export async function getHighlights(articleId = null) {
+  const query = articleId ? `?articleId=${encodeURIComponent(articleId)}` : '';
+  const data = await requestJson(`/api/highlights${query}`);
+  return Array.isArray(data) ? data : data?.items || [];
+}
+
+export async function createHighlight({ articleId, quote, prefix = '', suffix = '', note = '' }) {
+  return requestJson('/api/highlights', {
+    method: 'POST',
+    body: JSON.stringify({ articleId, quote, prefix, suffix, note })
+  });
+}
+
+export async function deleteHighlight(highlightId) {
+  return requestJson(`/api/highlights/${encodeURIComponent(highlightId)}`, {
+    method: 'DELETE',
+    body: JSON.stringify({})
+  });
+}
+
 export async function getSaved(filter = 'all') {
   const params = new URLSearchParams();
   if (filter && filter !== 'all') params.set('filter', filter);
