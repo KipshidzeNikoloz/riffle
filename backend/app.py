@@ -8,7 +8,7 @@ import logging
 import os
 from pathlib import Path
 from typing import Any
-from urllib.parse import urlparse
+from urllib.parse import quote, urlparse
 
 import httpx
 from starlette.applications import Starlette
@@ -19,7 +19,15 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from backend import auth as auth_mod, config, db as db_mod, ranking, rss as rss_mod, worker
+from backend import (
+    auth as auth_mod,
+    config,
+    db as db_mod,
+    images as image_mod,
+    ranking,
+    rss as rss_mod,
+    worker,
+)
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 logger = logging.getLogger(__name__)
@@ -32,7 +40,7 @@ CSP_HEADER = (
     "default-src 'self'; "
     "script-src 'self'; "
     "style-src 'self' 'unsafe-inline'; "
-    "img-src 'self' https: http: data:; "
+    "img-src 'self' data:; "
     "connect-src 'self'; "
     "object-src 'none'; "
     "base-uri 'self'; "
@@ -283,6 +291,68 @@ async def _json_object(request: Request) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) else None
 
 
+def _proxied_media_url(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    trimmed = raw.strip()
+    if not trimmed:
+        return None
+    if trimmed.startswith("data:"):
+        return trimmed
+    if trimmed.startswith("/"):
+        return trimmed
+    try:
+        parsed = urlparse(trimmed)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() in ("http", "https") and parsed.netloc:
+        return f"/api/image?url={quote(trimmed, safe='')}"
+    return None
+
+
+def _media_proxied_block(block: Any) -> Any:
+    if not isinstance(block, dict):
+        return block
+    if block.get("type") == "image" and block.get("url"):
+        proxied = block.get("proxiedUrl") or _proxied_media_url(block.get("url"))
+        if proxied:
+            return {**block, "proxiedUrl": proxied}
+    return block
+
+
+def _with_proxied_media(article: Any) -> Any:
+    if not isinstance(article, dict):
+        return article
+    out = dict(article)
+    hero = out.get("heroImage")
+    if isinstance(hero, dict) and hero.get("url"):
+        proxied = hero.get("proxiedUrl") or _proxied_media_url(hero.get("url"))
+        if proxied:
+            out["heroImage"] = {**hero, "proxiedUrl": proxied}
+    if isinstance(out.get("blocks"), list):
+        out["blocks"] = [_media_proxied_block(block) for block in out["blocks"]]
+    if isinstance(out.get("slides"), list):
+        slides = []
+        for slide in out["slides"]:
+            if isinstance(slide, dict) and isinstance(slide.get("blocks"), list):
+                slides.append(
+                    {
+                        **slide,
+                        "blocks": [_media_proxied_block(block) for block in slide["blocks"]],
+                    }
+                )
+            else:
+                slides.append(slide)
+        out["slides"] = slides
+    return out
+
+
+def _decorate_deck_items(result: Any) -> Any:
+    if isinstance(result, dict) and isinstance(result.get("items"), list):
+        return {**result, "items": [_with_proxied_media(item) for item in result["items"]]}
+    return result
+
+
 def _feed_visible_to_user(feed: dict[str, Any] | None, user_id: int) -> bool:
     if not feed or feed.get("status") == "removed":
         return False
@@ -443,6 +513,7 @@ async def lifespan(app: Starlette):
     app.state.topics = _load_seed_topics()
     app.state.sync_task = None
     app.state.scheduler_task = None
+    app.state.image_cache = image_mod.ImageCache()
 
     if os.environ.get("RIFFLE_DISABLE_STARTUP_SYNC") != "1":
         has_zero_articles = database.count_articles() == 0
@@ -712,7 +783,7 @@ async def api_deck(request: Request) -> JSONResponse:
         result = ranking.compose_deck("blog", taste, page, feeds, blog_id=blog_id, limit=limit)
         result["nextCursor"] = _encode_archive_cursor(page[-1]) if has_more and page else None
         result["syncStatus"] = sync_mgr.get_status()
-        return JSONResponse(result)
+        return JSONResponse(_decorate_deck_items(result))
     if mode == "following":
         followed_ids = [
             fid for fid in (taste.get("followedFeedIds") or [])
@@ -745,7 +816,7 @@ async def api_deck(request: Request) -> JSONResponse:
             articles = database.get_articles(limit=400, user_id=user_id)
     result = ranking.compose_deck(mode, taste, articles, feeds, blog_id=blog_id, limit=limit)
     result["syncStatus"] = sync_mgr.get_status()
-    return JSONResponse(result)
+    return JSONResponse(_decorate_deck_items(result))
 
 
 async def api_search(request: Request) -> JSONResponse:
@@ -784,7 +855,7 @@ async def api_search(request: Request) -> JSONResponse:
         if "heroImage" in article:
             item["heroImage"] = article["heroImage"]
         item["blog"] = feeds_by_id.get(article["feedId"])
-        results.append(item)
+        results.append(_with_proxied_media(item))
     return JSONResponse(
         {
             "query": q,
@@ -982,13 +1053,15 @@ async def api_feed_articles(request: Request) -> JSONResponse:
     has_more = len(rows) > limit
     page = rows[:limit]
     items = [
-        {
-            **article,
-            "blog": feed,
-            "reasonLabel": f"Evergreen · {feed['title']}"
-            if article.get("isEvergreen")
-            else f"From {feed['title']}",
-        }
+        _with_proxied_media(
+            {
+                **article,
+                "blog": feed,
+                "reasonLabel": f"Evergreen · {feed['title']}"
+                if article.get("isEvergreen")
+                else f"From {feed['title']}",
+            }
+        )
         for article in page
     ]
     next_cursor = _encode_archive_cursor(page[-1]) if has_more and page else None
@@ -1005,7 +1078,7 @@ async def api_article_detail(request: Request) -> JSONResponse:
     feed = database.get_feed(article["feedId"])
     if feed and feed.get("ownerUserId") is not None and int(feed["ownerUserId"]) != user_id:
         return JSONResponse({"error": "Article not found"}, status_code=404)
-    return JSONResponse({**article, "blog": feed})
+    return JSONResponse(_with_proxied_media({**article, "blog": feed}))
 
 
 async def api_events(request: Request) -> JSONResponse:
@@ -1155,11 +1228,13 @@ async def api_saved(request: Request) -> JSONResponse:
         if flt == "deep" and mins < 5:
             continue
         items.append(
-            {
-                **article,
-                "savedAt": saved.get("savedAt"),
-                "blog": feeds_by_id.get(article.get("feedId")),
-            }
+            _with_proxied_media(
+                {
+                    **article,
+                    "savedAt": saved.get("savedAt"),
+                    "blog": feeds_by_id.get(article.get("feedId")),
+                }
+            )
         )
     return JSONResponse({"items": items})
 
@@ -1396,6 +1471,35 @@ async def spa_index(request: Request) -> Response:
     return FileResponse(WEB_DIR / "index.html", media_type="text/html")
 
 
+_IMAGE_RESPONSE_HEADERS = {
+    "Cache-Control": "private, max-age=86400",
+    "Content-Disposition": "inline",
+}
+
+
+async def api_image(request: Request) -> Response:
+    url = (request.query_params.get("url") or "").strip()
+    if not url:
+        return JSONResponse({"error": "url is required"}, status_code=400)
+    if len(url) > 2048:
+        return JSONResponse({"error": "Image URL is too long"}, status_code=400)
+    cache = getattr(request.app.state, "image_cache", None)
+    if cache is not None:
+        cached = cache.get(url)
+        if cached is not None:
+            data, content_type = cached
+            return Response(
+                content=data, media_type=content_type, headers=_IMAGE_RESPONSE_HEADERS
+            )
+    try:
+        data, content_type = await image_mod.fetch_image(url)
+    except image_mod.ImageProxyError as exc:
+        return JSONResponse({"error": exc.message}, status_code=exc.status_code)
+    if cache is not None:
+        cache.set(url, data, content_type)
+    return Response(content=data, media_type=content_type, headers=_IMAGE_RESPONSE_HEADERS)
+
+
 async def api_status(request: Request) -> JSONResponse:
     sync_mgr: worker.SyncManager = request.app.state.sync_manager
     return JSONResponse(sync_mgr.get_status())
@@ -1439,6 +1543,7 @@ routes = [
     Route("/api/status", api_status, methods=["GET"]),
     Route("/api/sync/refresh", api_sync_refresh, methods=["POST"]),
     Route("/api/refresh", api_sync_refresh, methods=["POST"]),
+    Route("/api/image", api_image, methods=["GET"]),
     Route("/articles/{article_id}", spa_index, methods=["GET"]),
     Route("/feeds/{feed_id}", spa_index, methods=["GET"]),
     Route("/saved", spa_index, methods=["GET"]),

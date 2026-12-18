@@ -1,0 +1,168 @@
+import asyncio
+
+import httpx
+import pytest
+from starlette.testclient import TestClient
+
+from backend import app as app_mod, images, images as image_mod
+
+
+def _configure(tmp_path, monkeypatch):
+    monkeypatch.setenv("RIFFLE_DISABLE_STARTUP_SYNC", "1")
+    monkeypatch.setattr(app_mod.config, "DATA_DIR", tmp_path)
+    monkeypatch.setattr(app_mod.config, "DB_PATH", tmp_path / "riffle.db")
+
+
+def _setup_admin(client):
+    headers = {"Origin": "http://testserver", "Content-Type": "application/json"}
+    assert (
+        client.post(
+            "/api/auth/setup",
+            json={"username": "admin", "password": "test-password-123"},
+            headers=headers,
+        ).status_code
+        == 200
+    )
+    return headers
+
+
+def test_image_proxy_api_auth_cache_errors_media_and_csp(tmp_path, monkeypatch):
+    _configure(tmp_path, monkeypatch)
+    with TestClient(app_mod.app) as client:
+        assert client.get("/api/image", params={"url": "https://images.example/pic.png"}).status_code == 401
+        headers = _setup_admin(client)
+        assert client.get("/api/image").status_code == 400
+        assert client.get("/api/image", params={"url": "  "}).status_code == 400
+        assert client.get("/api/image", params={"url": "https://x.example/" + "a" * 2100}).status_code == 400
+        assert client.get("/api/image", params={"url": "http://127.0.0.1/pic.png"}).status_code == 400
+
+        calls = []
+
+        async def fake_fetch(url, **kwargs):
+            calls.append(url)
+            return b"\x89PNG\r\n\x1a\nfake", "image/png"
+
+        monkeypatch.setattr(image_mod, "fetch_image", fake_fetch)
+        image_url = "https://images.example/pic.png"
+        first = client.get("/api/image", params={"url": image_url})
+        assert first.status_code == 200
+        assert first.content.startswith(b"\x89PNG")
+        assert first.headers["content-type"].startswith("image/png")
+        assert first.headers["x-content-type-options"] == "nosniff"
+        assert "private" in first.headers["cache-control"]
+        assert "max-age=86400" in first.headers["cache-control"]
+        second = client.get("/api/image", params={"url": image_url})
+        assert second.status_code == 200
+        assert calls == [image_url]
+
+        # API responses emit proxiedUrl for hero and block images.
+        database = app_mod.app.state.db
+        feed = database.get_feeds()[0]
+        database.upsert_article(
+            {
+                "id": "art-image-media",
+                "feedId": feed["id"],
+                "externalId": "art-image-media",
+                "canonicalUrl": "https://example.org/art-image-media",
+                "title": "Image Rich Article",
+                "author": "Author",
+                "publishedAt": "2026-12-16T10:00:00Z",
+                "wordCount": 200,
+                "estimatedReadMinutes": 2,
+                "topics": feed["topics"],
+                "isEvergreen": True,
+                "heroImage": {"url": "https://images.example/hero.jpg", "alt": "Hero"},
+                "blocks": [
+                    {"type": "image", "url": "https://images.example/body.png", "alt": "Body"}
+                ],
+                "readerHtml": '<p>Text</p><img src="https://images.example/inline.png" alt="Inline">',
+            }
+        )
+        detail = client.get("/api/articles/art-image-media").json()
+        assert detail["heroImage"]["proxiedUrl"] == "/api/image?url=https%3A%2F%2Fimages.example%2Fhero.jpg"
+        assert detail["blocks"][0]["proxiedUrl"] == "/api/image?url=https%3A%2F%2Fimages.example%2Fbody.png"
+        deck = client.get("/api/deck?mode=for-you").json()
+        deck_hit = next(item for item in deck["items"] if item["id"] == "art-image-media")
+        assert deck_hit["heroImage"]["proxiedUrl"].startswith("/api/image?url=")
+
+        assert app_mod._proxied_media_url("data:image/png;base64,abc") == "data:image/png;base64,abc"
+        assert app_mod._proxied_media_url("/api/image?url=x") == "/api/image?url=x"
+        assert app_mod._proxied_media_url("javascript:alert(1)") is None
+
+        page = client.get("/")
+        assert page.status_code == 200
+        csp = page.headers.get("content-security-policy", "")
+        assert "img-src 'self' data:" in csp
+        assert "https:" not in csp.split("img-src", 1)[1].split(";", 1)[0]
+
+        # Image cache evicts cleanly.
+        cache = image_mod.ImageCache(max_items=2, max_bytes=1024)
+        cache.set("a", b"1" * 10, "image/png")
+        cache.set("b", b"2" * 10, "image/png")
+        assert cache.get("a") is not None
+        cache.set("c", b"3" * 10, "image/png")
+        assert cache.get("b") is None
+        assert cache.get("a") is not None
+
+
+def test_fetch_image_guardrails_with_mock_transport(monkeypatch):
+    def allow(url):
+        return url.startswith("https://allowed.example/")
+
+    monkeypatch.setattr(images.config, "is_safe_public_url", allow)
+
+    def run(handler, url="https://allowed.example/pic.png", max_bytes=None):
+        transport = httpx.MockTransport(handler)
+        return asyncio.run(images.fetch_image(url, transport=transport, max_bytes=max_bytes))
+
+    def ok_handler(request):
+        if request.url.path == "/redirect":
+            return httpx.Response(302, headers={"location": "/final"})
+        if request.url.path == "/redirect-bad":
+            return httpx.Response(302, headers={"location": "http://127.0.0.1/secret.png"})
+        if request.url.path == "/redirect-missing":
+            return httpx.Response(302)
+        if request.url.path == "/missing":
+            return httpx.Response(404, content=b"nope")
+        if request.url.path == "/html":
+            return httpx.Response(200, headers={"content-type": "text/html"}, content=b"<html>")
+        if request.url.path == "/svg":
+            return httpx.Response(200, headers={"content-type": "image/svg+xml"}, content=b"<svg/>")
+        if request.url.path == "/empty":
+            return httpx.Response(200, headers={"content-type": "image/png"}, content=b"")
+        return httpx.Response(
+            200, headers={"content-type": "image/png; charset=binary"}, content=b"PNGDATA"
+        )
+
+    data, ctype = run(ok_handler)
+    assert data == b"PNGDATA"
+    assert ctype == "image/png"
+
+    redirected, ctype = run(ok_handler, url="https://allowed.example/redirect")
+    assert redirected == b"PNGDATA"
+
+    with pytest.raises(images.ImageProxyError) as exc:
+        run(ok_handler, url="https://blocked.example/pic.png")
+    assert exc.value.status_code == 400
+
+    with pytest.raises(images.ImageProxyError) as exc:
+        run(ok_handler, url="https://allowed.example/redirect-bad")
+    assert exc.value.status_code == 400
+
+    with pytest.raises(images.ImageProxyError) as exc:
+        run(ok_handler, url="https://allowed.example/redirect-missing")
+    assert exc.value.status_code == 502
+
+    for path, expected in (
+        ("/missing", 502),
+        ("/html", 415),
+        ("/svg", 415),
+        ("/empty", 502),
+    ):
+        with pytest.raises(images.ImageProxyError) as exc:
+            run(ok_handler, url=f"https://allowed.example{path}")
+        assert exc.value.status_code == expected, path
+
+    with pytest.raises(images.ImageProxyError) as exc:
+        run(ok_handler, max_bytes=3)
+    assert exc.value.status_code == 413
