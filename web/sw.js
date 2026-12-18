@@ -1,4 +1,4 @@
-const CACHE_NAME = 'riffle-web-v4';
+const CACHE_NAME = 'riffle-web-v5';
 const ASSETS = [
   './',
   './index.html',

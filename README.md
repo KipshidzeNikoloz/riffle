@@ -54,6 +54,10 @@ Data lives in `./data` by default (SQLite WAL at `data/riffle.db`). Override wit
 If you serve Riffle behind a reverse proxy or another origin, add the external origin(s) as a comma-separated list in `RIFFLE_ALLOWED_ORIGINS`. If the proxy terminates TLS or rewrites the `Host` header, also set `RIFFLE_TRUST_PROXY_HEADERS=1` so origin checks honor `X-Forwarded-Host` / `X-Forwarded-Proto`.
 
 > **Accounts:** On first run you create the admin account, then optional additional accounts from Tune (closed registration). Each account has its own taste, saved shelf, imported feeds, and server-persisted data; sessions use HttpOnly `SameSite=Lax` cookies (`Secure` when served over HTTPS). Use HTTPS/Tailscale behind a reverse proxy when exposing beyond localhost/LAN, and set `RIFFLE_TRUST_PROXY_HEADERS=1` only behind a trusted proxy that sets `X-Forwarded-Host`/`X-Forwarded-Proto`.
+>
+> **Offline/PWA requires a secure context:** Service-worker caching and install prompts work on `https://` (including Tailscale HTTPS) and `localhost`/`127.0.0.1`. On plain `http://LAN-IP` the app still works online but offline caching is disabled and the stream shows an honest dismissible notice.
+>
+> **Container user:** The image entrypoint fixes ownership of `RIFFLE_DATA_DIR` (default `/data`) and then runs uvicorn as unprivileged user `riffle` (UID/GID 1000).
 
 ### Docker (single container)
 

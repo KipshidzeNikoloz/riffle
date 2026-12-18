@@ -3,9 +3,26 @@
   "short_name": "Riffle",
   "description": "A calm, swipe-first self-hosted RSS reader with Hero Cards, Carousel pages, and zero unread guilt.",
   "start_url": "./index.html",
+  "scope": "./",
   "display": "standalone",
   "background_color": "#F4EEE3",
   "theme_color": "#F4EEE3",
+  "shortcuts": [
+    {
+      "name": "Saved shelf",
+      "short_name": "Saved",
+      "description": "Open saved articles and highlights",
+      "url": "/saved",
+      "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    },
+    {
+      "name": "Reader stream",
+      "short_name": "Stream",
+      "description": "Open the Riffle stream",
+      "url": "/",
+      "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
+    }
+  ],
   "icons": [
     {
       "src": "icons/icon-192.png",

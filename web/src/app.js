@@ -251,6 +251,31 @@ let pendingRefreshDeckReload = false;
 let tuneOpenToken = 0;
 
 const GESTURE_CUE_KEY = 'riffle_gesture_cue_dismissed_v1';
+const INSECURE_NOTICE_KEY = 'riffle_insecure_notice_dismissed_v1';
+let insecureNoticeDismissed = (() => {
+  try {
+    return localStorage.getItem(INSECURE_NOTICE_KEY) === '1';
+  } catch {
+    return false;
+  }
+})();
+
+function renderInsecureNoticeHtml() {
+  if (
+    typeof window === 'undefined' ||
+    window.isSecureContext ||
+    location.protocol === 'https:' ||
+    insecureNoticeDismissed
+  ) {
+    return '';
+  }
+  return `
+    <div class="insecure-notice" role="status">
+      <span>Offline install needs HTTPS — open Riffle via Tailscale or a secure proxy to enable offline caching.</span>
+      <button type="button" class="btn-link" data-action="dismiss-insecure-notice">Dismiss</button>
+    </div>
+  `;
+}
 let gestureCueDismissed = (() => {
   try {
     return localStorage.getItem(GESTURE_CUE_KEY) === '1';
@@ -4621,7 +4646,7 @@ function renderStream() {
   streamMount.hidden = false;
 
   const scopedBlog = scopedBlogId ? blogById.get(scopedBlogId) || { id: scopedBlogId, title: 'Blog' } : null;
-  const topChromeHtml = renderTopChromeHtml(scopedBlog);
+  const topChromeHtml = `${renderTopChromeHtml(scopedBlog)}${renderInsecureNoticeHtml()}`;
 
   // First-Boot Live Sync Card or initial deck loading state
   if ((deckLoading || isStatusSyncing(syncStatus)) && deck.length === 0 && !isStarterFollowVisible()) {
@@ -6547,6 +6572,14 @@ appEl.addEventListener('click', async (e) => {
       announce('Gesture tips dismissed');
       break;
     }
+    case 'dismiss-insecure-notice': {
+      insecureNoticeDismissed = true;
+      try {
+        localStorage.setItem(INSECURE_NOTICE_KEY, '1');
+      } catch {}
+      document.querySelectorAll('.insecure-notice').forEach((el) => el.remove());
+      break;
+    }
     case 'switch-stream-mode': {
       const mode = trigger.getAttribute('data-mode');
       await switchStreamMode(mode);
@@ -7480,7 +7513,23 @@ if (
     location.hostname === 'localhost' ||
     location.hostname === '127.0.0.1')
 ) {
-  navigator.serviceWorker.register('./sw.js').catch(() => {});
+  navigator.serviceWorker
+    .register('./sw.js')
+    .then((registration) => {
+      registration.addEventListener('updatefound', () => {
+        const installing = registration.installing;
+        if (!installing) return;
+        installing.addEventListener('statechange', () => {
+          if (installing.state === 'installed' && navigator.serviceWorker.controller) {
+            showToast('New version available', {
+              undoLabel: 'Reload',
+              onUndo: () => window.location.reload()
+            });
+          }
+        });
+      });
+    })
+    .catch(() => {});
 }
 
 initApp();
