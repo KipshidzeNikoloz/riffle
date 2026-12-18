@@ -135,6 +135,15 @@ CREATE TABLE IF NOT EXISTS sync_runs (
 """
 
 
+SCHEMA_VERSION = 1
+
+# Ordered, append-only schema migrations. Each entry runs once and bumps
+# PRAGMA user_version, so existing deployed databases gain new schema safely.
+_MIGRATIONS: tuple[tuple[int, str], ...] = (
+    (1, _SCHEMA_SQL),
+)
+
+
 def _utc_now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -177,11 +186,31 @@ class Database:
         finally:
             conn.close()
 
+    def _migrate(self, conn: sqlite3.Connection) -> int:
+        """Apply pending schema migrations and return the resulting user_version."""
+        current = int(conn.execute("PRAGMA user_version").fetchone()[0] or 0)
+        for version, statement in _MIGRATIONS:
+            if version <= current:
+                continue
+            conn.executescript(statement)
+            conn.execute(f"PRAGMA user_version = {int(version)}")
+            current = version
+        return current
+
+    def get_schema_version(self) -> int:
+        with self._connect() as conn:
+            return int(conn.execute("PRAGMA user_version").fetchone()[0] or 0)
+
+    def migrate(self) -> int:
+        """Apply pending schema migrations without seeding."""
+        with self._connect() as conn:
+            return self._migrate(conn)
+
     def init_and_seed(self, seed_path: str | Path | None = None) -> None:
-        """Create schema if missing, retire fictional prototype feeds, and upsert real seed blogs."""
+        """Migrate schema, retire fictional prototype feeds, and upsert real seed blogs."""
         target_seed = Path(seed_path) if seed_path is not None else config.SEED_PATH
         with self._connect() as conn:
-            conn.executescript(_SCHEMA_SQL)
+            self._migrate(conn)
             now = _utc_now_iso()
 
             taste_exists = conn.execute("SELECT 1 FROM taste_state WHERE id = 1").fetchone()
