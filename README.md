@@ -84,6 +84,10 @@ To restore: stop the service, replace `data/riffle.db` with the backup, delete s
 
 Per-user data (profile, taste, saved rows/snapshots, highlights, and imported feed metadata) can be downloaded as JSON from **Tune → Account → Export my data** or `GET /api/export` while signed in.
 
+### Opt-in Sitemap Backfill
+
+Riffle never scrapes arbitrary sites. Owners of imported feeds (and admins for curated feeds) can optionally queue a sitemap-only backfill with `POST /api/feeds/{id}/backfill` (`{"sitemapUrl": "...", "maxItems": 20}`; sitemap must be on the feed's site host) and inspect progress with `GET /api/feeds/{id}/backfill`. Runs respect `robots.txt`, cap items to 1–50, pace article fetches, skip already-stored full articles, and record cursor/progress/errors.
+
 ### Run Backend Tests
 
 ```bash
