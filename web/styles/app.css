@@ -2158,6 +2158,7 @@ button {
 .reader-scroll {
   flex: 1;
   overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 18px 12px calc(72px + env(safe-area-inset-bottom));
   scrollbar-width: thin;
   scrollbar-color: var(--border-subtle) transparent;
@@ -2439,6 +2440,13 @@ button {
 
 .reader-next-btn {
   flex-shrink: 0;
+}
+
+.reader-footer-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  justify-content: flex-end;
 }
 
 .reader-contents {

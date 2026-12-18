@@ -3941,6 +3941,88 @@ function updateReaderScrollState() {
   });
 }
 
+function openAdjacentArticleInReader(direction = 1) {
+  if (!deck.length) return;
+  const currentId = readerState?.articleId || currentCard()?.id;
+  const curIdx = deck.findIndex((c) => c && c.id === currentId);
+  const baseIdx = curIdx >= 0 ? curIdx : postIndex;
+  const nextIdx = (baseIdx + direction + deck.length) % deck.length;
+  const nextCard = deck[nextIdx];
+  if (!nextCard || nextCard.id === currentId) return;
+  postIndex = nextIdx;
+  slideIndex = 0;
+  heroEnteredAt = performance.now();
+  heroDwellPausedAt = null;
+  saveCurrentStreamToCache();
+  renderStream();
+  openReaderFor(nextCard, null);
+}
+
+function attachReaderEdgeGestures(article, blog, scroller) {
+  if (!scroller) return;
+  let start = null;
+  const interactiveSelector = 'button, a, input, select, textarea, label';
+  const atBoundaries = () => {
+    const maxScroll = Math.max(1, scroller.scrollHeight - scroller.clientHeight);
+    return {
+      atTop: scroller.scrollTop <= 2,
+      atBottom: scroller.scrollTop >= maxScroll - 2
+    };
+  };
+
+  scroller.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' || e.isPrimary === false) {
+      start = null;
+      return;
+    }
+    if (e.target?.closest?.(interactiveSelector)) {
+      start = null;
+      return;
+    }
+    if (String(window.getSelection?.() || '').trim()) {
+      start = null;
+      return;
+    }
+    const bounds = atBoundaries();
+    start = {
+      x: e.clientX,
+      y: e.clientY,
+      time: performance.now(),
+      pointerId: e.pointerId,
+      atTop: bounds.atTop,
+      atBottom: bounds.atBottom
+    };
+  });
+
+  const finish = (e) => {
+    if (!start || e.pointerId !== start.pointerId) return;
+    const s = start;
+    start = null;
+    if (readerState?.articleId !== article.id) return;
+    if (performance.now() - s.time > 900) return;
+    const dx = e.clientX - s.x;
+    const dy = e.clientY - s.y;
+    const ax = Math.abs(dx);
+    const ay = Math.abs(dy);
+    if (s.atBottom && ax > 56 && ax > ay * 1.2 && dx < 0) {
+      enterBlogStream(blog.id, { avoidArticleId: article.id });
+      return;
+    }
+    if (s.atBottom && ay > 56 && ay > ax * 1.1 && dy < 0) {
+      openAdjacentArticleInReader(1);
+      return;
+    }
+    if (s.atTop && ay > 56 && ay > ax * 1.1 && dy > 0) {
+      closeActiveModal();
+    }
+  };
+
+  scroller.addEventListener('pointerup', finish);
+  scroller.addEventListener('pointercancel', () => {
+    start = null;
+  });
+}
+
 function renderReader() {
   if (!readerState) {
     readerHeadings = [];
@@ -3968,6 +4050,8 @@ function renderReader() {
   const nextFromBlog = blogArticles.length > 1 && curBlogIdx >= 0
     ? blogArticles[(curBlogIdx + 1) % blogArticles.length]
     : null;
+  const nextDeckCard = deck.length > 1 ? deck[(postIndex + 1) % deck.length] : null;
+  const nextDeckArticle = nextDeckCard && nextDeckCard.id !== article.id ? nextDeckCard : null;
 
   let bodyHtml = article.readerHtml || buildFallbackReaderHtml(article);
   if (readerState.resumeAnchorId) {
@@ -4117,13 +4201,30 @@ function renderReader() {
               <span class="reader-footer-note">
                 Reading position remembered locally<span class="reader-esc-hint"> · Esc to return to stream</span>
               </span>
-              ${
-                nextFromBlog
-                  ? `<button type="button" class="btn-primary reader-next-btn" data-action="open-next-in-reader" data-article-id="${esc(nextFromBlog.id)}">
-                      Next from ${esc(blog.title)} ${icon('arrowRight', { size: 15 })}
-                    </button>`
-                  : ''
-              }
+              <div class="reader-footer-actions">
+                ${
+                  nextDeckArticle
+                    ? `<button type="button" class="btn-primary reader-next-btn" data-action="open-next-article-in-reader">
+                         Next article ${icon('arrowRight', { size: 15 })}
+                       </button>`
+                    : ''
+                }
+                ${
+                  nextFromBlog && nextFromBlog.id !== nextDeckArticle?.id
+                    ? `<button type="button" class="btn-secondary reader-next-btn" data-action="open-next-in-reader" data-article-id="${esc(nextFromBlog.id)}">
+                         Next from ${esc(blog.title)} ${icon('arrowRight', { size: 15 })}
+                       </button>`
+                    : ''
+                }
+                <button
+                  type="button"
+                  class="btn-secondary reader-next-btn"
+                  data-action="enter-blog-stream"
+                  data-blog-id="${esc(blog.id)}"
+                >
+                  More from ${esc(blog.title)}
+                </button>
+              </div>
             </div>
           </article>
           ${contentsHtml}
@@ -4134,6 +4235,7 @@ function renderReader() {
 
   const scroller = document.getElementById('reader-scroll');
   if (scroller) {
+    attachReaderEdgeGestures(article, blog, scroller);
     scroller.addEventListener(
       'scroll',
       () => {
@@ -5074,6 +5176,9 @@ appEl.addEventListener('click', async (e) => {
       if (nextArt) openReaderFor(nextArt, null);
       break;
     }
+    case 'open-next-article-in-reader':
+      openAdjacentArticleInReader(1);
+      break;
     case 'jump-reader-heading': {
       const anchorId = trigger.getAttribute('data-anchor-id');
       const target = anchorId ? document.getElementById(anchorId) : null;
