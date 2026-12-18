@@ -504,6 +504,13 @@ export async function createHighlight({ articleId, quote, prefix = '', suffix = 
   });
 }
 
+export async function updateHighlight(highlightId, patch) {
+  return requestJson(`/api/highlights/${encodeURIComponent(highlightId)}`, {
+    method: 'PATCH',
+    body: JSON.stringify(patch)
+  });
+}
+
 export async function deleteHighlight(highlightId) {
   return requestJson(`/api/highlights/${encodeURIComponent(highlightId)}`, {
     method: 'DELETE',

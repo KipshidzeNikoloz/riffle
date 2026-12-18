@@ -187,3 +187,44 @@ def test_highlights_are_isolated_per_user(tmp_path, monkeypatch):
         assert [item["id"] for item in client.get("/api/highlights").json()["items"]] == [
             bob_hl["id"]
         ]
+
+
+def test_highlight_block_id_and_note_update_isolation(tmp_path, monkeypatch):
+    _configure(tmp_path, monkeypatch)
+    with TestClient(app_mod.app) as client:
+        headers = {"Origin": "http://testserver", "Content-Type": "application/json"}
+        assert client.post("/api/auth/setup", json={"username": "admin", "password": "test-password-123"}, headers=headers).status_code == 200
+        _seed_article(app_mod.app.state.db)
+        created = client.post(
+            "/api/highlights",
+            json={
+                "articleId": "art-hl-1",
+                "quote": "Block anchored quote.",
+                "blockId": "blk-4-abcdef1234",
+            },
+            headers=headers,
+        )
+        assert created.status_code == 201
+        highlight = created.json()["highlight"]
+        assert highlight["blockId"] == "blk-4-abcdef1234"
+        assert highlight["note"] == ""
+
+        updated = client.patch(
+            f"/api/highlights/{highlight['id']}",
+            json={"note": "  Remember this idea.  "},
+            headers=headers,
+        )
+        assert updated.status_code == 200
+        assert updated.json()["highlight"]["note"] == "Remember this idea."
+        assert updated.json()["highlight"]["blockId"] == "blk-4-abcdef1234"
+        cleared = client.patch(f"/api/highlights/{highlight['id']}", json={"note": ""}, headers=headers)
+        assert cleared.json()["highlight"]["note"] == ""
+        assert client.patch(f"/api/highlights/{highlight['id']}", json={}, headers=headers).status_code == 400
+        assert client.patch(f"/api/highlights/{highlight['id']}", json={"note": 5}, headers=headers).status_code == 400
+        assert client.patch(f"/api/highlights/{highlight['id']}", json={"note": "x" * 1001}, headers=headers).status_code == 400
+        assert client.post("/api/highlights", json={"articleId": "art-hl-1", "quote": "q", "blockId": 3}, headers=headers).status_code == 400
+
+        assert client.post("/api/users", json={"username": "bob", "password": "bob-password-123"}, headers=headers).status_code == 201
+        client.post("/api/auth/logout", json={}, headers=headers)
+        assert client.post("/api/auth/login", json={"username": "bob", "password": "bob-password-123"}, headers=headers).status_code == 200
+        assert client.patch(f"/api/highlights/{highlight['id']}", json={"note": "hacked"}, headers=headers).status_code == 404

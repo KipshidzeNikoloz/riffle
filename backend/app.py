@@ -1430,7 +1430,7 @@ async def api_highlight_create(request: Request) -> JSONResponse:
         return JSONResponse({"error": "quote is required"}, status_code=400)
     if len(quote.strip()) > 2000:
         return JSONResponse({"error": "quote is too long"}, status_code=400)
-    for field, limit in (("prefix", 400), ("suffix", 400), ("note", 1000)):
+    for field, limit in (("prefix", 400), ("suffix", 400), ("note", 1000), ("blockId", 64)):
         value = payload.get(field, "")
         if value is not None and not isinstance(value, str):
             return JSONResponse({"error": f"{field} must be a string"}, status_code=400)
@@ -1452,12 +1452,34 @@ async def api_highlight_create(request: Request) -> JSONResponse:
             prefix=payload.get("prefix") or "",
             suffix=payload.get("suffix") or "",
             note=payload.get("note") or "",
+            block_id=payload.get("blockId") or "",
         )
     except ValueError as exc:
         if str(exc) == "article_not_found":
             return JSONResponse({"error": "Article not found"}, status_code=404)
         return JSONResponse({"error": "Invalid highlight"}, status_code=400)
     return JSONResponse({"highlight": highlight}, status_code=201)
+
+
+async def api_highlight_update(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user_id = int(request.state.user["id"])
+    highlight_id = request.path_params.get("highlight_id", "")
+    payload = await _json_object(request)
+    if payload is None:
+        return JSONResponse({"error": "JSON body must be an object"}, status_code=400)
+    note = payload.get("note") if "note" in payload else None
+    block_id = payload.get("blockId") if "blockId" in payload else None
+    if note is None and block_id is None:
+        return JSONResponse({"error": "note or blockId is required"}, status_code=400)
+    if note is not None and (not isinstance(note, str) or len(note) > 1000):
+        return JSONResponse({"error": "note must be a string up to 1000 characters"}, status_code=400)
+    if block_id is not None and (not isinstance(block_id, str) or len(block_id) > 64):
+        return JSONResponse({"error": "blockId must be a string up to 64 characters"}, status_code=400)
+    updated = database.update_highlight(user_id, highlight_id, note=note, block_id=block_id)
+    if updated is None:
+        return JSONResponse({"error": "Highlight not found"}, status_code=404)
+    return JSONResponse({"highlight": updated})
 
 
 async def api_highlight_delete(request: Request) -> JSONResponse:
@@ -1713,6 +1735,7 @@ routes = [
     Route("/api/export", api_export, methods=["GET"]),
     Route("/api/highlights", api_highlights, methods=["GET"]),
     Route("/api/highlights", api_highlight_create, methods=["POST"]),
+    Route("/api/highlights/{highlight_id}", api_highlight_update, methods=["PATCH"]),
     Route("/api/highlights/{highlight_id}", api_highlight_delete, methods=["DELETE"]),
     Route("/api/opml/import", api_opml_import, methods=["POST"]),
     Route("/api/opml/export", api_opml_export, methods=["GET"]),

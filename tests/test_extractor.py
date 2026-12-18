@@ -280,3 +280,18 @@ def test_sanitize_html_preserves_bdi_and_valid_lang_dir_attributes():
     assert "<bdi>Name</bdi>" in clean
     assert 'lang="bad lang!"' not in clean
     assert 'dir="sideways"' not in clean
+
+
+def test_extracted_blocks_have_stable_unique_block_ids():
+    raw = (
+        "<html><body><article><h1>Heading</h1>"
+        "<p>" + ("Repeatable paragraph text for stable blocks. " * 8) + "</p>"
+        "<blockquote>A useful pull quote for the reader.</blockquote>"
+        "</article></body></html>"
+    )
+    first = extractor.extract_article_from_html(raw, "https://example.org/block-ids")
+    second = extractor.extract_article_from_html(raw, "https://example.org/block-ids")
+    ids = [block.get("blockId") for block in first["blocks"]]
+    assert all(isinstance(bid, str) and bid.startswith("blk-") for bid in ids)
+    assert len(ids) == len(set(ids))
+    assert ids == [block.get("blockId") for block in second["blocks"]]

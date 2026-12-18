@@ -8,6 +8,7 @@ import {
   getLiked,
   getHighlights,
   createHighlight,
+  updateHighlight,
   deleteHighlight,
   importOpml,
   exportOpmlUrl,
@@ -216,6 +217,8 @@ let tuneFeedsError = '';
 let readerHighlights = [];
 let readerHighlightsError = '';
 let readerHighlightsToken = 0;
+let readerNoteEditingId = null;
+let highlightNoteSaving = false;
 let pendingHighlightSelection = null;
 let highlightSaving = false;
 let selectionCheckTimer = null;
@@ -1959,6 +1962,7 @@ async function openReaderFor(article, resumeAnchorId = null, { replaceHistory = 
     restoreRatio: resumeAnchorId ? null : getReaderPositionRatio(article.id),
     restored: false
   };
+  readerNoteEditingId = null;
   readerHighlights = [];
   readerHighlightsError = '';
   pendingHighlightSelection = null;
@@ -3577,6 +3581,7 @@ function renderHighlightsPageItemsHtml() {
           </div>
           <blockquote class="highlight-card-quote">“${esc(quote.length > 320 ? `${quote.slice(0, 320).trim()}…` : quote)}”</blockquote>
           ${h.articleTitle ? `<p class="highlight-card-source">From <strong>${esc(h.articleTitle)}</strong></p>` : ''}
+          ${h.note ? `<p class="highlight-card-note">Note: ${esc(normalizeHighlightText(h.note))}</p>` : ''}
           <div class="saved-card-actions">
             <button
               type="button"
@@ -5233,20 +5238,45 @@ function renderReaderHighlightsHtml() {
           .map((h) => {
             const quote = normalizeHighlightText(h.quote);
             const created = h.createdAt ? formatRelativeTime(h.createdAt) : '';
+            const editing = readerNoteEditingId === h.id;
             return `
               <li class="reader-highlight-item">
                 <blockquote class="reader-highlight-quote">“${esc(quote)}”</blockquote>
+                ${h.note ? `<p class="reader-highlight-note">${esc(h.note)}</p>` : ''}
+                ${
+                  editing
+                    ? `<div class="reader-highlight-note-form">
+                         <label class="sr-only" for="reader-note-input">Highlight note</label>
+                         <textarea id="reader-note-input" rows="2" maxlength="1000" placeholder="Add a note…">${esc(h.note || '')}</textarea>
+                         <div class="reader-highlight-note-actions">
+                           <button type="button" class="btn-primary" data-action="save-highlight-note" data-highlight-id="${esc(h.id)}" ${highlightNoteSaving ? 'disabled' : ''}>${highlightNoteSaving ? 'Saving…' : 'Save note'}</button>
+                           <button type="button" class="btn-secondary" data-action="cancel-highlight-note">Cancel</button>
+                         </div>
+                       </div>`
+                    : ''
+                }
                 <div class="reader-highlight-meta">
                   ${created ? `<span class="reader-highlight-date">${esc(created)}</span>` : '<span></span>'}
-                  <button
-                    type="button"
-                    class="btn-secondary reader-highlight-delete"
-                    data-action="delete-reader-highlight"
-                    data-highlight-id="${esc(h.id)}"
-                    aria-label="Remove highlight"
-                  >
-                    Remove
-                  </button>
+                  <div class="reader-highlight-controls">
+                    <button
+                      type="button"
+                      class="btn-secondary reader-highlight-delete"
+                      data-action="edit-highlight-note"
+                      data-highlight-id="${esc(h.id)}"
+                      aria-label="${h.note ? 'Edit highlight note' : 'Add highlight note'}"
+                    >
+                      ${h.note ? 'Edit note' : 'Add note'}
+                    </button>
+                    <button
+                      type="button"
+                      class="btn-secondary reader-highlight-delete"
+                      data-action="delete-reader-highlight"
+                      data-highlight-id="${esc(h.id)}"
+                      aria-label="Remove highlight"
+                    >
+                      Remove
+                    </button>
+                  </div>
                 </div>
               </li>
             `;
@@ -5328,6 +5358,7 @@ function renderReader() {
     document.body.classList.remove('reader-open');
     readerMoreOpen = false;
     readerLightbox = null;
+    readerNoteEditingId = null;
     readerHeadings = [];
     readerMount.innerHTML = '';
     return;
@@ -5338,6 +5369,7 @@ function renderReader() {
     readerHeadings = [];
     readerMoreOpen = false;
     readerLightbox = null;
+    readerNoteEditingId = null;
     document.body.classList.remove('reader-open');
     readerMount.innerHTML = '';
     return;
@@ -6950,12 +6982,62 @@ appEl.addEventListener('click', async (e) => {
       }
       break;
     }
+    case 'edit-highlight-note': {
+      const id = trigger.getAttribute('data-highlight-id');
+      if (!id) break;
+      readerNoteEditingId = id;
+      patchReaderHighlights();
+      requestAnimationFrame(() => {
+        const input = document.getElementById('reader-note-input');
+        if (input instanceof HTMLTextAreaElement) {
+          input.focus({ preventScroll: true });
+          input.setSelectionRange(input.value.length, input.value.length);
+        }
+      });
+      break;
+    }
+    case 'cancel-highlight-note':
+      readerNoteEditingId = null;
+      patchReaderHighlights();
+      break;
+    case 'save-highlight-note': {
+      const highlightId = trigger.getAttribute('data-highlight-id');
+      const input = document.getElementById('reader-note-input');
+      if (!highlightId || !(input instanceof HTMLTextAreaElement) || highlightNoteSaving) break;
+      highlightNoteSaving = true;
+      if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
+      try {
+        const res = await updateHighlight(highlightId, { note: input.value.trim() });
+        const updated = res?.highlight;
+        if (updated) {
+          readerHighlights = readerHighlights.map((item) =>
+            item.id === highlightId ? { ...item, ...updated } : item
+          );
+          savedHighlights = savedHighlights.map((item) =>
+            item.id === highlightId ? { ...item, ...updated } : item
+          );
+        }
+        readerNoteEditingId = null;
+        patchReaderHighlights();
+        if (savedShelfOpen && savedView === 'highlights') patchSavedResultsAndCount();
+        showToast(updated?.note ? 'Note saved' : 'Note cleared');
+        announce('Highlight note saved');
+      } catch {
+        if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
+        showToast('Could not save note');
+        announce('Could not save note');
+      } finally {
+        highlightNoteSaving = false;
+      }
+      break;
+    }
     case 'delete-reader-highlight': {
       const highlightId = trigger.getAttribute('data-highlight-id');
       if (!highlightId) break;
       if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
       try {
         await deleteHighlight(highlightId);
+        if (readerNoteEditingId === highlightId) readerNoteEditingId = null;
         readerHighlights = readerHighlights.filter((item) => item.id !== highlightId);
         savedHighlights = savedHighlights.filter((item) => item.id !== highlightId);
         patchReaderHighlights();
