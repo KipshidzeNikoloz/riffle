@@ -153,7 +153,10 @@ const pendingSeenRequests = new Set();
 let endOfDeckFetchInFlight = false;
 
 // Overlays
-let readerState = null; // { articleId, resumeAnchorId, openedAt, loading }
+let readerState = null; // { articleId, resumeAnchorId, openedAt, loading, restoreRatio, restored }
+const READER_POSITIONS_KEY = 'riffle_reader_positions_v1';
+const READER_POSITIONS_MAX = 200;
+let readerPositionSaveTimer = null;
 let aaPopoverOpen = false;
 let savedShelfOpen = false;
 let savedFilter = 'all';
@@ -1395,6 +1398,9 @@ async function enterBlogStream(blogId, { avoidArticleId = null } = {}) {
 
   // Close Full Reader or sheet if triggered from inside an overlay
   if (readerState || savedShelfOpen || tuneDrawerOpen || moreSheetArticleId) {
+    if (readerState) captureCurrentReaderPosition();
+    clearTimeout(readerPositionSaveTimer);
+    readerPositionSaveTimer = null;
     readerState = null;
     aaPopoverOpen = false;
     savedShelfOpen = false;
@@ -1543,8 +1549,56 @@ async function switchStreamMode(nextMode) {
   announce(`Switched to ${nextMode === 'following' ? 'Following' : 'For You'}`);
 }
 
+function loadReaderPositions() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(READER_POSITIONS_KEY) || '{}');
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function getReaderPositionRatio(articleId) {
+  if (!articleId) return 0;
+  const entry = loadReaderPositions()[articleId];
+  const ratio = Number(entry?.ratio);
+  return Number.isFinite(ratio) ? Math.max(0, Math.min(1, ratio)) : 0;
+}
+
+function persistReaderPosition(articleId, ratio) {
+  if (!articleId || !Number.isFinite(ratio)) return;
+  const positions = loadReaderPositions();
+  positions[articleId] = {
+    ratio: Number(Math.max(0, Math.min(1, ratio)).toFixed(4)),
+    updatedAt: Date.now()
+  };
+  const keys = Object.keys(positions);
+  if (keys.length > READER_POSITIONS_MAX) {
+    keys
+      .sort((a, b) => (Number(positions[a]?.updatedAt) || 0) - (Number(positions[b]?.updatedAt) || 0))
+      .slice(0, keys.length - READER_POSITIONS_MAX)
+      .forEach((key) => delete positions[key]);
+  }
+  try {
+    localStorage.setItem(READER_POSITIONS_KEY, JSON.stringify(positions));
+  } catch {}
+}
+
+function captureCurrentReaderPosition() {
+  if (!readerState || readerState.loading || !readerState.restored) return;
+  const scroller = document.getElementById('reader-scroll');
+  if (!scroller) return;
+  const maxScroll = Math.max(1, scroller.scrollHeight - scroller.clientHeight);
+  persistReaderPosition(readerState.articleId, scroller.scrollTop / maxScroll);
+}
+
 async function openReaderFor(article, resumeAnchorId = null) {
   if (!article) return;
+  if (readerState && readerState.articleId !== article.id) {
+    captureCurrentReaderPosition();
+  }
+  clearTimeout(readerPositionSaveTimer);
+  readerPositionSaveTimer = null;
   registerArticle(article);
   captureFocusForModal();
   const needsFetch = !article.readerHtml;
@@ -1552,7 +1606,9 @@ async function openReaderFor(article, resumeAnchorId = null) {
     articleId: article.id,
     resumeAnchorId,
     openedAt: performance.now(),
-    loading: needsFetch
+    loading: needsFetch,
+    restoreRatio: resumeAnchorId ? null : getReaderPositionRatio(article.id),
+    restored: false
   };
   pushOrReplaceUiLayer('reader');
   aaPopoverOpen = false;
@@ -1571,25 +1627,17 @@ async function openReaderFor(article, resumeAnchorId = null) {
       // Keep fallback hook/blocks rendering if offline
     } finally {
       if (readerState?.articleId === article.id) {
+        const focusDesc = captureFocusDescriptor();
         readerState.loading = false;
         renderReader();
+        if (focusDesc) {
+          restoreFocusDescriptor(focusDesc);
+        } else if (!readerMount.contains(document.activeElement)) {
+          focusInsideModal(readerMount);
+        }
       }
     }
   }
-
-  requestAnimationFrame(() => {
-    if (readerState?.articleId !== article.id) return;
-    const scroller = document.getElementById('reader-scroll');
-    if (!scroller) return;
-    if (resumeAnchorId) {
-      const anchor = scroller.querySelector('[data-resume-anchor="true"]');
-      if (anchor) {
-        anchor.scrollIntoView({ behavior: 'smooth', block: 'start' });
-        return;
-      }
-    }
-    scroller.scrollTop = 0;
-  });
 }
 
 function closeActiveModal() {
@@ -1625,6 +1673,9 @@ function closeActiveModal() {
     searchLoading = false;
     renderSheet();
   } else if (readerState) {
+    captureCurrentReaderPosition();
+    clearTimeout(readerPositionSaveTimer);
+    readerPositionSaveTimer = null;
     readerState = null;
     readerHeadings = [];
     renderReader();
@@ -3584,7 +3635,9 @@ function renderReader() {
             ${bodyHtml}
 
             <div class="reader-footer-nav">
-              <span class="reader-footer-note">Reading position remembered locally · Esc to return to stream</span>
+              <span class="reader-footer-note">
+                Reading position remembered locally<span class="reader-esc-hint"> · Esc to return to stream</span>
+              </span>
               ${
                 nextFromBlog
                   ? `<button type="button" class="btn-primary reader-next-btn" data-action="open-next-in-reader" data-article-id="${esc(nextFromBlog.id)}">
@@ -3607,14 +3660,43 @@ function renderReader() {
       () => {
         updateReaderScrollState();
         const maxScroll = Math.max(1, scroller.scrollHeight - scroller.clientHeight);
-        const ratio = scroller.scrollTop / maxScroll;
+        const ratio = Math.min(1, Math.max(0, scroller.scrollTop / maxScroll));
+        if (readerState?.articleId === article.id && !readerState.loading && readerState.restored) {
+          clearTimeout(readerPositionSaveTimer);
+          readerPositionSaveTimer = setTimeout(() => {
+            if (readerState?.articleId === article.id) {
+              persistReaderPosition(article.id, ratio);
+            }
+          }, 150);
+        }
         if (ratio >= 0.65 && readerState) {
           emitSignalOnce(article, 'reader-deep-scroll', { scrollDepthRatio: Number(ratio.toFixed(2)) });
         }
       },
       { passive: true }
     );
-    requestAnimationFrame(updateReaderScrollState);
+    requestAnimationFrame(() => {
+      updateReaderScrollState();
+      if (!readerState || readerState.articleId !== article.id || readerState.loading || readerState.restored) {
+        return;
+      }
+      readerState.restored = true;
+      const activeScroller = document.getElementById('reader-scroll');
+      if (!activeScroller) return;
+      if (readerState.resumeAnchorId) {
+        const anchor = activeScroller.querySelector('[data-resume-anchor="true"]');
+        if (anchor) {
+          anchor.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          return;
+        }
+      }
+      const ratio = Number(readerState.restoreRatio);
+      if (Number.isFinite(ratio) && ratio > 0.005) {
+        const maxScroll = Math.max(0, activeScroller.scrollHeight - activeScroller.clientHeight);
+        activeScroller.scrollTop = Math.round(ratio * maxScroll);
+      }
+      updateReaderScrollState();
+    });
   }
 }
 
