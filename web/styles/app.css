@@ -953,8 +953,8 @@ button {
   justify-content: center;
 }
 
-.slide-bars.is-continuous {
-  width: min(390px, 82%);
+.slide-bars.is-slider {
+  width: min(390px, 84%);
   gap: 0;
 }
 
@@ -975,36 +975,32 @@ button {
   outline-offset: -2px;
 }
 
-.slide-rail-track {
-  position: relative;
-  display: block;
+.slide-rail-segments {
+  display: flex;
+  align-items: center;
   width: 100%;
+  height: 44px;
+}
+
+.slide-rail-segment {
+  flex: 1 1 0;
+  min-width: 1px;
   height: 3px;
   border-radius: 99px;
   background: var(--bar-inactive);
+  transition: background-color var(--dur-fast) var(--ease-calm),
+    transform var(--dur-fast) var(--ease-calm), opacity var(--dur-fast) var(--ease-calm);
 }
 
-.slide-rail-fill {
-  position: absolute;
-  left: 0;
-  top: 0;
-  bottom: 0;
-  border-radius: 99px;
-  background: var(--accent);
-  transition: width 120ms linear;
+.slide-rail-segment.is-done {
+  background: var(--ink-secondary);
+  opacity: 0.55;
 }
 
-.slide-rail-thumb {
-  position: absolute;
-  top: 50%;
-  width: 12px;
-  height: 12px;
-  border-radius: 50%;
+.slide-rail-segment.is-active {
   background: var(--accent);
-  border: 2px solid var(--bg-card);
-  box-shadow: 0 1px 6px rgba(28, 24, 18, 0.24);
-  transform: translate(-50%, -50%);
-  transition: left 120ms linear;
+  opacity: 1;
+  transform: scaleY(2.2);
 }
 
 .slide-bar {
@@ -1047,6 +1043,7 @@ button {
 
 .slide-bar.is-active .slide-bar-track {
   background: var(--accent);
+  transform: scaleY(2.2);
 }
 
 /* Dock below the card */
