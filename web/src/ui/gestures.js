@@ -11,6 +11,7 @@ export function attachGestures({
   onPrevPost,
   onNextSlide,
   onPrevSlide,
+  onSnapToSlide,
   onSwipePastEnd,
   onSwipeRightAtStart,
   onDoubleTapLike,
@@ -37,11 +38,14 @@ export function attachGestures({
     return Boolean(target.closest('button, a, input, label, select, [data-no-drag]'));
   }
 
+  function setChromeCollapsed(collapsed) {
+    const shell = document.querySelector('.stream-shell');
+    if (shell) shell.classList.toggle('is-chrome-hidden', Boolean(collapsed));
+  }
+
   function getVerticalScroller(target) {
     if (!target || typeof target.closest !== 'function') return null;
-    const scroller = target.closest(
-      '.carousel-content, .hero-layout, .river-timeline, .starter-follow-list, .blogroll-list'
-    );
+    const scroller = target.closest('.river-timeline, .starter-follow-list, .blogroll-list');
     if (scroller && scroller.scrollHeight > scroller.clientHeight + 2) {
       return scroller;
     }
@@ -61,6 +65,7 @@ export function attachGestures({
       stage.style.transition = '';
       stage.style.transform = '';
     }
+    setChromeCollapsed(false);
   }
 
   function triggerBoundaryAction(kind) {
@@ -131,6 +136,10 @@ export function attachGestures({
       singleTapTimer = null;
       return;
     }
+    // Let an existing text selection be adjusted instead of starting a swipe.
+    if (typeof window !== 'undefined' && window.getSelection && String(window.getSelection()).trim()) {
+      return;
+    }
 
     const stage = getStageEl();
     if (!stage || !stage.contains(e.target)) return;
@@ -152,6 +161,7 @@ export function attachGestures({
       startTime: performance.now(),
       axis: null,
       delegatedToNativeScroll: false,
+      directTrackDrag: false,
       target: e.target
     };
   }
@@ -188,13 +198,35 @@ export function attachGestures({
         }
       }
 
+      // Mouse/pen horizontal drag gets direct scroll-follow feedback.
+      if (axis === 'x' && pointerState.pointerType !== 'touch' && pointerState.track) {
+        pointerState.axis = 'x';
+        pointerState.directTrackDrag = true;
+        pointerState.axisStartLeft = pointerState.startScrollLeft;
+        clearTimeout(singleTapTimer);
+        singleTapTimer = null;
+        pointerState.stage.classList.add('is-dragging');
+        pointerState.track.style.scrollSnapType = 'none';
+        pointerState.track.style.scrollBehavior = 'auto';
+        pointerState.track.style.transition = 'none';
+        return;
+      }
+
       pointerState.axis = axis;
       clearTimeout(singleTapTimer);
       singleTapTimer = null;
       pointerState.stage.classList.add('is-dragging');
+      if (axis === 'y') setChromeCollapsed(true);
     }
 
     if (pointerState.delegatedToNativeScroll) return;
+
+    if (pointerState.directTrackDrag && pointerState.track) {
+      const maxScroll = Math.max(0, pointerState.track.scrollWidth - pointerState.track.clientWidth);
+      const nextLeft = Math.max(0, Math.min(maxScroll, pointerState.startScrollLeft - dx));
+      pointerState.track.scrollLeft = nextLeft;
+      return;
+    }
 
     if (pointerState.axis === 'y') {
       const atTopBound = dy > 0 && isAtFirstPost();
@@ -224,12 +256,33 @@ export function attachGestures({
       startTime,
       axis,
       delegatedToNativeScroll,
+      directTrackDrag,
       target
     } = pointerState;
     pointerState = null;
     resetDragStyles(stage);
 
     if (!isStreamActive() || isModalOpen()) return;
+    if (directTrackDrag && track) {
+      track.style.scrollSnapType = '';
+      track.style.scrollBehavior = '';
+      track.style.transition = '';
+      const dx = e.clientX - startX;
+      const dt = Math.max(1, performance.now() - startTime);
+      const vx = Math.abs(dx) / dt;
+      const width = Math.max(1, track.clientWidth);
+      const startIdx = Math.round(startScrollLeft / width);
+      if (dx < -48 || (dx < 0 && vx > 0.35)) {
+        if (isAtLastSlide()) triggerBoundaryAction('past-end');
+        else onNextSlide();
+      } else if (dx > 48 || (dx > 0 && vx > 0.35)) {
+        if (isAtFirstSlide()) triggerBoundaryAction('before-start');
+        else onPrevSlide();
+      } else if (typeof onSnapToSlide === 'function') {
+        onSnapToSlide(startIdx);
+      }
+      return;
+    }
     if (delegatedToNativeScroll) {
       // Fallback if synthetic touch pointer events did not actually scroll track
       const dx = e.clientX - startX;
