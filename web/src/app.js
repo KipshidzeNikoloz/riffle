@@ -2817,7 +2817,7 @@ function renderOnboarding() {
         <div class="brand-wordmark">Riffle</div>
         <div>
           <h1 id="onboarding-title" class="onboarding-title">What are you curious about right now?</h1>
-          <p class="onboarding-sub">Pick 3 or more genres to shape your stream. Zero unread counters.</p>
+          <p class="onboarding-sub">Pick 3 or more topics to shape your stream.</p>
         </div>
 
         <div class="topic-grid" role="group" aria-label="Interest topics">
@@ -3177,12 +3177,12 @@ function renderStarterFollowCard() {
   return `
     <article id="card-stage" class="post-card starter-follow-card" aria-label="Follow starter blogs">
       <div class="discovery-card-header">
-        <div class="slide-eyebrow">Following Stream · <span data-starter-follow-count>Following ${state.followedFeedIds.length}</span></div>
+        <div class="slide-eyebrow">Following · <span data-starter-follow-count>${state.followedFeedIds.length} followed</span></div>
         <h1 class="discovery-card-title">Follow blogs you want to read</h1>
         <p class="discovery-card-sub">
           ${
             state.followedFeedIds.length === 0
-              ? 'You aren’t following any blogs yet. Tap Follow on writers you want to hear from—zero unread badges.'
+              ? 'Follow a few blogs to fill this stream. You can change this anytime.'
               : `You’re following ${state.followedFeedIds.length} ${state.followedFeedIds.length === 1 ? 'blog' : 'blogs'}. Follow a few more, then tap Start reading when you’re ready.`
           }
         </p>
@@ -3480,7 +3480,7 @@ function renderRiverPanel() {
       <div class="river-timeline">
         ${items.join('')}
       </div>
-      <div class="river-footer">${deck.length} posts cached offline · No unread counts</div>
+      <div class="river-footer">${deck.length} posts cached offline</div>
     </aside>
   `;
 }
@@ -3517,7 +3517,7 @@ function renderStream() {
           <div class="stage-card-column">
             <article id="first-boot-sync-card" class="post-card live-sync-card" aria-live="polite">
               <div class="brand-wordmark">Riffle</div>
-              <h1 class="live-sync-title">${isSyncingNow ? 'Curating your first reading stack…' : 'Preparing your stream…'}</h1>
+              <h1 class="live-sync-title">${isSyncingNow ? 'Fetching your feeds…' : 'Preparing your stream…'}</h1>
               <div class="live-sync-progress-track">
                 <div class="live-sync-progress-fill ${total > 0 ? '' : 'is-indeterminate'}" style="${total > 0 ? `width: ${pct}%` : ''}"></div>
               </div>
@@ -3527,7 +3527,7 @@ function renderStream() {
                     ? total > 0
                       ? `Fetching initial feeds… ${completed} of ${total}`
                       : 'Fetching initial feeds from independent blogs…'
-                    : 'Loading your curated stream…'
+                    : 'Loading your stream…'
                 }
               </p>
             </article>
@@ -4429,7 +4429,7 @@ function renderSheetInner() {
           <div class="sheet-body">
             <div class="tune-box">
               <div class="sync-status-row">
-                <strong>Familiar ↔ Surprise Me</strong>
+                <strong>Stream variety</strong>
                 <span id="exploration-value">${explorationPct}% exploration</span>
               </div>
               <input
@@ -4445,7 +4445,7 @@ function renderSheetInner() {
             </div>
 
             <div class="tune-box">
-              <strong>Reading Length Preference</strong>
+              <strong>Article length</strong>
               <div class="segmented-row" role="group" aria-label="Reading length preference">
                 ${[
                   ['quick', 'Quick Bites'],
