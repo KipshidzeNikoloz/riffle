@@ -429,7 +429,9 @@ function measureSlideContentBudget() {
   const content = stageEl?.querySelector('.slide-panel:not(.slide-panel-hero) .carousel-content');
   if (!stageEl || !content) return null;
   const prevSlide = stageEl.getAttribute('data-slide');
+  const prevCompact = stageEl.style.getPropertyValue('--header-compact');
   stageEl.classList.add('is-measuring');
+  stageEl.style.setProperty('--header-compact', '1');
   if (prevSlide === '0') stageEl.setAttribute('data-slide', '1');
   const style = getComputedStyle(content);
   const paddingTop = parseFloat(style.paddingTop) || 0;
@@ -439,6 +441,8 @@ function measureSlideContentBudget() {
   const height = content.clientHeight;
   const width = content.clientWidth - paddingLeft - paddingRight;
   if (prevSlide != null) stageEl.setAttribute('data-slide', prevSlide);
+  if (prevCompact) stageEl.style.setProperty('--header-compact', prevCompact);
+  else stageEl.style.removeProperty('--header-compact');
   stageEl.classList.remove('is-measuring');
   if (!height || height < 100 || width < 100) return null;
   // Keep a small safety margin because paginator estimates font metrics before paint.
@@ -1181,6 +1185,15 @@ function syncSlidePanelA11y(activeIdx) {
   });
 }
 
+function updateHeaderMorph(track = null, stageEl = null) {
+  const card = stageEl || document.getElementById('card-stage');
+  if (!card) return;
+  const t = track || document.getElementById('card-slides-track');
+  const width = t?.clientWidth || 0;
+  const compact = width > 0 ? Math.max(0, Math.min(1, t.scrollLeft / width)) : slideIndex > 0 ? 1 : 0;
+  card.style.setProperty('--header-compact', compact.toFixed(3));
+}
+
 function syncCarouselChrome(newIdx, card, slides) {
   const maxIdx = slides.length;
   const clamped = Math.max(0, Math.min(maxIdx, newIdx));
@@ -1256,7 +1269,10 @@ function attachCarouselTrackSync(card, slides) {
       track.style.scrollBehavior = 'auto';
       track.scrollLeft = slideIndex * width;
       track.style.scrollBehavior = prevBehavior;
+      updateHeaderMorph(track);
     });
+  } else {
+    requestAnimationFrame(() => updateHeaderMorph(track));
   }
 
   let rafPending = false;
@@ -1267,6 +1283,7 @@ function attachCarouselTrackSync(card, slides) {
     // Ignore detached/zero-width tracks from a previous render.
     if (!track.isConnected || track.clientWidth <= 0) return;
     const width = track.clientWidth;
+    updateHeaderMorph(track);
     const idx = Math.round(track.scrollLeft / width);
     if (idx !== slideIndex) {
       syncCarouselChrome(idx, card, slides);
@@ -3709,7 +3726,7 @@ function renderStream() {
         <div class="stage-card-column">
           <div class="next-card-peek" aria-hidden="true"></div>
           <div class="card-shell">
-            <article id="card-stage" class="post-card ${postAnimClass}" data-slide="${slideIndex}" aria-label="${esc(card.title)}">
+            <article id="card-stage" class="post-card ${postAnimClass}" data-slide="${slideIndex}" aria-label="${esc(card.title)}" style="--header-compact: ${slideIndex === 0 ? '0' : '1'}">
               <div class="card-top">
                 <div class="card-folio-row">
                   <span class="card-folio-source">${slideIndex === 0 ? '' : esc(blog.title)}</span>

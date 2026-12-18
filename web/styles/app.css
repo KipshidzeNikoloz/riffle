@@ -401,13 +401,6 @@ button {
   box-shadow: var(--glass-shadow);
   backdrop-filter: blur(var(--glass-blur)) saturate(1.18);
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(1.18);
-  transition: transform 200ms var(--ease-calm), opacity 160ms var(--ease-calm);
-}
-
-.stream-shell.is-chrome-hidden .top-chrome {
-  transform: translateY(calc(-100% - 20px - env(safe-area-inset-top)));
-  opacity: 0;
-  pointer-events: none;
 }
 
 .top-chrome.is-scoped {
@@ -741,17 +734,17 @@ button {
 }
 
 @keyframes animPostNext {
-  from { opacity: 0.65; transform: translateY(22px); }
+  from { opacity: 0.72; transform: translateY(var(--post-enter-y, 28px)); }
   to { opacity: 1; transform: translateY(0); }
 }
 
 @keyframes animPostPrev {
-  from { opacity: 0.65; transform: translateY(-22px); }
+  from { opacity: 0.72; transform: translateY(calc(-1 * var(--post-enter-y, 28px))); }
   to { opacity: 1; transform: translateY(0); }
 }
 
-.post-card.anim-post-next { animation: animPostNext 210ms var(--ease-calm); }
-.post-card.anim-post-prev { animation: animPostPrev 210ms var(--ease-calm); }
+.post-card.anim-post-next { animation: animPostNext 240ms var(--ease-calm); }
+.post-card.anim-post-prev { animation: animPostPrev 240ms var(--ease-calm); }
 
 @keyframes heartBurst {
   0% { opacity: 0; transform: translate(-50%, -50%) scale(0.4); }
@@ -772,25 +765,40 @@ button {
   animation: heartBurst 680ms var(--ease-calm) forwards;
 }
 
-/* Card top chrome */
+/* Card top chrome — header morph follows horizontal swipe progress. */
+#card-stage {
+  --header-compact: 0;
+}
+
 .card-top {
   flex-shrink: 0;
   padding: 12px 20px 0;
   display: flex;
   flex-direction: column;
-  gap: 7px;
-  transition: gap 220ms var(--ease-calm);
+  gap: calc(7px * (1 - var(--header-compact)));
 }
 
 .card-folio-row {
+  position: relative;
   display: flex;
   align-items: baseline;
   justify-content: space-between;
   gap: 10px;
   min-height: 16px;
-  padding-bottom: 0;
+  padding-bottom: calc(10px * var(--header-compact));
   border-bottom: 1px solid transparent;
-  transition: padding-bottom 220ms var(--ease-calm), border-color 180ms var(--ease-calm);
+}
+
+.card-folio-row::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 1px;
+  background: var(--border-subtle);
+  opacity: var(--header-compact);
+  pointer-events: none;
 }
 
 .card-folio-source {
@@ -802,9 +810,8 @@ button {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  opacity: 0;
-  transform: translateY(4px);
-  transition: opacity 180ms var(--ease-calm), transform 220ms var(--ease-calm);
+  opacity: var(--header-compact);
+  transform: translateY(calc(4px * (1 - var(--header-compact))));
 }
 
 .card-folio-counter {
@@ -818,44 +825,20 @@ button {
   white-space: nowrap;
 }
 
-#card-stage:not([data-slide="0"]) .card-top {
-  gap: 0;
-}
-
-#card-stage:not([data-slide="0"]) .card-folio-row {
-  padding-bottom: 10px;
-  border-bottom-color: var(--border-subtle);
-}
-
-#card-stage:not([data-slide="0"]) .card-folio-source {
-  opacity: 1;
-  transform: none;
-}
-
 .card-blog-row {
   display: flex;
   align-items: center;
   gap: 10px;
-  padding-bottom: 10px;
+  padding-bottom: calc(10px * (1 - var(--header-compact)));
   border-bottom: 1px solid var(--border-subtle);
-  max-height: 58px;
-  opacity: 1;
+  max-height: calc(58px * (1 - var(--header-compact)));
+  opacity: calc(1 - var(--header-compact));
   overflow: hidden;
-  transition: max-height 260ms var(--ease-calm), opacity 180ms var(--ease-calm),
-    padding-bottom 220ms var(--ease-calm), border-color 180ms var(--ease-calm);
+  pointer-events: auto;
 }
 
 #card-stage:not([data-slide="0"]) .card-blog-row {
-  max-height: 0;
-  opacity: 0;
-  padding-bottom: 0;
-  border-bottom-color: transparent;
   pointer-events: none;
-}
-
-#card-stage.is-measuring .card-top,
-#card-stage.is-measuring .card-top * {
-  transition: none !important;
 }
 
 .blog-monogram {

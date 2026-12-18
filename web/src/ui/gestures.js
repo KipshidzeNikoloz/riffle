@@ -39,11 +39,6 @@ export function attachGestures({
     return Boolean(target.closest('button, a, input, label, select, [data-no-drag]'));
   }
 
-  function setChromeCollapsed(collapsed) {
-    const shell = document.querySelector('.stream-shell');
-    if (shell) shell.classList.toggle('is-chrome-hidden', Boolean(collapsed));
-  }
-
   function getVerticalScroller(target) {
     if (!target || typeof target.closest !== 'function') return null;
     const scroller = target.closest('.river-timeline, .starter-follow-list, .blogroll-list');
@@ -66,7 +61,6 @@ export function attachGestures({
       stage.style.transition = '';
       stage.style.transform = '';
     }
-    setChromeCollapsed(false);
   }
 
   function triggerBoundaryAction(kind) {
@@ -235,7 +229,6 @@ export function attachGestures({
       clearTimeout(singleTapTimer);
       singleTapTimer = null;
       pointerState.stage.classList.add('is-dragging');
-      if (axis === 'y') setChromeCollapsed(true);
     }
 
     if (pointerState.delegatedToNativeScroll) return;
@@ -249,8 +242,8 @@ export function attachGestures({
 
     if (pointerState.axis === 'y') {
       const atTopBound = dy > 0 && isAtFirstPost();
-      const factor = atTopBound ? 0.14 : 0.42;
-      const clampedY = Math.max(-85, Math.min(85, dy * factor));
+      const factor = atTopBound ? 0.14 : 0.5;
+      const clampedY = Math.max(-110, Math.min(110, dy * factor));
       pointerState.stage.style.transition = 'none';
       pointerState.stage.style.transform = `translate3d(0, ${clampedY}px, 0)`;
     }
@@ -371,6 +364,8 @@ export function attachGestures({
     if (axis === 'y') {
       const vy = Math.abs(dy) / dt;
       if (Math.abs(dy) > 48 || vy > 0.35) {
+        const enterY = Math.max(28, Math.min(110, Math.round(Math.abs(dy) * 0.5)));
+        document.documentElement.style.setProperty('--post-enter-y', `${enterY}px`);
         if (dy < 0) onNextPost();
         else onPrevPost();
       }
