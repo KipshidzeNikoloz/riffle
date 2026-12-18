@@ -174,6 +174,7 @@ let readerPositionSaveTimer = null;
 let aaPopoverOpen = false;
 let savedShelfOpen = false;
 let savedFilter = 'all';
+let savedQuery = '';
 let savedItemsList = [];
 let savedLoading = false;
 let tuneDrawerOpen = false;
@@ -2457,6 +2458,81 @@ async function startManualRefresh() {
   }
 }
 
+function filteredSavedArticles() {
+  const q = savedQuery.trim().toLowerCase();
+  return savedItemsList.filter((a) => {
+    const mins = Number(a.estimatedReadMinutes || 3);
+    if (savedFilter === 'quick' && mins >= 5) return false;
+    if (savedFilter === 'deep' && mins < 5) return false;
+    if (!q) return true;
+    const b = resolveBlogForArticle(a);
+    const haystack = [a.title, a.hookExcerpt, b?.title, b?.domain, a.feedTitle, a.feedDomain]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return haystack.includes(q);
+  });
+}
+
+function renderSavedPageItemsHtml() {
+  if (savedLoading && savedItemsList.length === 0) {
+    return `<p class="saved-empty">Loading saved articles…</p>`;
+  }
+  const items = filteredSavedArticles();
+  if (items.length === 0) {
+    return `<p class="saved-empty">${
+      savedQuery.trim()
+        ? `No saved articles match “${esc(savedQuery.trim())}”.`
+        : 'No saved articles match this filter yet. Tap Save on any card to keep it here.'
+    }</p>`;
+  }
+  return `<div class="saved-grid">${items
+    .map((a) => {
+      const b = resolveBlogForArticle(a);
+      const artId = a.id || a.articleId;
+      const safeUrl = safeHttpUrl(a.canonicalUrl);
+      const mins = Number(a.estimatedReadMinutes) || 1;
+      const hook = String(a.hookExcerpt || '').replace(/\s+/g, ' ').trim();
+      const savedAt = Date.parse(a.savedAt || '');
+      const savedLabel = Number.isFinite(savedAt) ? formatAge(new Date(savedAt).toISOString()) : '';
+      return `
+        <article class="saved-card">
+          <div class="saved-card-top">
+            <span class="saved-card-blog">${esc(b?.title || a.feedTitle || 'Saved article')}</span>
+            <span class="saved-card-meta">${mins} min read${savedLabel ? ` · ${esc(savedLabel)}` : ''}</span>
+          </div>
+          <h3 class="saved-card-title">${esc(a.title || 'Untitled')}</h3>
+          ${hook ? `<p class="saved-card-excerpt">${esc(hook.length > 190 ? `${hook.slice(0, 190).trim()}…` : hook)}</p>` : ''}
+          <div class="saved-card-actions">
+            <button
+              type="button"
+              class="btn-primary saved-open-btn"
+              data-action="open-article-from-saved"
+              data-article-id="${esc(artId)}"
+            >
+              Open
+            </button>
+            ${
+              safeUrl
+                ? `<a class="btn-secondary" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">Original</a>`
+                : ''
+            }
+            <button
+              type="button"
+              class="btn-secondary"
+              data-action="toggle-save"
+              data-article-id="${esc(artId)}"
+              aria-label="Remove ${esc(a.title || 'article')} from saved"
+            >
+              Remove
+            </button>
+          </div>
+        </article>
+      `;
+    })
+    .join('')}</div>`;
+}
+
 async function refreshSavedShelf() {
   savedLoading = true;
   if (savedShelfOpen) renderSheet();
@@ -2477,7 +2553,8 @@ async function refreshSavedShelf() {
           heroImage: item.snapshot.heroImage,
           readerHtml: item.snapshot.readerHtml,
           slides: item.snapshot.slides,
-          blocks: item.snapshot.blocks
+          blocks: item.snapshot.blocks,
+          savedAt: item.savedAt || item.snapshot.savedAt
         };
         registerArticle(flat);
         return flat;
@@ -4240,84 +4317,63 @@ function renderSheetInner() {
   }
 
   if (savedShelfOpen) {
-    const savedArticles = savedItemsList.filter((a) => {
-      const mins = Number(a.estimatedReadMinutes || 3);
-      if (savedFilter === 'quick') return mins < 5;
-      if (savedFilter === 'deep') return mins >= 5;
-      return true;
-    });
-
+    const savedCount = filteredSavedArticles().length;
     sheetMount.innerHTML = `
-      <div class="sheet-backdrop" data-action="close-backdrop">
-        <section class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-saved-title">
-          <header class="sheet-header">
-            <h2 id="sheet-saved-title" class="sheet-title">Saved Shelf</h2>
-            <button type="button" class="sheet-close-btn" data-action="close-saved" aria-label="Close">
+      <div class="sheet-backdrop is-saved-page" data-action="close-backdrop">
+        <section class="sheet-panel saved-page-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-saved-title">
+          <header class="sheet-header saved-page-header">
+            <button type="button" class="chrome-pill saved-back-btn" data-action="close-saved">
+              ${icon('back', { size: 16 })}
+              <span>Stream</span>
+            </button>
+            <div class="saved-page-heading">
+              <h2 id="sheet-saved-title" class="sheet-title">Saved</h2>
+              <span class="saved-page-count">${savedCount} ${savedCount === 1 ? 'article' : 'articles'}</span>
+            </div>
+            <button type="button" class="sheet-close-btn" data-action="close-saved" aria-label="Close saved page">
               ${icon('close', { size: 18 })}
             </button>
           </header>
 
-          <div class="sheet-body">
-            <div class="segmented-row" role="group" aria-label="Filter saved posts">
-              ${[
-                ['all', 'All'],
-                ['quick', 'Quick (<5m)'],
-                ['deep', 'Deep (5m+)']
-              ]
-                .map(
-                  ([val, label]) => `
-                <button
-                  type="button"
-                  class="seg-btn"
-                  data-action="set-saved-filter"
-                  data-value="${val}"
-                  aria-pressed="${savedFilter === val ? 'true' : 'false'}"
-                >
-                  ${label}
-                </button>
-              `
-                )
-                .join('')}
-            </div>
-
-            ${
-              savedLoading && savedArticles.length === 0
-                ? `<p style="color: var(--ink-secondary); margin: 12px 0;">Loading saved shelf…</p>`
-                : savedArticles.length === 0
-                ? `<p style="color: var(--ink-secondary); margin: 12px 0;">No saved posts match this filter yet. Tap Save on any card to keep it here.</p>`
-                : `
-              <div class="list-card">
-                ${savedArticles
-                  .map((a) => {
-                    const b = resolveBlogForArticle(a);
-                    const artId = a.id || a.articleId;
-                    return `
-                      <div class="list-row">
-                        <button
-                          type="button"
-                          style="text-align: left; flex: 1; min-height: 44px;"
-                          data-action="open-article-from-saved"
-                          data-article-id="${esc(artId)}"
-                        >
-                          <div class="list-row-title">${esc(a.title)}</div>
-                          <div class="list-row-sub">${esc(b?.title || a.feedTitle || '')} · ${Number(a.estimatedReadMinutes) || 1} min</div>
-                        </button>
-                        <button
-                          type="button"
-                          class="chrome-pill"
-                          data-action="toggle-save"
-                          data-article-id="${esc(artId)}"
-                          aria-label="Remove ${esc(a.title)}"
-                        >
-                          Remove
-                        </button>
-                      </div>
-                    `;
-                  })
+          <div class="sheet-body saved-page-body">
+            <div class="saved-page-tools">
+              <label class="search-input-wrap">
+                ${icon('search', { size: 17 })}
+                <input
+                  id="saved-search"
+                  class="search-input"
+                  type="search"
+                  placeholder="Search saved articles…"
+                  value="${esc(savedQuery)}"
+                  autocomplete="off"
+                  aria-label="Search saved articles"
+                />
+              </label>
+              <div class="segmented-row" role="group" aria-label="Filter saved posts">
+                ${[
+                  ['all', 'All'],
+                  ['quick', 'Quick (<5m)'],
+                  ['deep', 'Deep (5m+)']
+                ]
+                  .map(
+                    ([val, label]) => `
+                  <button
+                    type="button"
+                    class="seg-btn"
+                    data-action="set-saved-filter"
+                    data-value="${val}"
+                    aria-pressed="${savedFilter === val ? 'true' : 'false'}"
+                  >
+                    ${label}
+                  </button>
+                `
+                  )
                   .join('')}
               </div>
-            `
-            }
+            </div>
+            <div id="saved-page-results">
+              ${renderSavedPageItemsHtml()}
+            </div>
           </div>
         </section>
       </div>
@@ -4965,6 +5021,7 @@ appEl.addEventListener('click', async (e) => {
       captureFocusForModal();
       pushOrReplaceUiLayer('saved');
       savedShelfOpen = true;
+      savedQuery = '';
       renderSheet();
       syncBackgroundInert();
       focusInsideModal(sheetMount);
@@ -5072,9 +5129,17 @@ toastRegion.addEventListener('click', (e) => {
 
 sheetMount.addEventListener('input', (e) => {
   const target = e.target;
-  if (!(target instanceof HTMLInputElement) || target.id !== 'search-input') return;
-  searchQuery = target.value;
-  scheduleSearch();
+  if (!(target instanceof HTMLInputElement)) return;
+  if (target.id === 'search-input') {
+    searchQuery = target.value;
+    scheduleSearch();
+    return;
+  }
+  if (target.id === 'saved-search') {
+    savedQuery = target.value;
+    const slot = document.getElementById('saved-page-results');
+    if (slot) slot.innerHTML = renderSavedPageItemsHtml();
+  }
 });
 
 window.addEventListener('keydown', (e) => {
