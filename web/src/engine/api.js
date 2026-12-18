@@ -270,10 +270,14 @@ export async function getArticle(articleId) {
   return requestJson(`/api/articles/${encodeURIComponent(articleId)}`);
 }
 
-export async function searchArticles(query) {
+export async function searchArticles(query, { limit = null, offset = null } = {}) {
   const q = String(query || '').trim();
   if (!q) return { query: '', results: [] };
-  return requestJson(`/api/search?q=${encodeURIComponent(q)}`);
+  const params = new URLSearchParams();
+  params.set('q', q);
+  if (limit != null) params.set('limit', String(limit));
+  if (offset) params.set('offset', String(offset));
+  return requestJson(`/api/search?${params.toString()}`);
 }
 
 export async function searchFeeds(query, limit = 30) {

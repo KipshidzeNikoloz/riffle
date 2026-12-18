@@ -3389,6 +3389,17 @@ a.list-row:hover {
   line-height: 1.45;
 }
 
+.search-more {
+  display: flex;
+  justify-content: center;
+  padding: 12px 4px 4px;
+}
+
+.search-more .btn-secondary {
+  min-height: 44px;
+  width: 100%;
+}
+
 .search-result-row {
   justify-content: space-between;
   padding: 12px 8px;

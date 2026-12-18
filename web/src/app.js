@@ -230,6 +230,8 @@ let searchResults = [];
 let searchBlogResults = [];
 let searchBlogsError = '';
 let searchLoading = false;
+let searchLoadingMore = false;
+let searchHasMore = false;
 let searchError = '';
 let searchDebounceTimer = null;
 let searchRequestToken = 0;
@@ -2594,6 +2596,20 @@ function renderSearchResultsHtml() {
   if (errorParts.length > 0) {
     html += `<p class="search-state" role="alert">${esc(errorParts.join(' '))}</p>`;
   }
+  if (searchHasMore) {
+    html += `
+      <div class="search-more">
+        <button
+          type="button"
+          class="btn-secondary"
+          data-action="load-more-search"
+          ${searchLoadingMore ? 'disabled' : ''}
+        >
+          ${searchLoadingMore ? 'Loading…' : 'Load more results'}
+        </button>
+      </div>
+    `;
+  }
   if (!hasArticles && !hasBlogs && errorParts.length === 0) {
     html = `<p class="search-state">No articles or blogs matched “${esc(q)}”.</p>`;
   }
@@ -2606,11 +2622,13 @@ function patchSearchResults() {
   container.innerHTML = renderSearchResultsHtml();
 }
 
-async function runSearch(query) {
+async function runSearch(query, { append = false } = {}) {
   const q = String(query || '').trim();
   const token = ++searchRequestToken;
   if (!q) {
     searchLoading = false;
+    searchLoadingMore = false;
+    searchHasMore = false;
     searchError = '';
     searchBlogsError = '';
     searchResults = [];
@@ -2618,12 +2636,44 @@ async function runSearch(query) {
     patchSearchResults();
     return;
   }
+  if (append) {
+    if (searchLoadingMore || !searchHasMore) return;
+    searchLoadingMore = true;
+    searchError = '';
+    patchSearchResults();
+    const offset = searchResults.length;
+    try {
+      const data = await searchArticles(q, { limit: 20, offset });
+      if (token !== searchRequestToken || !searchOpen) return;
+      const results = Array.isArray(data) ? data : data?.results || [];
+      results.forEach((item) => {
+        if (item && item.id) registerArticle(item);
+      });
+      const seen = new Set(searchResults.map((item) => item.id));
+      searchResults = [
+        ...searchResults,
+        ...results.filter((item) => item && item.id && !seen.has(item.id))
+      ];
+      searchHasMore = Boolean(data?.hasMore);
+    } catch {
+      if (token !== searchRequestToken || !searchOpen) return;
+      searchError = 'Could not load more results right now. Please try again.';
+    } finally {
+      if (token === searchRequestToken && searchOpen) {
+        searchLoadingMore = false;
+        patchSearchResults();
+      }
+    }
+    return;
+  }
   searchLoading = true;
+  searchLoadingMore = false;
+  searchHasMore = false;
   searchError = '';
   searchBlogsError = '';
   patchSearchResults();
   const [articlesRes, blogsRes] = await Promise.allSettled([
-    searchArticles(q),
+    searchArticles(q, { limit: 20, offset: 0 }),
     searchFeeds(q, 12)
   ]);
   if (token !== searchRequestToken || !searchOpen) return;
@@ -2636,6 +2686,7 @@ async function runSearch(query) {
       if (item && item.id) registerArticle(item);
     });
     articles = results.filter((item) => item && item.id);
+    searchHasMore = Boolean(data?.hasMore);
   }
   if (blogsRes.status === 'fulfilled') {
     const data = blogsRes.value;
@@ -2663,6 +2714,8 @@ function scheduleSearch() {
   const q = searchQuery.trim();
   searchRequestToken += 1;
   searchLoading = Boolean(q);
+  searchLoadingMore = false;
+  searchHasMore = false;
   searchError = '';
   searchBlogsError = '';
   if (!q) {
@@ -2696,6 +2749,8 @@ function openSearchSheet() {
   searchBlogResults = [];
   searchBlogsError = '';
   searchLoading = false;
+  searchLoadingMore = false;
+  searchHasMore = false;
   searchError = '';
   searchRequestToken += 1;
   clearTimeout(searchDebounceTimer);
@@ -6863,6 +6918,9 @@ appEl.addEventListener('click', async (e) => {
       break;
     case 'open-search-result':
       openSearchResult(trigger.getAttribute('data-article-id'));
+      break;
+    case 'load-more-search':
+      await runSearch(searchQuery, { append: true });
       break;
     case 'open-creator-profile':
       await openCreatorProfile(trigger.getAttribute('data-blog-id'));
