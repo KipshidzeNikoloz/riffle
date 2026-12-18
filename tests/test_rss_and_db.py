@@ -335,7 +335,7 @@ def _add_feed(database, feed_id="feed-test"):
     return feed_id
 
 
-def test_worker_sync_stores_more_than_five_entries_and_skips_stored_short_rows(tmp_path):
+def test_worker_sync_stores_and_re_extracts_short_rows_but_skips_full_rows(tmp_path):
     database = _fresh_db(tmp_path)
     feed_id = _add_feed(database, "feed-big")
 
@@ -392,9 +392,17 @@ def test_worker_sync_stores_more_than_five_entries_and_skips_stored_short_rows(t
 
     database.update_feed_sync_state(feed_id, {"nextFetchAt": "2000-01-01T00:00:00Z"})
     result = asyncio.run(worker.sync_once(database, limit=1, feed_fetcher=short_fetcher))
-    assert result["articlesUpserted"] == 0
+    assert result["articlesUpserted"] == 1
     assert database.count_articles() == before_count
-    assert database.get_article("art-short")["title"] == "Short Original"
+    updated = database.get_article("art-short")
+    assert updated["title"] == "Short Changed Title"
+    assert updated["wordCount"] >= 150
+
+    # Once full, the same stored article is skipped on the next sync.
+    database.update_feed_sync_state(feed_id, {"nextFetchAt": "2000-01-01T00:00:00Z"})
+    again = asyncio.run(worker.sync_once(database, limit=1, feed_fetcher=short_fetcher))
+    assert again["articlesUpserted"] == 0
+    assert database.get_article("art-short")["title"] == "Short Changed Title"
 
 
 def test_failed_feed_recovers_after_five_failures(tmp_path):
@@ -411,6 +419,7 @@ def test_failed_feed_recovers_after_five_failures(tmp_path):
     feed = database.get_feed(feed_id)
     assert feed["consecutiveFailures"] == 5
     assert feed["status"] in ("degraded", "dead")
+    assert feed["lastError"] == "boom"
 
     database.update_feed_sync_state(feed_id, {"nextFetchAt": "2000-01-01T00:00:00Z"})
     assert any(f["id"] == feed_id for f in database.get_feeds_due_for_sync(limit=10))
@@ -422,3 +431,81 @@ def test_failed_feed_recovers_after_five_failures(tmp_path):
     feed = database.get_feed(feed_id)
     assert feed["status"] == "active"
     assert feed["consecutiveFailures"] == 0
+    assert feed["lastError"] == ""
+
+
+def test_fetch_feed_rejects_invalid_payloads_but_accepts_valid_empty_feeds(monkeypatch):
+    _resolver_public(monkeypatch)
+    feed = {"feedUrl": "https://feeds.example/feed.xml"}
+
+    async def fetch_payload(content, content_type="application/xml"):
+        def handler(request):
+            return httpx.Response(200, headers={"content-type": content_type}, content=content)
+
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, follow_redirects=False) as client:
+            return await rss.fetch_feed(client, feed)
+
+    for bad_payload in (b"", b"not xml at all", b"<data/>", b'{"version":"https://jsonfeed.org/version/1.1"}'):
+        result = asyncio.run(fetch_payload(bad_payload))
+        assert result["status"] == "error", bad_payload
+        assert result["entries"] == []
+
+    empty_rss = b'<?xml version="1.0"?><rss version="2.0"><channel><title>Empty</title></channel></rss>'
+    result = asyncio.run(fetch_payload(empty_rss))
+    assert result["status"] == "ok"
+    assert result["entries"] == []
+
+    empty_json = b'{"version":"https://jsonfeed.org/version/1.1","items":[]}'
+    result = asyncio.run(fetch_payload(empty_json, "application/feed+json"))
+    assert result["status"] == "ok"
+    assert result["entries"] == []
+
+
+def test_worker_selects_unseen_entries_beyond_first_fifty(tmp_path):
+    database = _fresh_db(tmp_path)
+    feed_id = _add_feed(database, "feed-capped")
+
+    # First 50 feed entries are already stored as full articles.
+    for i in range(50):
+        database.upsert_article(
+            {
+                "id": f"art-pre-{i}",
+                "feedId": feed_id,
+                "externalId": f"pre-{i}",
+                "canonicalUrl": f"https://example.org/pre-{i}",
+                "title": f"Stored {i}",
+                "publishedAt": "2026-12-01T00:00:00Z",
+                "wordCount": 200,
+                "estimatedReadMinutes": 2,
+            }
+        )
+
+    body = " ".join(["Unseen article body words written for this archive test."] * 20)
+    entries = [
+        {
+            "external_id": f"pre-{i}",
+            "url": f"https://example.org/pre-{i}",
+            "title": f"Stored {i}",
+            "published_at": "2026-12-01T00:00:00Z",
+            "content_html": f"<p>{body}</p>",
+        }
+        for i in range(50)
+    ] + [
+        {
+            "external_id": f"new-{i}",
+            "url": f"https://example.org/new-{i}",
+            "title": f"New {i}",
+            "published_at": "2026-12-02T00:00:00Z",
+            "content_html": f"<p>{body} New {i}.</p>",
+        }
+        for i in range(5)
+    ]
+
+    async def fetcher(client, feed):
+        return {"status": "ok", "entries": entries}
+
+    result = asyncio.run(worker.sync_once(database, limit=1, feed_fetcher=fetcher))
+    assert result["articlesUpserted"] == 5
+    for i in range(5):
+        assert database.has_stored_article(feed_id, f"https://example.org/new-{i}") is True

@@ -137,6 +137,7 @@ def _row_to_feed_dict(row: Any) -> dict[str, Any]:
         "consecutiveFailures": int(d.get("consecutiveFailures") or d.get("consecutive_failures") or 0),
         "postsPerWeekAvg": float(d.get("postsPerWeekAvg") or d.get("posts_per_week_avg") or 1.0),
         "status": d.get("status") or "active",
+        "lastError": d.get("lastError") or d.get("last_error") or "",
     }
 
 
@@ -328,6 +329,7 @@ async def _update_feed_sync_state(db: Any, feed: dict[str, Any], updates: dict[s
             "nextFetchAt": ["next_fetch_at", "nextFetchAt"],
             "consecutiveFailures": ["consecutive_failures", "consecutiveFailures"],
             "status": ["status"],
+            "lastError": ["last_error", "lastError"],
         }
         assignments: list[str] = []
         values: list[Any] = []
@@ -626,7 +628,7 @@ async def _run_sync(
             return False
 
         async with db_lock:
-            already_cached = await _has_stored_article(db, feed_id, entry_url)
+            already_cached = await _has_full_article(db, feed_id, entry_url)
         if already_cached:
             return False
 
@@ -685,7 +687,7 @@ async def _run_sync(
             ],
         }
         async with db_lock:
-            if await _has_stored_article(db, feed_id, entry_url):
+            if await _has_full_article(db, feed_id, entry_url):
                 return False
             await _upsert_article(db, article_record)
         return True
@@ -715,7 +717,22 @@ async def _run_sync(
                 raise RuntimeError(meta.get("error") or f"Feed status: {meta.get('status')}")
 
             if not not_modified and entries:
-                batch = entries[:MAX_ENTRIES_PER_FEED_SYNC]
+                candidates: list[dict[str, Any]] = []
+                async with db_lock:
+                    for entry in entries:
+                        entry_url = _safe_http_url(
+                            entry.get("canonicalUrl")
+                            or entry.get("url")
+                            or entry.get("link")
+                        )
+                        if not entry_url:
+                            continue
+                        if await _has_full_article(db, feed_id, entry_url):
+                            continue
+                        candidates.append(entry)
+                        if len(candidates) >= MAX_ENTRIES_PER_FEED_SYNC:
+                            break
+                batch = candidates
                 entry_results = await asyncio.gather(
                     *(process_entry(client, feed, entry, now) for entry in batch),
                     return_exceptions=True,
@@ -747,14 +764,16 @@ async def _run_sync(
                         "nextFetchAt": _utc_iso(now + timedelta(hours=hours)),
                         "consecutiveFailures": 0,
                         "status": "active",
+                        "lastError": "",
                     },
                 )
                 feeds_succeeded += 1
-        except Exception:
+        except Exception as exc:
             failures = int(feed.get("consecutiveFailures") or 0) + 1
             # Keep long-failing feeds recoverable with capped backoff instead of a permanent "dead" lock.
             status = "degraded"
             backoff_hours = min(48, 2 ** min(failures, 5))
+            error_message = str(exc).strip()[:500] or "Feed sync failed"
             async with db_lock:
                 degraded_in_run += 1
                 feeds_failed += 1
@@ -766,6 +785,7 @@ async def _run_sync(
                         "nextFetchAt": _utc_iso(now + timedelta(hours=backoff_hours)),
                         "consecutiveFailures": failures,
                         "status": status,
+                        "lastError": error_message,
                     },
                 )
         finally:
