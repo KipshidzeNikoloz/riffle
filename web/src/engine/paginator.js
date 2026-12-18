@@ -1,7 +1,7 @@
 const FONT_METRICS = {
-  sm: { fontScale: 0.9, charsPerLine: 48, lineHeight: 23 },
-  md: { fontScale: 1.0, charsPerLine: 42, lineHeight: 26 },
-  lg: { fontScale: 1.15, charsPerLine: 36, lineHeight: 30 }
+  sm: { fontScale: 0.9, charsPerLine: 48, lineHeight: 24 },
+  md: { fontScale: 1.0, charsPerLine: 42, lineHeight: 27 },
+  lg: { fontScale: 1.15, charsPerLine: 36, lineHeight: 31 }
 };
 
 const BLOCK_GAP = 12;
@@ -410,7 +410,10 @@ function selectHighlightGroups(blocks) {
  * Dynamically paginates an article's Block AST into viewport-safe Carousel slides.
  * Slide 0 (the Hero Card) is rendered separately; returned slides correspond to Slides 1..N.
  */
-export function paginateArticle(article, { viewportHeight = 800, viewportWidth = 420, fontSize = 'md' } = {}) {
+export function paginateArticle(
+  article,
+  { viewportHeight = 800, viewportWidth = 420, fontSize = 'md', contentBudget = null } = {}
+) {
   if (!article) return [];
 
   const blocks = Array.isArray(article.blocks) ? article.blocks : [];
@@ -419,7 +422,11 @@ export function paginateArticle(article, { viewportHeight = 800, viewportWidth =
   }
 
   const metrics = getMetrics(fontSize, viewportWidth);
-  const budget = getContentBudget(viewportHeight);
+  const measuredBudget = Number(contentBudget);
+  const budget =
+    Number.isFinite(measuredBudget) && measuredBudget > 0
+      ? Math.max(140, measuredBudget)
+      : getContentBudget(viewportHeight);
   const isTrailer = article.carouselMode === 'highlight-trailer';
 
   if (isTrailer) {

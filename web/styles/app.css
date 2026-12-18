@@ -1027,22 +1027,10 @@ button {
 .hero-layout {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  overflow: hidden;
   padding: 18px 24px 20px;
   display: flex;
   flex-direction: column;
-  touch-action: pan-y;
-  scrollbar-width: thin;
-  scrollbar-color: var(--border-subtle) transparent;
-}
-
-.hero-layout::-webkit-scrollbar {
-  width: 6px;
-}
-
-.hero-layout::-webkit-scrollbar-thumb {
-  background: var(--border-subtle);
-  border-radius: 99px;
 }
 
 .hero-body {
@@ -1219,18 +1207,17 @@ button {
 .carousel-content {
   flex: 1;
   min-height: 0;
-  overflow-y: auto;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   padding: 16px 24px 20px;
-  touch-action: pan-y;
 }
 
 .carousel-inner {
   margin: 0;
   display: flex;
   flex-direction: column;
-  gap: 14px;
+  gap: 12px;
 }
 
 .slide-folio {
