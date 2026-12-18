@@ -22,6 +22,7 @@ from starlette.staticfiles import StaticFiles
 
 from backend import (
     auth as auth_mod,
+    backfill as backfill_mod,
     config,
     db as db_mod,
     discovery as discovery_mod,
@@ -517,6 +518,7 @@ async def lifespan(app: Starlette):
     app.state.sync_task = None
     app.state.scheduler_task = None
     app.state.image_cache = image_mod.ImageCache()
+    app.state.backfill_tasks = []
 
     if os.environ.get("RIFFLE_DISABLE_STARTUP_SYNC") != "1":
         has_zero_articles = database.count_articles() == 0
@@ -531,6 +533,11 @@ async def lifespan(app: Starlette):
     finally:
         for task_attr in ("scheduler_task", "sync_task"):
             bg_task = getattr(app.state, task_attr, None)
+            if bg_task is not None and not bg_task.done():
+                bg_task.cancel()
+                with suppress(asyncio.CancelledError):
+                    await bg_task
+        for bg_task in getattr(app.state, "backfill_tasks", []):
             if bg_task is not None and not bg_task.done():
                 bg_task.cancel()
                 with suppress(asyncio.CancelledError):
@@ -1049,6 +1056,72 @@ async def api_feed_delete(request: Request) -> JSONResponse:
             taste[key] = [fid for fid in raw_ids if fid != feed_id]
     database.save_taste(user_id, taste)
     return JSONResponse({"ok": True})
+
+
+async def api_feed_backfill_list(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user_id = int(request.state.user["id"])
+    feed_id = request.path_params.get("feed_id", "")
+    feed = database.get_feed(feed_id)
+    if not _feed_visible_to_user(feed, user_id):
+        return JSONResponse({"error": "Feed not found"}, status_code=404)
+    return JSONResponse({"runs": database.list_backfill_runs(feed_id, limit=10)})
+
+
+async def api_feed_backfill_start(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user = request.state.user
+    user_id = int(user["id"])
+    feed_id = request.path_params.get("feed_id", "")
+    feed = database.get_feed(feed_id)
+    if not _feed_visible_to_user(feed, user_id):
+        return JSONResponse({"error": "Feed not found"}, status_code=404)
+    if feed.get("ownerUserId") is not None:
+        if int(feed["ownerUserId"]) != user_id:
+            return JSONResponse({"error": "Feed not found"}, status_code=404)
+    elif not user.get("isAdmin"):
+        return JSONResponse({"error": "Admin access required for curated feeds"}, status_code=403)
+    payload = await _json_object(request)
+    if payload is None:
+        return JSONResponse({"error": "JSON body must be an object"}, status_code=400)
+    sitemap_raw = payload.get("sitemapUrl") or payload.get("url")
+    if sitemap_raw in (None, ""):
+        base_raw = feed.get("siteUrl") or feed.get("feedUrl") or ""
+        parsed_base = urlparse(str(base_raw))
+        if not parsed_base.scheme or not parsed_base.netloc:
+            return JSONResponse({"error": "Feed has no site URL for sitemap"}, status_code=400)
+        sitemap_raw = f"{parsed_base.scheme}://{parsed_base.netloc}/sitemap.xml"
+    try:
+        sitemap_url = backfill_mod.validate_sitemap_url(feed, sitemap_raw)
+    except backfill_mod.BackfillError as exc:
+        return JSONResponse({"error": exc.message}, status_code=exc.status_code)
+    max_items = payload.get("maxItems", 20)
+    try:
+        max_items = int(max_items)
+    except (TypeError, ValueError):
+        return JSONResponse({"error": "maxItems must be an integer"}, status_code=400)
+    if max_items < 1 or max_items > 50:
+        return JSONResponse({"error": "maxItems must be 1-50"}, status_code=400)
+    if database.count_active_backfill_runs(feed_id) > 0:
+        return JSONResponse({"error": "A backfill is already running for this feed"}, status_code=409)
+    run = database.create_backfill_run(feed_id, sitemap_url, max_items)
+    task = asyncio.create_task(backfill_mod.run_backfill_run(database, run["id"]))
+    tasks = getattr(request.app.state, "backfill_tasks", None)
+    if not isinstance(tasks, list):
+        tasks = []
+        request.app.state.backfill_tasks = tasks
+    tasks.append(task)
+
+    def _done(finished) -> None:
+        try:
+            finished.result()
+        except asyncio.CancelledError:
+            pass
+        except Exception:
+            logger.exception("Backfill task failed")
+
+    task.add_done_callback(_done)
+    return JSONResponse({"run": run}, status_code=202)
 
 
 async def api_feed_detail(request: Request) -> JSONResponse:
@@ -1606,6 +1679,8 @@ routes = [
     Route("/api/feeds/{feed_id}", api_feed_update, methods=["PATCH"]),
     Route("/api/feeds/{feed_id}", api_feed_delete, methods=["DELETE"]),
     Route("/api/feeds/{feed_id}", api_feed_detail, methods=["GET"]),
+    Route("/api/feeds/{feed_id}/backfill", api_feed_backfill_list, methods=["GET"]),
+    Route("/api/feeds/{feed_id}/backfill", api_feed_backfill_start, methods=["POST"]),
     Route("/api/feeds/{feed_id}/articles", api_feed_articles, methods=["GET"]),
     Route("/api/articles/{article_id}", api_article_detail, methods=["GET"]),
     Route("/api/events", api_events, methods=["POST"]),

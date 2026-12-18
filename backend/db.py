@@ -257,7 +257,26 @@ FROM articles a
 LEFT JOIN feeds f ON f.id = a.feed_id;
 """
 
-SCHEMA_VERSION = 5
+_MIGRATION_6_SQL = """
+CREATE TABLE IF NOT EXISTS backfill_runs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    feed_id TEXT NOT NULL REFERENCES feeds(id) ON DELETE CASCADE,
+    source_url TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'queued',
+    cursor TEXT NOT NULL DEFAULT '',
+    items_seen INTEGER NOT NULL DEFAULT 0,
+    items_added INTEGER NOT NULL DEFAULT 0,
+    max_items INTEGER NOT NULL DEFAULT 20,
+    error TEXT NOT NULL DEFAULT '',
+    started_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    completed_at TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_backfill_runs_feed_id ON backfill_runs(feed_id, id DESC);
+"""
+
+SCHEMA_VERSION = 6
 
 # Ordered, append-only schema migrations. Each entry runs once and bumps
 # PRAGMA user_version, so existing deployed databases gain new schema safely.
@@ -267,6 +286,7 @@ _MIGRATIONS: tuple[tuple[int, str], ...] = (
     (3, _MIGRATION_3_SQL),
     (4, _MIGRATION_4_SQL),
     (5, _MIGRATION_5_SQL),
+    (6, _MIGRATION_6_SQL),
 )
 
 
@@ -951,6 +971,92 @@ class Database:
         with self._connect() as conn:
             row = conn.execute(
                 "SELECT COUNT(*) FROM feeds WHERE status IN ('degraded', 'dead')"
+            ).fetchone()
+            return int(row[0]) if row else 0
+
+    def _row_to_backfill_run(self, row: sqlite3.Row) -> dict[str, Any]:
+        return {
+            "id": int(row["id"]),
+            "feedId": row["feed_id"],
+            "sourceUrl": row["source_url"],
+            "status": row["status"],
+            "cursor": row["cursor"],
+            "itemsSeen": int(row["items_seen"]),
+            "itemsAdded": int(row["items_added"]),
+            "maxItems": int(row["max_items"]),
+            "error": row["error"],
+            "startedAt": row["started_at"],
+            "updatedAt": row["updated_at"],
+            "completedAt": row["completed_at"],
+        }
+
+    def create_backfill_run(self, feed_id: str, source_url: str, max_items: int = 20) -> dict[str, Any]:
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                INSERT INTO backfill_runs (
+                    feed_id, source_url, status, cursor, items_seen, items_added,
+                    max_items, error, started_at, updated_at, completed_at
+                ) VALUES (?, ?, 'queued', '', 0, 0, ?, '', ?, ?, NULL)
+                """,
+                (feed_id, source_url, max(1, min(50, int(max_items))), now, now),
+            )
+            run_id = int(cur.lastrowid)
+            row = conn.execute("SELECT * FROM backfill_runs WHERE id = ?", (run_id,)).fetchone()
+            return self._row_to_backfill_run(row)
+
+    def get_backfill_run(self, run_id: int) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM backfill_runs WHERE id = ?", (int(run_id),)).fetchone()
+            return self._row_to_backfill_run(row) if row is not None else None
+
+    def update_backfill_run(self, run_id: int, **updates: Any) -> dict[str, Any] | None:
+        col_map = {
+            "status": "status",
+            "cursor": "cursor",
+            "items_seen": "items_seen",
+            "itemsSeen": "items_seen",
+            "items_added": "items_added",
+            "itemsAdded": "items_added",
+            "max_items": "max_items",
+            "maxItems": "max_items",
+            "error": "error",
+            "started_at": "started_at",
+            "startedAt": "started_at",
+            "completed_at": "completed_at",
+            "completedAt": "completed_at",
+        }
+        assignments: list[str] = []
+        values: list[Any] = []
+        for key, val in updates.items():
+            col = col_map.get(key)
+            if not col:
+                continue
+            assignments.append(f"{col} = ?")
+            values.append(val)
+        assignments.append("updated_at = ?")
+        values.append(_utc_now_iso())
+        values.append(int(run_id))
+        with self._connect() as conn:
+            conn.execute(
+                f"UPDATE backfill_runs SET {', '.join(assignments)} WHERE id = ?", values
+            )
+        return self.get_backfill_run(run_id)
+
+    def list_backfill_runs(self, feed_id: str, limit: int = 10) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM backfill_runs WHERE feed_id = ? ORDER BY id DESC LIMIT ?",
+                (feed_id, max(1, min(50, int(limit)))),
+            ).fetchall()
+            return [self._row_to_backfill_run(r) for r in rows]
+
+    def count_active_backfill_runs(self, feed_id: str) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM backfill_runs WHERE feed_id = ? AND status IN ('queued', 'running')",
+                (feed_id,),
             ).fetchone()
             return int(row[0]) if row else 0
 
