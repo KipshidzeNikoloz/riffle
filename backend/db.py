@@ -200,7 +200,11 @@ CREATE INDEX IF NOT EXISTS idx_highlights_user_created ON highlights(user_id, cr
 CREATE INDEX IF NOT EXISTS idx_highlights_user_article ON highlights(user_id, article_id);
 """
 
-SCHEMA_VERSION = 3
+_MIGRATION_4_SQL = """
+ALTER TABLE feeds ADD COLUMN last_error TEXT NOT NULL DEFAULT '';
+"""
+
+SCHEMA_VERSION = 4
 
 # Ordered, append-only schema migrations. Each entry runs once and bumps
 # PRAGMA user_version, so existing deployed databases gain new schema safely.
@@ -208,6 +212,7 @@ _MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _SCHEMA_SQL),
     (2, _MIGRATION_2_SQL),
     (3, _MIGRATION_3_SQL),
+    (4, _MIGRATION_4_SQL),
 )
 
 
@@ -317,6 +322,7 @@ class Database:
             "nextFetchAt": row["next_fetch_at"],
             "consecutiveFailures": row["consecutive_failures"],
             "status": row["status"],
+            "lastError": row["last_error"] if "last_error" in row.keys() else "",
             "ownerUserId": row["owner_user_id"] if "owner_user_id" in row.keys() else None,
         }
 
@@ -817,6 +823,8 @@ class Database:
             "consecutiveFailures": "consecutive_failures",
             "consecutive_failures": "consecutive_failures",
             "status": "status",
+            "lastError": "last_error",
+            "last_error": "last_error",
         }
         assignments: list[str] = []
         values: list[Any] = []

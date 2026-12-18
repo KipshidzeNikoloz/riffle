@@ -316,6 +316,38 @@ def parse_feed_bytes(data: bytes, feed_url: str) -> list[dict[str, str]]:
     return _parse_rss(root, feed_url)
 
 
+def parse_feed_payload(data: bytes, feed_url: str) -> tuple[list[dict[str, str]], str | None]:
+    """Strictly parse feed bytes, returning (entries, error_message)."""
+    if not data or not data.strip():
+        return [], "Empty feed response"
+    stripped = data.lstrip(b"\xef\xbb\xbf \t\r\n")
+    if stripped.startswith(b"{"):
+        try:
+            doc = json.loads(stripped.decode("utf-8-sig"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return [], "Invalid JSON feed"
+        if not isinstance(doc, dict) or not isinstance(doc.get("items"), list):
+            return [], "Invalid JSON Feed document"
+        try:
+            return _parse_json_feed(stripped, feed_url), None
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            return [], "Invalid JSON feed"
+
+    parser = etree.XMLParser(resolve_entities=False, no_network=True, recover=False)
+    try:
+        root = etree.fromstring(data, parser=parser)
+    except etree.XMLSyntaxError:
+        return [], "Invalid XML feed"
+    if root is None:
+        return [], "Invalid XML feed"
+    local_root = etree.QName(root).localname.lower()
+    if local_root == "feed" or root.tag.startswith(f"{{{ATOM_NS}}}"):
+        return _parse_atom(root, feed_url), None
+    if local_root in ("rss", "rdf"):
+        return _parse_rss(root, feed_url), None
+    return [], f"Unrecognized feed document root: {local_root}"
+
+
 def _looks_like_html_document(content: bytes) -> bool:
     """Detect HTML documents even behind whitespace, BOM, XML declarations, or comments."""
     head = content[:2048].lstrip(b"\xef\xbb\xbf \t\r\n").lower()
@@ -436,7 +468,9 @@ async def fetch_feed(client: httpx.AsyncClient, feed: dict[str, Any]) -> dict[st
     if _looks_like_html_document(content):
         return _feed_error("Feed URL returned an HTML page", prev_etag, prev_last_modified)
 
-    entries = parse_feed_bytes(content, current_url)
+    entries, parse_error = parse_feed_payload(content, current_url)
+    if parse_error:
+        return _feed_error(parse_error, prev_etag, prev_last_modified)
     return {
         "status": "ok",
         "etag": response_headers.get("etag") or prev_etag,
