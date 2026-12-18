@@ -20,6 +20,7 @@ import {
   searchFeeds,
   getFeed,
   getFeedArticles,
+  discoverFeed,
   addFeed,
   updateFeed,
   deleteFeed,
@@ -5993,8 +5994,12 @@ function renderSheetInner() {
                       .join('')}
                   </div>
                 </details>
-                <button type="button" class="btn-primary" data-action="add-feed">Add feed</button>
+                <div class="tune-add-feed-actions">
+                  <button type="button" class="btn-primary" data-action="add-feed">Add feed</button>
+                  <button type="button" class="btn-secondary" data-action="discover-feed">Find feed</button>
+                </div>
                 <p id="add-feed-error" class="tune-feed-error" role="alert" hidden></p>
+                <p id="add-feed-status" class="list-row-sub" role="status"></p>
               </div>
               <div class="tune-imported-head">
                 <span>Imported feeds</span>
@@ -6778,6 +6783,63 @@ appEl.addEventListener('click', async (e) => {
     case 'refresh-feeds':
       await startManualRefresh();
       break;
+    case 'discover-feed': {
+      const urlInput = document.getElementById('add-feed-url');
+      const titleInput = document.getElementById('add-feed-title');
+      const errorEl = document.getElementById('add-feed-error');
+      const statusEl = document.getElementById('add-feed-status');
+      const siteUrl = urlInput instanceof HTMLInputElement ? urlInput.value.trim() : '';
+      if (!siteUrl) {
+        if (errorEl) {
+          errorEl.textContent = 'Enter a site or feed URL first.';
+          errorEl.hidden = false;
+        }
+        if (urlInput instanceof HTMLInputElement) urlInput.focus();
+        break;
+      }
+      if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
+      if (errorEl) errorEl.hidden = true;
+      if (statusEl) statusEl.textContent = 'Looking for feeds…';
+      try {
+        const data = await discoverFeed(siteUrl);
+        const candidates = Array.isArray(data?.candidates) ? data.candidates : [];
+        if (candidates.length === 0) {
+          if (statusEl) statusEl.textContent = '';
+          if (errorEl) {
+            errorEl.textContent = 'No RSS, Atom, or JSON Feed link found on that page.';
+            errorEl.hidden = false;
+          }
+        } else {
+          const first = candidates[0];
+          if (urlInput instanceof HTMLInputElement && first.feedUrl) urlInput.value = first.feedUrl;
+          if (
+            titleInput instanceof HTMLInputElement &&
+            !titleInput.value.trim() &&
+            first.title
+          ) {
+            titleInput.value = first.title;
+          }
+          const message =
+            candidates.length === 1
+              ? 'Feed found. Review and click Add feed.'
+              : `Found ${candidates.length} feeds; using the first. Review and click Add feed.`;
+          if (statusEl) statusEl.textContent = message;
+          announce(message);
+        }
+      } catch (err) {
+        if (statusEl) statusEl.textContent = '';
+        const message = err?.payload?.error || 'Could not inspect that URL.';
+        if (errorEl) {
+          errorEl.textContent = message;
+          errorEl.hidden = false;
+        }
+        showToast(message);
+        announce(message);
+      } finally {
+        if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
+      }
+      break;
+    }
     case 'add-feed': {
       const urlInput = document.getElementById('add-feed-url');
       const titleInput = document.getElementById('add-feed-title');

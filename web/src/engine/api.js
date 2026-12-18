@@ -284,6 +284,13 @@ export async function searchFeeds(query, limit = 30) {
   return requestJson(`/api/feeds?${params.toString()}`);
 }
 
+export async function discoverFeed(url) {
+  return requestJson('/api/feeds/discover', {
+    method: 'POST',
+    body: JSON.stringify({ url })
+  });
+}
+
 export async function addFeed({ feedUrl, title = '', siteUrl = '', topics = [] }) {
   return requestJson('/api/feeds', {
     method: 'POST',

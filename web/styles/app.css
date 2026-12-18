@@ -3039,6 +3039,19 @@ a.list-row:hover {
   gap: 8px;
 }
 
+.tune-add-feed-actions {
+  display: flex;
+  gap: 8px;
+}
+
+.tune-add-feed-actions .btn-primary,
+.tune-add-feed-actions .btn-secondary {
+  flex: 1 1 0;
+  min-height: 44px;
+  padding: 8px 12px;
+  font-size: 0.84rem;
+}
+
 .tune-add-topics summary {
   min-height: 44px;
   display: flex;

@@ -24,6 +24,7 @@ from backend import (
     auth as auth_mod,
     config,
     db as db_mod,
+    discovery as discovery_mod,
     images as image_mod,
     ranking,
     rss as rss_mod,
@@ -737,6 +738,22 @@ async def api_bootstrap(request: Request) -> JSONResponse:
     article_count = database.count_articles() if hasattr(database, "count_articles") else len(articles)
     article_feed_ids = {a["feedId"] for a in articles}
     ordered_feeds = sorted(feeds, key=lambda f: f["id"] not in article_feed_ids)
+    selected_topics = {
+        t for t in (taste.get("selectedTopics") or []) if isinstance(t, str) and t
+    }
+    muted_ids = {
+        fid for fid in (taste.get("mutedFeedIds") or []) if isinstance(fid, str) and fid
+    }
+    eligible_feeds = [f for f in ordered_feeds if f["id"] not in muted_ids]
+    feed_order = {f["id"]: idx for idx, f in enumerate(ordered_feeds)}
+    starter_feeds = sorted(
+        eligible_feeds,
+        key=lambda f: (
+            -len(set(f.get("topics") or []) & selected_topics),
+            -float(f.get("qualityScore") or 0),
+            feed_order.get(f["id"], 9999),
+        ),
+    )[:8]
     starter_blogs = [
         {
             "id": f["id"],
@@ -747,7 +764,7 @@ async def api_bootstrap(request: Request) -> JSONResponse:
             "accentLight": f.get("accentLight", "#A33E1E"),
             "accentDark": f.get("accentDark", "#E2835F"),
         }
-        for f in ordered_feeds[:8]
+        for f in starter_feeds
     ]
     return JSONResponse(
         {
@@ -892,6 +909,20 @@ async def api_feeds(request: Request) -> JSONResponse:
     return JSONResponse(
         {"query": q, "feeds": database.search_feeds(q, limit=limit, user_id=user_id)}
     )
+
+
+async def api_feed_discover(request: Request) -> JSONResponse:
+    payload = await _json_object(request)
+    if payload is None:
+        return JSONResponse({"error": "JSON body must be an object"}, status_code=400)
+    target = _clean_http_url(payload.get("url") or payload.get("siteUrl") or payload.get("feedUrl"))
+    if not target:
+        return JSONResponse({"error": "A valid http(s) url is required"}, status_code=400)
+    try:
+        result = await discovery_mod.discover_feeds(target)
+    except discovery_mod.DiscoveryError as exc:
+        return JSONResponse({"error": exc.message}, status_code=exc.status_code)
+    return JSONResponse(result)
 
 
 async def api_feed_create(request: Request) -> JSONResponse:
@@ -1571,6 +1602,7 @@ routes = [
     Route("/api/search", api_search, methods=["GET"]),
     Route("/api/feeds", api_feeds, methods=["GET"]),
     Route("/api/feeds", api_feed_create, methods=["POST"]),
+    Route("/api/feeds/discover", api_feed_discover, methods=["POST"]),
     Route("/api/feeds/{feed_id}", api_feed_update, methods=["PATCH"]),
     Route("/api/feeds/{feed_id}", api_feed_delete, methods=["DELETE"]),
     Route("/api/feeds/{feed_id}", api_feed_detail, methods=["GET"]),
