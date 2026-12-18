@@ -265,3 +265,18 @@ def test_meta_openers_are_filtered_and_hook_prefers_sentence_boundary():
         if block.get("text")
     ]
     assert all(opener_text not in text for text in slide_texts)
+
+
+def test_sanitize_html_preserves_bdi_and_valid_lang_dir_attributes():
+    dirty = """
+    <div>
+      <p lang="ar-EG" dir="rtl">مرحبا <bdi>Name</bdi></p>
+      <span lang="bad lang!" dir="sideways">x</span>
+    </div>
+    """
+    clean = extractor.sanitize_html(dirty)
+    assert 'lang="ar-EG"' in clean
+    assert 'dir="rtl"' in clean
+    assert "<bdi>Name</bdi>" in clean
+    assert 'lang="bad lang!"' not in clean
+    assert 'dir="sideways"' not in clean
