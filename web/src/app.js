@@ -1091,8 +1091,11 @@ function syncCarouselChrome(newIdx, card, slides) {
 
   const bars = document.querySelectorAll('#card-stage .slide-bar');
   bars.forEach((bar, idx) => {
+    const active = idx === clamped;
     bar.classList.toggle('is-done', idx < clamped);
-    bar.classList.toggle('is-active', idx === clamped);
+    bar.classList.toggle('is-active', active);
+    if (active) bar.setAttribute('aria-current', 'step');
+    else bar.removeAttribute('aria-current');
   });
 
   const contentTotal = slides.filter((s) => s.kind === 'content').length;
@@ -3259,9 +3262,18 @@ function renderStream() {
   const isSaved = state.savedIds.includes(card.id);
   const initialLetter = esc((blog.title || '?').trim()[0] || '?');
 
+  const slideLabelFor = (idx) => {
+    if (idx === 0) return 'Cover page';
+    const slide = slides[idx - 1];
+    if (slide?.kind === 'outtro') return 'Finished page';
+    if (slide?.kind === 'reader-handoff') return 'Continue reading page';
+    return `Page ${idx + 1} of ${totalSlides}`;
+  };
+
   const slideBars = Array.from({ length: totalSlides }, (_, idx) => {
     const cls = idx < slideIndex ? 'is-done' : idx === slideIndex ? 'is-active' : '';
-    return `<span class="slide-bar ${cls}"></span>`;
+    const currentAttr = idx === slideIndex ? ' aria-current="step"' : '';
+    return `<button type="button" class="slide-bar ${cls}" data-action="go-to-slide" data-slide-index="${idx}" aria-label="${esc(slideLabelFor(idx))}"${currentAttr}><span class="slide-bar-track" aria-hidden="true"></span></button>`;
   }).join('');
 
   const postAnimClass =
@@ -3324,7 +3336,7 @@ function renderStream() {
                 ${allSlidesHtml}
               </div>
 
-              <div class="card-progress-row" aria-hidden="true">
+              <div class="card-progress-row" role="group" aria-label="Article pages">
                 <div class="slide-bars">${slideBars}</div>
               </div>
             </article>
@@ -4437,6 +4449,17 @@ appEl.addEventListener('click', async (e) => {
     case 'prev-slide':
       goPrevSlide();
       break;
+    case 'go-to-slide': {
+      const card = currentCard();
+      const idx = Number(trigger.getAttribute('data-slide-index'));
+      if (!card || !Number.isFinite(idx)) break;
+      const slides = getSlidesForCard(card);
+      const clamped = Math.max(0, Math.min(slides.length, idx));
+      if (clamped === slideIndex) break;
+      scrollToSlide(clamped);
+      announce(clamped === 0 ? 'Cover' : `Page ${clamped} of ${slides.length}`);
+      break;
+    }
     case 'open-reader': {
       const triggerId = trigger.getAttribute('data-article-id');
       const target = triggerId ? articleById.get(triggerId) : currentCard();
