@@ -276,7 +276,11 @@ CREATE TABLE IF NOT EXISTS backfill_runs (
 CREATE INDEX IF NOT EXISTS idx_backfill_runs_feed_id ON backfill_runs(feed_id, id DESC);
 """
 
-SCHEMA_VERSION = 6
+_MIGRATION_7_SQL = """
+ALTER TABLE highlights ADD COLUMN block_id TEXT NOT NULL DEFAULT '';
+"""
+
+SCHEMA_VERSION = 7
 
 # Ordered, append-only schema migrations. Each entry runs once and bumps
 # PRAGMA user_version, so existing deployed databases gain new schema safely.
@@ -287,6 +291,7 @@ _MIGRATIONS: tuple[tuple[int, str], ...] = (
     (4, _MIGRATION_4_SQL),
     (5, _MIGRATION_5_SQL),
     (6, _MIGRATION_6_SQL),
+    (7, _MIGRATION_7_SQL),
 )
 
 
@@ -1637,6 +1642,7 @@ class Database:
             "prefix": row["prefix"],
             "suffix": row["suffix"],
             "note": row["note"],
+            "blockId": row["block_id"] if "block_id" in row.keys() else "",
             "createdAt": row["created_at"],
             "updatedAt": row["updated_at"],
         }
@@ -1658,6 +1664,7 @@ class Database:
         prefix: str = "",
         suffix: str = "",
         note: str = "",
+        block_id: str = "",
     ) -> dict[str, Any]:
         """Create a highlight and transactionally auto-save its article."""
         cleaned_quote = str(quote or "").strip()
@@ -1666,6 +1673,7 @@ class Database:
         cleaned_prefix = str(prefix or "")[:400]
         cleaned_suffix = str(suffix or "")[:400]
         cleaned_note = str(note or "").strip()[:1000]
+        cleaned_block_id = str(block_id or "").strip()[:64]
         now = _utc_now_iso()
         with self._connect() as conn:
             article = conn.execute("SELECT id FROM articles WHERE id = ?", (article_id,)).fetchone()
@@ -1686,8 +1694,9 @@ class Database:
                 conn.execute(
                     """
                     INSERT INTO highlights (
-                        id, user_id, article_id, quote, prefix, suffix, note, created_at, updated_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                        id, user_id, article_id, quote, prefix, suffix, note, block_id,
+                        created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                     """,
                     (
                         highlight_id,
@@ -1697,6 +1706,7 @@ class Database:
                         cleaned_prefix,
                         cleaned_suffix,
                         cleaned_note,
+                        cleaned_block_id,
                         now,
                         now,
                     ),
@@ -1728,6 +1738,44 @@ class Database:
                 params,
             ).fetchall()
             return [self._row_to_highlight(r) for r in rows]
+
+    def update_highlight(
+        self,
+        user_id: int,
+        highlight_id: str,
+        *,
+        note: str | None = None,
+        block_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        assignments: list[str] = []
+        values: list[Any] = []
+        if note is not None:
+            assignments.append("note = ?")
+            values.append(str(note).strip()[:1000])
+        if block_id is not None:
+            assignments.append("block_id = ?")
+            values.append(str(block_id).strip()[:64])
+        if not assignments:
+            return None
+        assignments.append("updated_at = ?")
+        values.append(_utc_now_iso())
+        values.extend([int(user_id), highlight_id])
+        with self._connect() as conn:
+            cur = conn.execute(
+                f"""
+                UPDATE highlights
+                SET {', '.join(assignments)}
+                WHERE user_id = ? AND id = ?
+                """,
+                values,
+            )
+            if not cur.rowcount:
+                return None
+            row = conn.execute(
+                "SELECT * FROM highlights WHERE user_id = ? AND id = ?",
+                (int(user_id), highlight_id),
+            ).fetchone()
+            return self._row_to_highlight(row) if row is not None else None
 
     def delete_highlight(self, user_id: int, highlight_id: str) -> bool:
         with self._connect() as conn:

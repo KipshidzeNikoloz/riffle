@@ -2587,6 +2587,68 @@ button {
   align-items: center;
   justify-content: space-between;
   gap: 8px;
+  flex-wrap: wrap;
+}
+
+.reader-highlight-controls {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.reader-highlight-note {
+  margin: 8px 0 0;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--bg-elevated);
+  font-family: var(--font-sans);
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.reader-highlight-note-form {
+  margin-top: 8px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.reader-highlight-note-form textarea {
+  width: 100%;
+  min-height: 72px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+  background: var(--glass-bg-strong);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 0.86rem;
+  line-height: 1.4;
+  resize: vertical;
+}
+
+.reader-highlight-note-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.reader-highlight-note-actions .btn-primary,
+.reader-highlight-note-actions .btn-secondary {
+  min-height: 44px;
+  padding: 7px 12px;
+  font-size: 0.8rem;
+}
+
+.highlight-card-note {
+  margin: 0;
+  font-family: var(--font-sans);
+  font-size: 0.82rem;
+  line-height: 1.45;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
 }
 
 .reader-highlight-date {

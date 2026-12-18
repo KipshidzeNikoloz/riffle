@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import hashlib
 import ipaddress
 import re
 import socket
@@ -839,6 +840,19 @@ def _html_to_blocks_with_nodes(clean_html: str) -> tuple[list[dict[str, Any]], i
                 }, child)
 
     walk(root)
+
+    for idx, block in enumerate(blocks):
+        primary = (
+            block.get("text")
+            or block.get("code")
+            or block.get("caption")
+            or block.get("url")
+            or ""
+        )
+        digest = hashlib.sha1(
+            f"{block.get('type')}:\0{str(primary)[:240]}".encode("utf-8")
+        ).hexdigest()[:10]
+        block["blockId"] = f"blk-{idx}-{digest}"
 
     total_word_count = sum(b["wordCount"] for b in blocks)
 
