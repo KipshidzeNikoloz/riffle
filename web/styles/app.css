@@ -825,33 +825,58 @@ button {
 
 .card-progress-row {
   flex-shrink: 0;
-  padding: 4px 22px 11px;
+  padding: 0 22px 2px;
   display: flex;
   justify-content: center;
 }
 
 .slide-bars {
-  width: min(240px, 64%);
+  width: min(320px, 72%);
   display: flex;
-  gap: 5px;
+  gap: 2px;
   align-items: center;
   justify-content: center;
 }
 
 .slide-bar {
   flex: 1;
+  min-width: 20px;
+  min-height: 44px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 8px;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.slide-bar-track {
+  display: block;
+  width: 100%;
   height: 3px;
   border-radius: 99px;
   background: var(--bar-inactive);
-  transition: background-color var(--dur-fast) var(--ease-calm);
+  transition: background-color var(--dur-fast) var(--ease-calm), transform var(--dur-fast) var(--ease-calm);
 }
 
-.slide-bar.is-done {
+.slide-bar:hover .slide-bar-track {
+  transform: scaleY(1.7);
+}
+
+.slide-bar:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.slide-bar.is-done .slide-bar-track {
   background: var(--ink-secondary);
   opacity: 0.55;
 }
 
-.slide-bar.is-active {
+.slide-bar.is-active .slide-bar-track {
   background: var(--accent);
 }
 
