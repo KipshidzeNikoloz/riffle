@@ -292,6 +292,19 @@ function safeMediaUrl(raw) {
   return safeHttpUrl(trimmed) || '';
 }
 
+function proxiedMediaUrl(raw) {
+  const safe = safeMediaUrl(raw);
+  if (!safe) return '';
+  if (safe.startsWith('data:image/') || safe.startsWith('/')) return safe;
+  try {
+    const parsed = new URL(safe);
+    if (parsed.origin === location.origin) {
+      return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+    }
+  } catch {}
+  return `/api/image?url=${encodeURIComponent(safe)}`;
+}
+
 function decodeHtmlEntities(str = '') {
   return String(str)
     .replace(/&amp;/g, '&')
@@ -3701,7 +3714,7 @@ function getHeroExcerptMax(card = null) {
     card &&
       card.heroImage &&
       !failedImageIds.has(card.id) &&
-      safeMediaUrl(card.heroImage?.proxiedUrl || card.heroImage?.url)
+      proxiedMediaUrl(card.heroImage?.proxiedUrl || card.heroImage?.url)
   );
   if (hasCover) {
     max = Math.round(max * (vw <= 599 ? 0.6 : 0.78));
@@ -3788,7 +3801,7 @@ function renderHeroSlide(card, blog) {
   const isTech = blog.typographyStyle === 'technical';
   const heroImgUrl = failedImageIds.has(card.id)
     ? ''
-    : safeMediaUrl(card.heroImage?.proxiedUrl || card.heroImage?.url);
+    : proxiedMediaUrl(card.heroImage?.proxiedUrl || card.heroImage?.url);
   const author = String(card.author || blog.author || '').trim();
   const kickerText = heroKickerText(card, blog);
 
@@ -3860,7 +3873,7 @@ function renderSlideBlocks(blocks, isTechnical) {
         return `<${tag} class="slide-list ${isTechnical ? 'is-technical' : ''}">${itemsHtml}</${tag}>`;
       }
       if (block.type === 'image') {
-        const imgSrc = safeMediaUrl(block.proxiedUrl || block.url);
+        const imgSrc = proxiedMediaUrl(block.proxiedUrl || block.url);
         if (!imgSrc) return '';
         return `
           <figure class="slide-figure">
@@ -4666,6 +4679,15 @@ function prepareReaderBody(rawHtml) {
     const root = doc.getElementById('__reader_root');
     if (!root) return { html, headings: [] };
     root.querySelectorAll('img').forEach((img) => {
+      const rawSrc = img.getAttribute('src') || img.getAttribute('data-src') || '';
+      const proxied = proxiedMediaUrl(rawSrc);
+      if (!proxied) {
+        img.remove();
+        return;
+      }
+      img.setAttribute('src', proxied);
+      img.removeAttribute('srcset');
+      img.removeAttribute('sizes');
       if (!img.getAttribute('loading')) img.setAttribute('loading', 'lazy');
       if (!img.getAttribute('decoding')) img.setAttribute('decoding', 'async');
       if (!img.getAttribute('referrerpolicy')) img.setAttribute('referrerpolicy', 'no-referrer');
@@ -5015,7 +5037,7 @@ function renderReader() {
   const safePostUrl = safeHttpUrl(article.canonicalUrl);
   const heroImgUrl = failedImageIds.has(article.id)
     ? ''
-    : safeMediaUrl(article.heroImage?.proxiedUrl || article.heroImage?.url);
+    : proxiedMediaUrl(article.heroImage?.proxiedUrl || article.heroImage?.url);
   const mins = Number(article.estimatedReadMinutes) || 1;
 
   const blogArticles = deck.filter((a) => a.feedId === blog.id);
@@ -5047,7 +5069,11 @@ function renderReader() {
   const headings = prepared.headings;
   readerHeadings = headings;
 
-  const showHeroFigure = Boolean(heroImgUrl) && !htmlContainsImageUrl(bodyHtml, heroImgUrl);
+  const rawHeroUrl = safeMediaUrl(article.heroImage?.url);
+  const showHeroFigure =
+    Boolean(heroImgUrl) &&
+    !(rawHeroUrl && htmlContainsImageUrl(bodyHtml, rawHeroUrl)) &&
+    !htmlContainsImageUrl(bodyHtml, heroImgUrl);
   const readerPages = estimateReaderPageCount(article);
   const authorName = String(article.author || blog.author || '').trim();
   const bylineName = authorName || blog.title || 'Independent Blog';

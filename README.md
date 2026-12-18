@@ -31,7 +31,7 @@ Traditional RSS readers treat blogs like email: folders on the left, bold unread
 - **Search (Ctrl/⌘K)** across cached articles and blogs, plus **Like, Save, Follow, Mute, Less like this** actions with Undo and a Saved Shelf.
 - **OPML import/export**, RSS/Atom/JSON feed ingestion, article extraction (Trafilatura), readable Markdown-like blocks.
 - **Installable offline-capable PWA** with service-worker app shell, cached deck, and queued offline actions.
-- **Hardened self-hosted backend:** strict HTML sanitizer, CSP, SSRF guard with DNS-pinned transport, streamed fetch size caps, CSRF/content-type guard on mutating API routes, OPML entity/DOCTYPE rejection.
+- **Hardened self-hosted backend:** strict HTML sanitizer, CSP, SSRF guard with DNS-pinned transport, streamed fetch size caps, authenticated image proxy/cache, CSRF/content-type guard on mutating API routes, OPML entity/DOCTYPE rejection.
 
 ---
 
