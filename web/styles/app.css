@@ -1220,7 +1220,7 @@ button {
   flex: 1;
   min-height: 0;
   overflow: hidden;
-  padding: 18px 24px 20px;
+  padding: 16px 24px 16px;
   display: flex;
   flex-direction: column;
 }
@@ -1402,7 +1402,7 @@ button {
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  padding: 16px 24px 20px;
+  padding: 12px 24px 14px;
 }
 
 .carousel-inner {
@@ -1523,7 +1523,7 @@ button {
 
 .slide-figure img {
   width: 100%;
-  max-height: clamp(140px, 24dvh, 220px);
+  height: clamp(140px, 24dvh, 220px);
   object-fit: cover;
   background: var(--bg-elevated);
   border-radius: 18px;

@@ -382,6 +382,7 @@ function resolveBlogForArticle(article) {
 }
 
 let measuredSlideBudget = null;
+let measuredSlideWidth = null;
 let measuredSlideBudgetKey = '';
 
 function slideBudgetCacheKey() {
@@ -391,26 +392,33 @@ function slideBudgetCacheKey() {
   return `${Math.round(vw)}x${Math.round(vh)}:${fontSize}`;
 }
 
-function getCachedSlideBudget() {
-  return measuredSlideBudgetKey === slideBudgetCacheKey() ? measuredSlideBudget : null;
+function getCachedSlideLayout() {
+  if (measuredSlideBudgetKey !== slideBudgetCacheKey()) return null;
+  if (!measuredSlideBudget || !measuredSlideWidth) return null;
+  return { budget: measuredSlideBudget, width: measuredSlideWidth };
 }
 
-function getSlidesForCard(card, contentBudget = null) {
+function getSlidesForCard(card, layout = null) {
   if (!card) return [];
   const vh = typeof window !== 'undefined' ? window.innerHeight || 800 : 800;
   const vw = typeof window !== 'undefined' ? window.innerWidth || 420 : 420;
   const fontSize = state.readerPrefs?.fontSize || 'md';
   const budget =
-    Number.isFinite(Number(contentBudget)) && Number(contentBudget) > 0
-      ? Math.round(Number(contentBudget))
+    Number.isFinite(Number(layout?.budget)) && Number(layout.budget) > 0
+      ? Math.round(Number(layout.budget))
       : null;
-  const key = `${card.id}:${Math.round(vw)}x${Math.round(vh)}:${fontSize}:${card.carouselMode || 'complete'}:${card.blocks?.length || 0}:${budget ?? 'auto'}`;
+  const width =
+    Number.isFinite(Number(layout?.width)) && Number(layout.width) > 0
+      ? Math.round(Number(layout.width))
+      : null;
+  const key = `${card.id}:${Math.round(vw)}x${Math.round(vh)}:${fontSize}:${card.carouselMode || 'complete'}:${card.blocks?.length || 0}:${budget ?? 'auto'}:${width ?? 'auto'}`;
   if (slideCache.has(key)) return slideCache.get(key);
   const slides = paginateArticle(card, {
     viewportHeight: vh,
     viewportWidth: vw,
     fontSize,
-    contentBudget: budget
+    contentBudget: budget,
+    contentWidth: width
   });
   slideCache.set(key, slides);
   return slides;
@@ -424,13 +432,20 @@ function measureSlideContentBudget() {
   stageEl.classList.add('is-measuring');
   if (prevSlide === '0') stageEl.setAttribute('data-slide', '1');
   const style = getComputedStyle(content);
-  const padding = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
+  const paddingTop = parseFloat(style.paddingTop) || 0;
+  const paddingBottom = parseFloat(style.paddingBottom) || 0;
+  const paddingLeft = parseFloat(style.paddingLeft) || 0;
+  const paddingRight = parseFloat(style.paddingRight) || 0;
   const height = content.clientHeight;
+  const width = content.clientWidth - paddingLeft - paddingRight;
   if (prevSlide != null) stageEl.setAttribute('data-slide', prevSlide);
   stageEl.classList.remove('is-measuring');
-  if (!height || height < 100) return null;
+  if (!height || height < 100 || width < 100) return null;
   // Keep a small safety margin because paginator estimates font metrics before paint.
-  return Math.max(140, Math.round((height - padding) * 0.9));
+  return {
+    budget: Math.max(140, Math.round((height - paddingTop - paddingBottom) * 0.92)),
+    width: Math.max(180, Math.round(width))
+  };
 }
 
 function calibrateSlideLayout(card) {
@@ -439,14 +454,21 @@ function calibrateSlideLayout(card) {
   const measured = measureSlideContentBudget();
   if (!measured) return;
   const key = slideBudgetCacheKey();
-  if (measuredSlideBudgetKey === key && measuredSlideBudget === measured) return;
-  measuredSlideBudget = measured;
+  if (
+    measuredSlideBudgetKey === key &&
+    measuredSlideBudget === measured.budget &&
+    measuredSlideWidth === measured.width
+  ) {
+    return;
+  }
+  measuredSlideBudget = measured.budget;
+  measuredSlideWidth = measured.width;
   measuredSlideBudgetKey = key;
   renderStream();
 }
 
 function totalSlidesFor(card) {
-  return 1 + getSlidesForCard(card).length;
+  return 1 + getSlidesForCard(card, getCachedSlideLayout()).length;
 }
 
 function isStarterFollowVisible() {
@@ -1274,7 +1296,7 @@ function attachCarouselTrackSync(card, slides) {
 function scrollToSlide(targetIdx) {
   const card = currentCard();
   if (!card) return;
-  const slides = getSlidesForCard(card);
+  const slides = getSlidesForCard(card, getCachedSlideLayout());
   const clamped = Math.max(0, Math.min(slides.length, targetIdx));
   const track = document.getElementById('card-slides-track');
   if (track && track.clientWidth > 0) {
@@ -3618,7 +3640,7 @@ function renderStream() {
 
   const blog = resolveBlogForArticle(card);
   const accent = safeAccentHex(state.theme === 'dark' ? blog.accentDark : blog.accentLight);
-  const slides = getSlidesForCard(card, getCachedSlideBudget());
+  const slides = getSlidesForCard(card, getCachedSlideLayout());
   const totalSlides = 1 + slides.length;
   if (slideIndex >= totalSlides) slideIndex = 0;
 
@@ -3817,7 +3839,7 @@ function estimateReaderPageCount(article) {
     if (contentSlides > 0) return contentSlides;
   }
   if (Array.isArray(article.blocks) && article.blocks.length > 0) {
-    const pages = getSlidesForCard(article).filter((s) => s.kind === 'content').length;
+    const pages = getSlidesForCard(article, getCachedSlideLayout()).filter((s) => s.kind === 'content').length;
     if (pages > 0) return pages;
   }
   const text = String(article.readerHtml || '')
@@ -4850,7 +4872,7 @@ appEl.addEventListener('click', async (e) => {
       const card = currentCard();
       const idx = Number(trigger.getAttribute('data-slide-index'));
       if (!card || !Number.isFinite(idx)) break;
-      const slides = getSlidesForCard(card);
+      const slides = getSlidesForCard(card, getCachedSlideLayout());
       const clamped = Math.max(0, Math.min(slides.length, idx));
       if (clamped === slideIndex) break;
       scrollToSlide(clamped);
@@ -4866,7 +4888,7 @@ appEl.addEventListener('click', async (e) => {
         renderSheet();
       }
       const hasResume = trigger.hasAttribute('data-resume-anchor');
-      const slides = getSlidesForCard(target);
+      const slides = getSlidesForCard(target, getCachedSlideLayout());
       const handoff = slides.find((s) => s.kind === 'reader-handoff');
       openReaderFor(target, hasResume ? (handoff?.resumeAnchorId || 'resume-anchor') : null);
       break;
@@ -5205,6 +5227,7 @@ window.addEventListener('resize', () => {
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => {
     measuredSlideBudget = null;
+    measuredSlideWidth = null;
     measuredSlideBudgetKey = '';
     slideCache.clear();
     if (state.onboardingComplete && !isModalOpen()) {
