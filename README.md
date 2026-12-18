@@ -1,5 +1,8 @@
 # Riffle — A Calm, Swipe-First RSS Reader
 
+[![CI](https://github.com/KipshidzeNikoloz/riffle/actions/workflows/ci.yml/badge.svg)](https://github.com/KipshidzeNikoloz/riffle/actions/workflows/ci.yml)
+[![Docker](https://github.com/KipshidzeNikoloz/riffle/actions/workflows/docker-publish.yml/badge.svg)](https://github.com/KipshidzeNikoloz/riffle/actions/workflows/docker-publish.yml)
+
 > A self-hosted RSS reader with no unread lists, no folders, and no inbox guilt — just a continuous, tastefully tuned stream of independent blogs you can skim as hero cards, flip through like a carousel, or open into a full reader.
 
 ---
@@ -54,12 +57,20 @@ If you serve Riffle behind a reverse proxy or another origin, add the external o
 
 ### Docker (single container)
 
+Container images are built and published to GitHub Container Registry (`linux/amd64` and `linux/arm64`) by CI on every push to `main` and on `v*` tags.
+
 ```bash
-docker compose up --build
+docker compose up -d
 # Open http://127.0.0.1:8768
 ```
 
-The compose file publishes port `8768`, mounts `./data` at `/data`, and configures `RIFFLE_DATA_DIR=/data`.
+The example `docker-compose.yml` pulls `ghcr.io/kipshidzenikoloz/riffle:latest`, publishes port `8768`, mounts `./data` at `/data`, and sets `RIFFLE_DATA_DIR=/data`. Update to the latest published image with:
+
+```bash
+docker compose pull && docker compose up -d
+```
+
+To build from source instead, run `docker build -t riffle:local .` and set `image: riffle:local` in the compose file. Published images also carry branch, commit-SHA, and semver tags.
 
 ### Run Backend Tests
 
