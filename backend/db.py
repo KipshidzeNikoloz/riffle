@@ -6,7 +6,7 @@ import hashlib
 import json
 import sqlite3
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Iterator
 
@@ -135,12 +135,60 @@ CREATE TABLE IF NOT EXISTS sync_runs (
 """
 
 
-SCHEMA_VERSION = 1
+_MIGRATION_2_SQL = """
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    username TEXT NOT NULL UNIQUE COLLATE NOCASE,
+    display_name TEXT NOT NULL DEFAULT '',
+    password_hash TEXT NOT NULL,
+    is_admin INTEGER NOT NULL DEFAULT 0,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    last_seen_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_user_id ON sessions(user_id);
+
+CREATE TABLE IF NOT EXISTS user_taste_state (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+    state_json TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS user_saved_items (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    article_id TEXT NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+    saved_at TEXT NOT NULL,
+    snapshot_json TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (user_id, article_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_user_saved_user_saved_at ON user_saved_items(user_id, saved_at DESC);
+
+CREATE TABLE IF NOT EXISTS auth_attempts (
+    key TEXT PRIMARY KEY,
+    attempts INTEGER NOT NULL DEFAULT 0,
+    first_attempt_at TEXT NOT NULL,
+    locked_until TEXT
+);
+
+ALTER TABLE feeds ADD COLUMN owner_user_id INTEGER;
+"""
+
+SCHEMA_VERSION = 2
 
 # Ordered, append-only schema migrations. Each entry runs once and bumps
 # PRAGMA user_version, so existing deployed databases gain new schema safely.
 _MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _SCHEMA_SQL),
+    (2, _MIGRATION_2_SQL),
 )
 
 
@@ -213,13 +261,6 @@ class Database:
             self._migrate(conn)
             now = _utc_now_iso()
 
-            taste_exists = conn.execute("SELECT 1 FROM taste_state WHERE id = 1").fetchone()
-            if taste_exists is None:
-                conn.execute(
-                    "INSERT INTO taste_state (id, state_json, updated_at) VALUES (1, ?, ?)",
-                    (json.dumps(DEFAULT_TASTE_STATE), now),
-                )
-
             placeholders = ", ".join(["?"] * len(RETIRED_FEED_IDS))
             conn.execute(f"DELETE FROM feeds WHERE id IN ({placeholders})", RETIRED_FEED_IDS)
 
@@ -257,6 +298,7 @@ class Database:
             "nextFetchAt": row["next_fetch_at"],
             "consecutiveFailures": row["consecutive_failures"],
             "status": row["status"],
+            "ownerUserId": row["owner_user_id"] if "owner_user_id" in row.keys() else None,
         }
 
     def _load_blogroll_map(self, conn: sqlite3.Connection) -> dict[str, list[str]]:
@@ -287,6 +329,7 @@ class Database:
         site_url = feed.get("siteUrl") or feed.get("site_url") or feed_url
         domain = feed.get("domain") or ""
         topics = feed.get("topics", [])
+        owner_user_id = feed.get("ownerUserId", feed.get("owner_user_id"))
 
         runtime_update_sql = (
             ""
@@ -307,8 +350,8 @@ class Database:
                 accent_light, accent_dark, typography_style, topics_json,
                 posts_per_week_avg, source_tier, quality_score, is_full_text,
                 etag, last_modified, last_fetched_at, next_fetch_at,
-                consecutive_failures, status, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                consecutive_failures, status, created_at, updated_at, owner_user_id
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 domain = excluded.domain,
@@ -323,7 +366,8 @@ class Database:
                 posts_per_week_avg = excluded.posts_per_week_avg,
                 source_tier = excluded.source_tier,
                 quality_score = excluded.quality_score,
-                is_full_text = excluded.is_full_text,{runtime_update_sql}
+                is_full_text = excluded.is_full_text,
+                owner_user_id = COALESCE(feeds.owner_user_id, excluded.owner_user_id),{runtime_update_sql}
                 updated_at = excluded.updated_at
             """,
             (
@@ -350,6 +394,7 @@ class Database:
                 feed.get("status", "active"),
                 now,
                 now,
+                int(owner_user_id) if owner_user_id is not None else None,
             ),
         )
         return feed_id
@@ -387,10 +432,20 @@ class Database:
                 (from_feed_id, to_id, now, now),
             )
 
-    def get_feeds(self) -> list[dict[str, Any]]:
-        """Return all feeds ordered by title."""
+    def get_feeds(self, user_id: int | None = None) -> list[dict[str, Any]]:
+        """Return visible feeds ordered by title (all feeds for worker/seed callers)."""
         with self._connect() as conn:
-            rows = conn.execute("SELECT * FROM feeds ORDER BY title COLLATE NOCASE ASC").fetchall()
+            if user_id is None:
+                rows = conn.execute("SELECT * FROM feeds ORDER BY title COLLATE NOCASE ASC").fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM feeds
+                    WHERE owner_user_id IS NULL OR owner_user_id = ?
+                    ORDER BY title COLLATE NOCASE ASC
+                    """,
+                    (user_id,),
+                ).fetchall()
             edge_map = self._load_blogroll_map(conn)
             return [self._row_to_feed(r, edge_map.get(r["id"], [])) for r in rows]
 
@@ -405,6 +460,253 @@ class Database:
                 (feed_id,),
             ).fetchall()
             return self._row_to_feed(row, [r["to_feed_id"] for r in edge_rows])
+
+    def _row_to_user(self, row: sqlite3.Row, *, include_hash: bool = False) -> dict[str, Any]:
+        user: dict[str, Any] = {
+            "id": int(row["id"]),
+            "username": row["username"],
+            "displayName": row["display_name"] or row["username"],
+            "isAdmin": bool(row["is_admin"]),
+            "createdAt": row["created_at"],
+        }
+        if include_hash:
+            user["passwordHash"] = row["password_hash"]
+        return user
+
+    def count_users(self) -> int:
+        with self._connect() as conn:
+            row = conn.execute("SELECT COUNT(*) FROM users").fetchone()
+            return int(row[0]) if row else 0
+
+    def list_users(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute("SELECT * FROM users ORDER BY id ASC").fetchall()
+            return [self._row_to_user(r) for r in rows]
+
+    def get_user(self, user_id: int) -> dict[str, Any] | None:
+        with self._connect() as conn:
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
+            return self._row_to_user(row) if row is not None else None
+
+    def get_user_by_username(self, username: str, *, include_hash: bool = False) -> dict[str, Any] | None:
+        if not isinstance(username, str) or not username.strip():
+            return None
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM users WHERE username = ? COLLATE NOCASE",
+                (username.strip().lower(),),
+            ).fetchone()
+            return self._row_to_user(row, include_hash=include_hash) if row is not None else None
+
+    def create_user(
+        self,
+        username: str,
+        password_hash: str,
+        *,
+        display_name: str = "",
+        is_admin: bool = False,
+    ) -> dict[str, Any]:
+        now = _utc_now_iso()
+        normalized = username.strip().lower()
+        shown = (display_name or "").strip() or username.strip()
+        with self._connect() as conn:
+            try:
+                cur = conn.execute(
+                    """
+                    INSERT INTO users (
+                        username, display_name, password_hash, is_admin, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?)
+                    """,
+                    (normalized, shown, password_hash, 1 if is_admin else 0, now, now),
+                )
+            except sqlite3.IntegrityError as exc:
+                raise ValueError("username_taken") from exc
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (cur.lastrowid,)).fetchone()
+            return self._row_to_user(row)
+
+    def update_user_password(self, user_id: int, password_hash: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
+                (password_hash, _utc_now_iso(), int(user_id)),
+            )
+
+    def delete_user(self, user_id: int) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute("DELETE FROM users WHERE id = ?", (int(user_id),))
+            return bool(cur.rowcount)
+
+    def adopt_legacy_data(self, user_id: int) -> bool:
+        """Assign pre-auth singleton taste/saved/imported feeds to the first admin."""
+        adopted = False
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            legacy_taste = conn.execute(
+                "SELECT state_json FROM taste_state WHERE id = 1"
+            ).fetchone()
+            if legacy_taste is not None:
+                exists = conn.execute(
+                    "SELECT 1 FROM user_taste_state WHERE user_id = ?", (int(user_id),)
+                ).fetchone()
+                if exists is None:
+                    conn.execute(
+                        "INSERT INTO user_taste_state (user_id, state_json, updated_at) VALUES (?, ?, ?)",
+                        (int(user_id), legacy_taste["state_json"], now),
+                    )
+                    adopted = True
+            legacy_saved = conn.execute(
+                "SELECT article_id, saved_at, snapshot_json FROM saved_items"
+            ).fetchall()
+            for row in legacy_saved:
+                cur = conn.execute(
+                    """
+                    INSERT OR IGNORE INTO user_saved_items (
+                        user_id, article_id, saved_at, snapshot_json
+                    ) VALUES (?, ?, ?, ?)
+                    """,
+                    (int(user_id), row["article_id"], row["saved_at"], row["snapshot_json"]),
+                )
+                adopted = adopted or cur.rowcount > 0
+            conn.execute("DELETE FROM taste_state WHERE id = 1")
+            conn.execute("DELETE FROM saved_items")
+            cur = conn.execute(
+                """
+                UPDATE feeds SET owner_user_id = ?
+                WHERE owner_user_id IS NULL AND source_tier = 'imported'
+                """,
+                (int(user_id),),
+            )
+            adopted = adopted or cur.rowcount > 0
+        return adopted
+
+    def create_session(
+        self,
+        user_id: int,
+        token_hash: str,
+        expires_at: str,
+        *,
+        now: str | None = None,
+    ) -> None:
+        now_val = now or _utc_now_iso()
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO sessions (token_hash, user_id, created_at, expires_at, last_seen_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (token_hash, int(user_id), now_val, expires_at, now_val),
+            )
+
+    def get_session_user(self, token_hash: str) -> dict[str, Any] | None:
+        if not token_hash:
+            return None
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            row = conn.execute(
+                """
+                SELECT u.* FROM sessions s
+                JOIN users u ON u.id = s.user_id
+                WHERE s.token_hash = ? AND s.expires_at > ?
+                """,
+                (token_hash, now),
+            ).fetchone()
+            if row is None:
+                conn.execute(
+                    "DELETE FROM sessions WHERE token_hash = ? AND expires_at <= ?",
+                    (token_hash, now),
+                )
+                return None
+            conn.execute(
+                "UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?",
+                (now, token_hash),
+            )
+            return self._row_to_user(row)
+
+    def delete_session(self, token_hash: str) -> None:
+        if not token_hash:
+            return
+        with self._connect() as conn:
+            conn.execute("DELETE FROM sessions WHERE token_hash = ?", (token_hash,))
+
+    def delete_user_sessions(self, user_id: int, *, keep_token_hash: str | None = None) -> None:
+        with self._connect() as conn:
+            if keep_token_hash:
+                conn.execute(
+                    "DELETE FROM sessions WHERE user_id = ? AND token_hash != ?",
+                    (int(user_id), keep_token_hash),
+                )
+            else:
+                conn.execute("DELETE FROM sessions WHERE user_id = ?", (int(user_id),))
+
+    def cleanup_expired_sessions(self) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM sessions WHERE expires_at <= ?", (_utc_now_iso(),))
+
+    def auth_lock_until(self, key: str) -> str | None:
+        now_dt = datetime.now(timezone.utc)
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT locked_until FROM auth_attempts WHERE key = ?", (key,)
+            ).fetchone()
+            if row is None or not row["locked_until"]:
+                return None
+            try:
+                locked = datetime.fromisoformat(str(row["locked_until"]).replace("Z", "+00:00"))
+            except ValueError:
+                return None
+            if locked > now_dt:
+                return str(row["locked_until"])
+            return None
+
+    def record_auth_failure(
+        self,
+        key: str,
+        *,
+        max_attempts: int = 5,
+        window_seconds: int = 900,
+        lock_seconds: int = 900,
+    ) -> None:
+        now_dt = datetime.now(timezone.utc)
+        now = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT * FROM auth_attempts WHERE key = ?", (key,)
+            ).fetchone()
+            attempts = 0
+            first_dt = now_dt
+            if row is not None:
+                try:
+                    first_dt = datetime.fromisoformat(
+                        str(row["first_attempt_at"]).replace("Z", "+00:00")
+                    )
+                except ValueError:
+                    first_dt = now_dt
+                if (now_dt - first_dt).total_seconds() <= window_seconds:
+                    attempts = int(row["attempts"] or 0)
+                else:
+                    first_dt = now_dt
+            attempts += 1
+            locked_until = None
+            if attempts >= max_attempts:
+                locked_until = (
+                    now_dt + timedelta(seconds=lock_seconds)
+                ).strftime("%Y-%m-%dT%H:%M:%SZ")
+            first_iso = first_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+            conn.execute(
+                """
+                INSERT INTO auth_attempts (key, attempts, first_attempt_at, locked_until)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(key) DO UPDATE SET
+                    attempts = excluded.attempts,
+                    first_attempt_at = excluded.first_attempt_at,
+                    locked_until = excluded.locked_until
+                """,
+                (key, attempts, first_iso, locked_until),
+            )
+
+    def clear_auth_attempts(self, key: str) -> None:
+        with self._connect() as conn:
+            conn.execute("DELETE FROM auth_attempts WHERE key = ?", (key,))
 
     def get_feeds_due_for_sync(
         self,
@@ -625,7 +927,9 @@ class Database:
         )
         return article_id
 
-    def search_articles(self, query: str, limit: int = 20) -> list[dict[str, Any]]:
+    def search_articles(
+        self, query: str, limit: int = 20, user_id: int | None = None
+    ) -> list[dict[str, Any]]:
         """Return articles whose title, hook excerpt, or author matches query."""
         query = (query or "").strip()
         if len("".join(query.split())) < 2:
@@ -635,25 +939,51 @@ class Database:
         with self._connect() as conn:
             rows = conn.execute(
                 """
-                SELECT * FROM articles
-                WHERE title LIKE ? ESCAPE '\\'
-                   OR hook_excerpt LIKE ? ESCAPE '\\'
-                   OR author LIKE ? ESCAPE '\\'
-                ORDER BY published_at DESC
+                SELECT a.* FROM articles a
+                JOIN feeds f ON f.id = a.feed_id
+                WHERE (? IS NULL OR f.owner_user_id IS NULL OR f.owner_user_id = ?)
+                  AND (
+                    a.title LIKE ? ESCAPE '\\'
+                    OR a.hook_excerpt LIKE ? ESCAPE '\\'
+                    OR a.author LIKE ? ESCAPE '\\'
+                  )
+                ORDER BY a.published_at DESC
                 LIMIT ?
                 """,
-                (pattern, pattern, pattern, limit_val),
+                (user_id, user_id, pattern, pattern, pattern, limit_val),
             ).fetchall()
             return [self._row_to_article(r) for r in rows]
 
-    def get_articles(self, limit: int = 200) -> list[dict[str, Any]]:
-        """Return articles ordered newest-first up to limit."""
+    def get_articles(self, limit: int = 200, user_id: int | None = None) -> list[dict[str, Any]]:
+        """Return articles ordered newest-first up to limit, scoped if user_id is set."""
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT * FROM articles ORDER BY published_at DESC LIMIT ?",
-                (max(1, int(limit)),),
+                """
+                SELECT a.* FROM articles a
+                JOIN feeds f ON f.id = a.feed_id
+                WHERE (? IS NULL OR f.owner_user_id IS NULL OR f.owner_user_id = ?)
+                ORDER BY a.published_at DESC
+                LIMIT ?
+                """,
+                (user_id, user_id, max(1, int(limit))),
             ).fetchall()
             return [self._row_to_article(r) for r in rows]
+
+    def get_all_selected_topics(self) -> list[str]:
+        """Return union of selected topics across users (with legacy fallback)."""
+        topics: list[str] = []
+        seen: set[str] = set()
+        with self._connect() as conn:
+            rows = conn.execute("SELECT state_json FROM user_taste_state").fetchall()
+            if not rows:
+                rows = conn.execute("SELECT state_json FROM taste_state WHERE id = 1").fetchall()
+            for row in rows:
+                state = _json_loads(row["state_json"], {})
+                for topic in state.get("selectedTopics", []) if isinstance(state, dict) else []:
+                    if isinstance(topic, str) and topic and topic not in seen:
+                        seen.add(topic)
+                        topics.append(topic)
+        return topics
 
     def get_for_you_candidates(
         self,
@@ -662,6 +992,7 @@ class Database:
         seen_article_ids: list[str] | None = None,
         limit: int = 400,
         min_words: int = 80,
+        user_id: int | None = None,
     ) -> list[dict[str, Any]]:
         """Return unseen, non-muted, non-stub articles newest-first for deck ranking."""
         limit_val = max(1, int(limit))
@@ -676,23 +1007,33 @@ class Database:
         muted_json = json.dumps(muted)
         seen_json = json.dumps(seen)
         sql = """
-            SELECT * FROM articles
-            WHERE feed_id NOT IN (SELECT value FROM json_each(?))
-              AND id NOT IN (SELECT value FROM json_each(?))
-              AND word_count >= ?
-            ORDER BY published_at DESC
+            SELECT a.* FROM articles a
+            JOIN feeds f ON f.id = a.feed_id
+            WHERE (? IS NULL OR f.owner_user_id IS NULL OR f.owner_user_id = ?)
+              AND a.feed_id NOT IN (SELECT value FROM json_each(?))
+              AND a.id NOT IN (SELECT value FROM json_each(?))
+              AND a.word_count >= ?
+            ORDER BY a.published_at DESC
             LIMIT ?
         """
         try:
             with self._connect() as conn:
-                rows = conn.execute(sql, (muted_json, seen_json, int(min_words), limit_val)).fetchall()
+                rows = conn.execute(
+                    sql, (user_id, user_id, muted_json, seen_json, int(min_words), limit_val)
+                ).fetchall()
                 return [self._row_to_article(r) for r in rows]
         except sqlite3.OperationalError:
             # Fallback for SQLite builds without JSON1.
             with self._connect() as conn:
                 rows = conn.execute(
-                    "SELECT * FROM articles WHERE word_count >= ? ORDER BY published_at DESC",
-                    (int(min_words),),
+                    """
+                    SELECT a.* FROM articles a
+                    JOIN feeds f ON f.id = a.feed_id
+                    WHERE (? IS NULL OR f.owner_user_id IS NULL OR f.owner_user_id = ?)
+                      AND a.word_count >= ?
+                    ORDER BY a.published_at DESC
+                    """,
+                    (user_id, user_id, int(min_words)),
                 ).fetchall()
                 articles = [self._row_to_article(r) for r in rows]
             muted_set = set(muted)
@@ -727,11 +1068,21 @@ class Database:
             rows.sort(key=lambda r: r["published_at"] or "", reverse=True)
             return [self._row_to_article(r) for r in rows]
 
-    def get_articles_by_feed(self, feed_id: str, limit: int = 200) -> list[dict[str, Any]]:
+    def get_articles_by_feed(
+        self, feed_id: str, limit: int = 200, user_id: int | None = None
+    ) -> list[dict[str, Any]]:
         """Return articles scoped to a single feed, ordered newest-first."""
         if not feed_id:
             return []
         with self._connect() as conn:
+            if user_id is not None:
+                owner_row = conn.execute(
+                    "SELECT owner_user_id FROM feeds WHERE id = ?", (feed_id,)
+                ).fetchone()
+                if owner_row is None:
+                    return []
+                if owner_row["owner_user_id"] is not None and int(owner_row["owner_user_id"]) != int(user_id):
+                    return []
             rows = conn.execute(
                 "SELECT * FROM articles WHERE feed_id = ? ORDER BY published_at DESC LIMIT ?",
                 (feed_id, max(1, int(limit))),
@@ -777,15 +1128,17 @@ class Database:
             row = conn.execute("SELECT * FROM articles WHERE id = ?", (article_id,)).fetchone()
             return self._row_to_article(row)
 
-    def get_taste(self) -> dict[str, Any]:
-        """Return the singleton UserTasteProfile dictionary."""
+    def get_taste(self, user_id: int) -> dict[str, Any]:
+        """Return a user's merged taste profile dictionary."""
         with self._connect() as conn:
-            row = conn.execute("SELECT state_json FROM taste_state WHERE id = 1").fetchone()
+            row = conn.execute(
+                "SELECT state_json FROM user_taste_state WHERE user_id = ?", (int(user_id),)
+            ).fetchone()
             if row is None:
                 now = _utc_now_iso()
                 conn.execute(
-                    "INSERT INTO taste_state (id, state_json, updated_at) VALUES (1, ?, ?)",
-                    (json.dumps(DEFAULT_TASTE_STATE), now),
+                    "INSERT INTO user_taste_state (user_id, state_json, updated_at) VALUES (?, ?, ?)",
+                    (int(user_id), json.dumps(DEFAULT_TASTE_STATE), now),
                 )
                 return json.loads(json.dumps(DEFAULT_TASTE_STATE))
             merged = json.loads(json.dumps(DEFAULT_TASTE_STATE))
@@ -794,36 +1147,44 @@ class Database:
                 merged.update(stored)
             return merged
 
-    def save_taste(self, taste: dict[str, Any]) -> dict[str, Any]:
-        """Persist the UserTasteProfile dictionary and return it."""
+    def save_taste(self, user_id: int, taste: dict[str, Any]) -> dict[str, Any]:
+        """Persist a user's taste profile dictionary and return it."""
         now = _utc_now_iso()
         serialized = json.dumps(taste)
         with self._connect() as conn:
             conn.execute(
                 """
-                INSERT INTO taste_state (id, state_json, updated_at) VALUES (1, ?, ?)
-                ON CONFLICT(id) DO UPDATE SET
+                INSERT INTO user_taste_state (user_id, state_json, updated_at) VALUES (?, ?, ?)
+                ON CONFLICT(user_id) DO UPDATE SET
                     state_json = excluded.state_json,
                     updated_at = excluded.updated_at
                 """,
-                (serialized, now),
+                (int(user_id), serialized, now),
             )
         return json.loads(serialized)
 
-    def get_saved_ids(self) -> list[str]:
-        """Return saved article IDs ordered most-recently-saved first."""
+    def get_saved_ids(self, user_id: int) -> list[str]:
+        """Return a user's saved article IDs ordered most-recently-saved first."""
         with self._connect() as conn:
             rows = conn.execute(
-                "SELECT article_id FROM saved_items ORDER BY saved_at DESC"
+                """
+                SELECT article_id FROM user_saved_items
+                WHERE user_id = ?
+                ORDER BY saved_at DESC
+                """,
+                (int(user_id),),
             ).fetchall()
             return [r["article_id"] for r in rows]
 
-    def toggle_save(self, article_id: str, saved: bool) -> bool:
-        """Save or unsave an article; returns the resulting saved state."""
+    def toggle_save(self, user_id: int, article_id: str, saved: bool) -> bool:
+        """Save or unsave an article for a user; returns the resulting saved state."""
         now = _utc_now_iso()
         with self._connect() as conn:
             if not saved:
-                conn.execute("DELETE FROM saved_items WHERE article_id = ?", (article_id,))
+                conn.execute(
+                    "DELETE FROM user_saved_items WHERE user_id = ? AND article_id = ?",
+                    (int(user_id), article_id),
+                )
                 return False
 
             row = conn.execute(
@@ -850,13 +1211,13 @@ class Database:
             }
             conn.execute(
                 """
-                INSERT INTO saved_items (article_id, saved_at, snapshot_json)
-                VALUES (?, ?, ?)
-                ON CONFLICT(article_id) DO UPDATE SET
+                INSERT INTO user_saved_items (user_id, article_id, saved_at, snapshot_json)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_id, article_id) DO UPDATE SET
                     saved_at = excluded.saved_at,
                     snapshot_json = excluded.snapshot_json
                 """,
-                (article_id, now, json.dumps(snapshot)),
+                (int(user_id), article_id, now, json.dumps(snapshot)),
             )
             return True
 

@@ -16,7 +16,7 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from backend import config, db as db_mod, ranking, worker
+from backend import auth as auth_mod, config, db as db_mod, ranking, worker
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 
@@ -141,13 +141,17 @@ class ApiGuardMiddleware:
             await _send_json_error(send, 415, "Content-Type must be application/json")
             return
 
-        if "sec-fetch-site" in headers and headers["sec-fetch-site"].strip().lower() not in ("same-origin", "same-site", "none"):
-            await _send_json_error(send, 403, "Cross-site request blocked")
-            return
-
+        if "sec-fetch-site" in headers:
+            sec_fetch_site = headers["sec-fetch-site"].strip().lower()
+            if sec_fetch_site not in ("same-origin", "same-site", "none"):
+                await _send_json_error(send, 403, "Cross-site request blocked")
+                return
         origin = headers.get("origin")
         if origin is not None and not _origin_is_allowed(scope, headers, origin):
             await _send_json_error(send, 403, "Origin not allowed")
+            return
+        if origin is None and not headers.get("sec-fetch-site", "").strip():
+            await _send_json_error(send, 403, "Origin or Sec-Fetch-Site required")
             return
 
         max_bytes = _MAX_OPML_IMPORT_BODY_BYTES if path == "/api/opml/import" else _MAX_JSON_BODY_BYTES
@@ -188,6 +192,89 @@ class ApiGuardMiddleware:
         await self.app(scope, replay_receive, send)
 
 
+_PUBLIC_API_PATHS = frozenset({
+    "/api/auth/status",
+    "/api/auth/setup",
+    "/api/auth/login",
+    "/api/auth/logout",
+    "/api/health",
+})
+
+
+class AuthMiddleware(BaseHTTPMiddleware):
+    """Require an authenticated session cookie for all private /api/* endpoints."""
+
+    async def dispatch(self, request: Request, call_next) -> Response:
+        path = request.url.path
+        if not path.startswith("/api/") or path in _PUBLIC_API_PATHS or request.method == "OPTIONS":
+            return await call_next(request)
+        database = getattr(request.app.state, "db", None)
+        token = request.cookies.get(auth_mod.SESSION_COOKIE)
+        user = None
+        if database is not None and token:
+            user = database.get_session_user(auth_mod.hash_session_token(token))
+        if not user:
+            return JSONResponse({"error": "Authentication required"}, status_code=401)
+        request.state.user = user
+        return await call_next(request)
+
+
+def _request_is_https(request: Request) -> bool:
+    trust_proxy = os.environ.get(_TRUST_PROXY_HEADERS_ENV, "").strip().lower() in ("1", "true", "yes", "on")
+    if trust_proxy:
+        forwarded = _first_header_value(request.headers.get("x-forwarded-proto")).lower()
+        if forwarded in ("http", "https"):
+            return forwarded == "https"
+    return request.url.scheme == "https"
+
+
+def _set_session_cookie(response: JSONResponse, token: str, request: Request) -> None:
+    response.set_cookie(
+        auth_mod.SESSION_COOKIE,
+        token,
+        max_age=auth_mod.SESSION_TTL_SECONDS,
+        httponly=True,
+        samesite="lax",
+        secure=_request_is_https(request),
+        path="/",
+    )
+
+
+def _clear_session_cookie(response: JSONResponse) -> None:
+    response.delete_cookie(auth_mod.SESSION_COOKIE, path="/")
+
+
+def _request_user_from_cookie(request: Request) -> dict[str, Any] | None:
+    database = getattr(request.app.state, "db", None)
+    token = request.cookies.get(auth_mod.SESSION_COOKIE)
+    if database is None or not token:
+        return None
+    return database.get_session_user(auth_mod.hash_session_token(token))
+
+
+def _issue_session(database: db_mod.Database, user_id: int, request: Request, response: JSONResponse) -> None:
+    token = auth_mod.new_session_token()
+    database.create_session(
+        user_id,
+        auth_mod.hash_session_token(token),
+        auth_mod.session_expiry_iso(),
+    )
+    _set_session_cookie(response, token, request)
+
+
+def _login_rate_key(request: Request, username: str) -> str:
+    host = request.client.host if request.client else "unknown"
+    return f"{host}:{username[:64]}"
+
+
+async def _json_object(request: Request) -> dict[str, Any] | None:
+    try:
+        payload = await request.json()
+    except Exception:
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
 def _load_seed_topics() -> list[dict[str, Any]]:
     try:
         raw = json.loads(config.SEED_PATH.read_text(encoding="utf-8"))
@@ -196,13 +283,13 @@ def _load_seed_topics() -> list[dict[str, Any]]:
         return []
 
 
-def _merged_taste(database: db_mod.Database) -> dict[str, Any]:
-    stored = database.get_taste() or {}
+def _merged_taste(database: db_mod.Database, user_id: int) -> dict[str, Any]:
+    stored = database.get_taste(user_id) or {}
     base = ranking.default_taste()
     merged = {**base, **stored}
     merged["readerPrefs"] = {**base["readerPrefs"], **(stored.get("readerPrefs") or {})}
     merged["dials"] = {**base["dials"], **(stored.get("dials") or {})}
-    merged["savedIds"] = database.get_saved_ids() or merged.get("savedIds", [])
+    merged["savedIds"] = database.get_saved_ids(user_id) or merged.get("savedIds", [])
     return merged
 
 
@@ -246,12 +333,192 @@ async def lifespan(app: Starlette):
                     await bg_task
 
 
+async def api_health(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    try:
+        database.get_schema_version()
+        return JSONResponse({"status": "ok"})
+    except Exception:
+        return JSONResponse({"status": "error"}, status_code=503)
+
+
+async def api_auth_status(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user = _request_user_from_cookie(request)
+    return JSONResponse(
+        {
+            "needsSetup": database.count_users() == 0,
+            "authenticated": bool(user),
+            "user": user,
+        }
+    )
+
+
+async def api_auth_setup(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    if database.count_users() > 0:
+        return JSONResponse({"error": "Setup already completed"}, status_code=403)
+    payload = await _json_object(request)
+    if payload is None:
+        return JSONResponse({"error": "JSON body must be an object"}, status_code=400)
+    username = auth_mod.normalize_username(payload.get("username"))
+    if username is None:
+        return JSONResponse(
+            {"error": "Username must be 2-32 characters using letters, numbers, dot, dash, or underscore."},
+            status_code=400,
+        )
+    password = payload.get("password")
+    if not auth_mod.validate_password(password):
+        return JSONResponse(
+            {"error": f"Password must be {auth_mod.MIN_PASSWORD_LENGTH}-{auth_mod.MAX_PASSWORD_LENGTH} characters."},
+            status_code=400,
+        )
+    display_name = str(payload.get("displayName") or "").strip()[:80]
+    user = database.create_user(
+        username,
+        auth_mod.hash_password(password),
+        display_name=display_name,
+        is_admin=True,
+    )
+    database.adopt_legacy_data(user["id"])
+    response = JSONResponse({"user": user})
+    _issue_session(database, user["id"], request, response)
+    return response
+
+
+async def api_auth_login(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    if database.count_users() == 0:
+        return JSONResponse({"error": "Setup required"}, status_code=409)
+    payload = await _json_object(request)
+    if payload is None:
+        return JSONResponse({"error": "JSON body must be an object"}, status_code=400)
+    username = auth_mod.normalize_username(payload.get("username"))
+    password = payload.get("password")
+    if username is None or not isinstance(password, str) or not password:
+        return JSONResponse({"error": "Invalid username or password"}, status_code=401)
+    rate_key = _login_rate_key(request, username)
+    if database.auth_lock_until(rate_key):
+        return JSONResponse({"error": "Too many attempts. Try again later."}, status_code=429)
+    user_row = database.get_user_by_username(username, include_hash=True)
+    if not user_row or not auth_mod.verify_password(password, user_row.get("passwordHash")):
+        database.record_auth_failure(rate_key)
+        return JSONResponse({"error": "Invalid username or password"}, status_code=401)
+    database.clear_auth_attempts(rate_key)
+    user = database.get_user(user_row["id"])
+    response = JSONResponse({"user": user})
+    _issue_session(database, user["id"], request, response)
+    return response
+
+
+async def api_auth_logout(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    token = request.cookies.get(auth_mod.SESSION_COOKIE)
+    if token:
+        database.delete_session(auth_mod.hash_session_token(token))
+    response = JSONResponse({"ok": True})
+    _clear_session_cookie(response)
+    return response
+
+
+async def api_auth_password(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user = request.state.user
+    payload = await _json_object(request)
+    if payload is None:
+        return JSONResponse({"error": "JSON body must be an object"}, status_code=400)
+    current_password = payload.get("currentPassword")
+    new_password = payload.get("newPassword")
+    row = database.get_user_by_username(user["username"], include_hash=True)
+    if not row or not auth_mod.verify_password(current_password, row.get("passwordHash")):
+        return JSONResponse({"error": "Current password is incorrect"}, status_code=403)
+    if not auth_mod.validate_password(new_password):
+        return JSONResponse(
+            {"error": f"Password must be {auth_mod.MIN_PASSWORD_LENGTH}-{auth_mod.MAX_PASSWORD_LENGTH} characters."},
+            status_code=400,
+        )
+    database.update_user_password(user["id"], auth_mod.hash_password(new_password))
+    token = request.cookies.get(auth_mod.SESSION_COOKIE)
+    database.delete_user_sessions(
+        user["id"],
+        keep_token_hash=auth_mod.hash_session_token(token) if token else None,
+    )
+    return JSONResponse({"ok": True})
+
+
+async def api_auth_logout_all(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user = request.state.user
+    database.delete_user_sessions(user["id"])
+    response = JSONResponse({"ok": True})
+    _clear_session_cookie(response)
+    return response
+
+
+async def api_users_list(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user = request.state.user
+    if not user.get("isAdmin"):
+        return JSONResponse({"error": "Admin access required"}, status_code=403)
+    return JSONResponse({"users": database.list_users()})
+
+
+async def api_users_create(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user = request.state.user
+    if not user.get("isAdmin"):
+        return JSONResponse({"error": "Admin access required"}, status_code=403)
+    payload = await _json_object(request)
+    if payload is None:
+        return JSONResponse({"error": "JSON body must be an object"}, status_code=400)
+    username = auth_mod.normalize_username(payload.get("username"))
+    if username is None:
+        return JSONResponse(
+            {"error": "Username must be 2-32 characters using letters, numbers, dot, dash, or underscore."},
+            status_code=400,
+        )
+    password = payload.get("password")
+    if not auth_mod.validate_password(password):
+        return JSONResponse(
+            {"error": f"Password must be {auth_mod.MIN_PASSWORD_LENGTH}-{auth_mod.MAX_PASSWORD_LENGTH} characters."},
+            status_code=400,
+        )
+    display_name = str(payload.get("displayName") or "").strip()[:80]
+    try:
+        created = database.create_user(
+            username,
+            auth_mod.hash_password(password),
+            display_name=display_name,
+            is_admin=bool(payload.get("isAdmin")),
+        )
+    except ValueError:
+        return JSONResponse({"error": "Username already exists"}, status_code=409)
+    return JSONResponse({"user": created}, status_code=201)
+
+
+async def api_users_delete(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user = request.state.user
+    if not user.get("isAdmin"):
+        return JSONResponse({"error": "Admin access required"}, status_code=403)
+    try:
+        target_id = int(request.path_params.get("user_id", 0))
+    except (TypeError, ValueError):
+        return JSONResponse({"error": "Invalid user id"}, status_code=400)
+    if target_id == int(user["id"]):
+        return JSONResponse({"error": "You cannot delete your own account"}, status_code=400)
+    if not database.delete_user(target_id):
+        return JSONResponse({"error": "User not found"}, status_code=404)
+    return JSONResponse({"ok": True})
+
+
 async def api_bootstrap(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
     sync_mgr: worker.SyncManager = request.app.state.sync_manager
-    taste = _merged_taste(database)
-    feeds = database.get_feeds()
-    articles = database.get_articles(limit=500)
+    user_id = int(request.state.user["id"])
+    taste = _merged_taste(database, user_id)
+    feeds = database.get_feeds(user_id=user_id)
+    articles = database.get_articles(limit=500, user_id=user_id)
     article_count = database.count_articles() if hasattr(database, "count_articles") else len(articles)
     article_feed_ids = {a["feedId"] for a in articles}
     ordered_feeds = sorted(feeds, key=lambda f: f["id"] not in article_feed_ids)
@@ -292,16 +559,21 @@ async def api_deck(request: Request) -> JSONResponse:
     except ValueError:
         limit = 24
 
-    taste = _merged_taste(database)
-    feeds = database.get_feeds()
+    user_id = int(request.state.user["id"])
+    taste = _merged_taste(database, user_id)
+    feeds = database.get_feeds(user_id=user_id)
     if mode == "blog":
-        articles = database.get_articles_by_feed(blog_id, 400) if blog_id else []
+        articles = database.get_articles_by_feed(blog_id, 400, user_id=user_id) if blog_id else []
     elif mode == "following":
         followed_ids = [
             fid for fid in (taste.get("followedFeedIds") or [])
             if isinstance(fid, str) and fid
         ]
-        articles = database.get_articles_by_feeds(followed_ids, 400) if followed_ids else database.get_articles(limit=400)
+        articles = (
+            database.get_articles_by_feeds(followed_ids, 400)
+            if followed_ids
+            else database.get_articles(limit=400, user_id=user_id)
+        )
     else:
         muted_ids = [
             fid for fid in (taste.get("mutedFeedIds") or [])
@@ -317,10 +589,11 @@ async def api_deck(request: Request) -> JSONResponse:
             muted_feed_ids=muted_ids,
             seen_article_ids=seen_ids,
             limit=400,
+            user_id=user_id,
         )
         if not articles:
             # Graceful fallback so an exhausted unseen pool still recycles seen cards.
-            articles = database.get_articles(limit=400)
+            articles = database.get_articles(limit=400, user_id=user_id)
     result = ranking.compose_deck(mode, taste, articles, feeds, blog_id=blog_id, limit=limit)
     result["syncStatus"] = sync_mgr.get_status()
     return JSONResponse(result)
@@ -328,9 +601,10 @@ async def api_deck(request: Request) -> JSONResponse:
 
 async def api_search(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
+    user_id = int(request.state.user["id"])
     q = request.query_params.get("q", "")
-    articles = database.search_articles(q)
-    feeds_by_id = {f["id"]: f for f in database.get_feeds()} if articles else {}
+    articles = database.search_articles(q, user_id=user_id)
+    feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)} if articles else {}
     summary_fields = (
         "id",
         "feedId",
@@ -357,11 +631,14 @@ async def api_search(request: Request) -> JSONResponse:
 
 async def api_article_detail(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
+    user_id = int(request.state.user["id"])
     article_id = request.path_params["article_id"]
     article = database.get_article(article_id)
     if not article:
         return JSONResponse({"error": "Article not found"}, status_code=404)
     feed = database.get_feed(article["feedId"])
+    if feed and feed.get("ownerUserId") is not None and int(feed["ownerUserId"]) != user_id:
+        return JSONResponse({"error": "Article not found"}, status_code=404)
     return JSONResponse({**article, "blog": feed})
 
 
@@ -379,8 +656,9 @@ async def api_events(request: Request) -> JSONResponse:
     if len(events) > 200:
         return JSONResponse({"error": "Too many events in one request"}, status_code=400)
 
-    taste = _merged_taste(database)
-    feeds_by_id = {f["id"]: f for f in database.get_feeds()}
+    user_id = int(request.state.user["id"])
+    taste = _merged_taste(database, user_id)
+    feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)}
 
     for ev in events:
         if not isinstance(ev, dict):
@@ -399,12 +677,12 @@ async def api_events(request: Request) -> JSONResponse:
         if signal in ("save", "unsave"):
             if article_id and article is not None:
                 try:
-                    database.toggle_save(article_id, signal == "save")
+                    database.toggle_save(user_id, article_id, signal == "save")
                 except ValueError:
                     pass
 
-    taste["savedIds"] = database.get_saved_ids()
-    database.save_taste(taste)
+    taste["savedIds"] = database.get_saved_ids(user_id)
+    database.save_taste(user_id, taste)
     return JSONResponse({"ok": True, "taste": taste})
 
 
@@ -417,8 +695,9 @@ async def api_put_taste(request: Request) -> JSONResponse:
     if not isinstance(patch, dict):
         return JSONResponse({"error": "JSON body must be an object"}, status_code=400)
 
-    taste = _merged_taste(database)
-    valid_feed_ids = {f["id"] for f in database.get_feeds()}
+    user_id = int(request.state.user["id"])
+    taste = _merged_taste(database, user_id)
+    valid_feed_ids = {f["id"] for f in database.get_feeds(user_id=user_id)}
     all_topics = getattr(request.app.state, "topics", None) or []
     valid_topic_ids = {
         t["id"] for t in all_topics
@@ -476,15 +755,16 @@ async def api_put_taste(request: Request) -> JSONResponse:
         if d.get("lengthPreference") in ("quick", "balanced", "deep"):
             taste["dials"]["lengthPreference"] = d["lengthPreference"]
 
-    database.save_taste(taste)
+    database.save_taste(user_id, taste)
     return JSONResponse({"ok": True, "taste": taste})
 
 
 async def api_saved(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
+    user_id = int(request.state.user["id"])
     flt = request.query_params.get("filter", "all")
-    feeds_by_id = {f["id"]: f for f in database.get_feeds()}
-    articles = database.get_articles_by_ids(database.get_saved_ids())
+    feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)}
+    articles = database.get_articles_by_ids(database.get_saved_ids(user_id))
 
     items = []
     for a in articles:
@@ -519,12 +799,13 @@ async def api_opml_import(request: Request) -> JSONResponse:
     if not parsed:
         return JSONResponse({"error": "No valid HTTP/HTTPS RSS outlines found"}, status_code=400)
 
+    user_id = int(request.state.user["id"])
     feeds = database.get_feeds()
     existing_urls = {f["feedUrl"] for f in feeds}
     imported_source_urls = {
         f["feedUrl"] for f in feeds if f.get("sourceTier") == "imported"
     }
-    taste = _merged_taste(database)
+    taste = _merged_taste(database, user_id)
     imported_list: list[dict[str, Any]] = []
     imported_urls: set[str] = set()
     raw_imported = taste.get("importedFeeds")
@@ -606,6 +887,7 @@ async def api_opml_import(request: Request) -> JSONResponse:
             "siteUrl": site_url,
             "sourceTier": "imported",
             "topics": [],
+            "ownerUserId": user_id,
         })
         existing_urls.add(feed_url)
         imported_list.append(item)
@@ -613,7 +895,7 @@ async def api_opml_import(request: Request) -> JSONResponse:
         added.append(item)
 
     taste["importedFeeds"] = imported_list
-    database.save_taste(taste)
+    database.save_taste(user_id, taste)
 
     if added:
         task = request.app.state.sync_task
@@ -630,8 +912,9 @@ async def api_opml_import(request: Request) -> JSONResponse:
 
 async def api_opml_export(request: Request) -> Response:
     database: db_mod.Database = request.app.state.db
-    taste = _merged_taste(database)
-    feeds = database.get_feeds()
+    user_id = int(request.state.user["id"])
+    taste = _merged_taste(database, user_id)
+    feeds = database.get_feeds(user_id=user_id)
     xml_out = ranking.export_opml(
         feeds,
         taste.get("importedFeeds", []),
@@ -658,6 +941,16 @@ async def api_sync_refresh(request: Request) -> JSONResponse:
 
 
 routes = [
+    Route("/api/health", api_health, methods=["GET"]),
+    Route("/api/auth/status", api_auth_status, methods=["GET"]),
+    Route("/api/auth/setup", api_auth_setup, methods=["POST"]),
+    Route("/api/auth/login", api_auth_login, methods=["POST"]),
+    Route("/api/auth/logout", api_auth_logout, methods=["POST"]),
+    Route("/api/auth/password", api_auth_password, methods=["POST"]),
+    Route("/api/auth/logout-all", api_auth_logout_all, methods=["POST"]),
+    Route("/api/users", api_users_list, methods=["GET"]),
+    Route("/api/users", api_users_create, methods=["POST"]),
+    Route("/api/users/{user_id}", api_users_delete, methods=["DELETE"]),
     Route("/api/bootstrap", api_bootstrap, methods=["GET"]),
     Route("/api/deck", api_deck, methods=["GET"]),
     Route("/api/search", api_search, methods=["GET"]),
@@ -676,5 +969,9 @@ routes = [
 app = Starlette(
     routes=routes,
     lifespan=lifespan,
-    middleware=[Middleware(SecurityHeadersMiddleware), Middleware(ApiGuardMiddleware)],
+    middleware=[
+        Middleware(SecurityHeadersMiddleware),
+        Middleware(ApiGuardMiddleware),
+        Middleware(AuthMiddleware),
+    ],
 )
