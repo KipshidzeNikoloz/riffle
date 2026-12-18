@@ -1934,6 +1934,13 @@ function scheduleSearch() {
   }, 250);
 }
 
+function syncSearchViewportHeight() {
+  const panel = document.querySelector('.search-panel');
+  if (!panel || !window.visualViewport) return;
+  const available = Math.max(220, Math.floor(window.visualViewport.height - 96));
+  panel.style.maxHeight = `${Math.min(540, available)}px`;
+}
+
 function openSearchSheet() {
   if (!state.onboardingComplete) return;
   captureFocusForModal();
@@ -1950,6 +1957,7 @@ function openSearchSheet() {
   syncBackgroundInert();
   focusInsideModal(sheetMount);
   requestAnimationFrame(() => {
+    syncSearchViewportHeight();
     const input = document.getElementById('search-input');
     if (input instanceof HTMLInputElement) input.focus({ preventScroll: true });
   });
@@ -4231,7 +4239,7 @@ function renderSheet() {
 function renderSheetInner() {
   if (searchOpen) {
     sheetMount.innerHTML = `
-      <div class="sheet-backdrop" data-action="close-backdrop">
+      <div class="sheet-backdrop search-backdrop" data-action="close-backdrop">
         <section class="sheet-panel search-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-search-title">
           <header class="sheet-header">
             <div class="search-header-title">
@@ -5235,6 +5243,11 @@ window.addEventListener('resize', () => {
     }
   }, 150);
 });
+
+if (window.visualViewport) {
+  window.visualViewport.addEventListener('resize', syncSearchViewportHeight);
+  window.visualViewport.addEventListener('scroll', syncSearchViewportHeight);
+}
 
 window.addEventListener('riffle:unauthorized', () => {
   if (authView) return;
