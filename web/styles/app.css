@@ -2863,6 +2863,121 @@ a.list-row:hover {
   border-bottom: none;
 }
 
+.tune-add-feed {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tune-add-topics summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  font-family: var(--font-sans);
+  font-size: 0.82rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+  cursor: pointer;
+}
+
+.tune-topic-checks {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(130px, 1fr));
+  gap: 6px;
+  margin-top: 6px;
+}
+
+.tune-topic-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 44px;
+  font-family: var(--font-sans);
+  font-size: 0.8rem;
+  color: var(--ink-primary);
+}
+
+.tune-topic-check input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--accent);
+  flex-shrink: 0;
+}
+
+.tune-imported-head {
+  display: flex;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border-subtle);
+  font-family: var(--font-sans);
+  font-size: 0.78rem;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.tune-imported-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tune-imported-item {
+  padding: 10px;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  background: var(--glass-bg-soft);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.tune-imported-main {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.tune-imported-title {
+  font-family: var(--font-serif);
+  font-size: 0.92rem;
+  color: var(--ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.tune-imported-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.tune-imported-actions .btn-secondary {
+  flex: 1 1 110px;
+  min-height: 44px;
+  padding: 7px 12px;
+  font-size: 0.8rem;
+}
+
+.tune-feed-error {
+  margin: 0;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  font-family: var(--font-sans);
+  font-size: 0.78rem;
+  color: var(--ink-primary);
+  overflow-wrap: anywhere;
+}
+
+.tune-ops-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
 .range-input {
   width: 100%;
   accent-color: var(--accent);

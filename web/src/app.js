@@ -20,6 +20,9 @@ import {
   searchFeeds,
   getFeed,
   getFeedArticles,
+  addFeed,
+  updateFeed,
+  deleteFeed,
   getAuthStatus,
   setupAccount,
   loginAccount,
@@ -199,6 +202,9 @@ let creatorArchiveError = '';
 let creatorProfileToken = 0;
 let blogDeckCursor = null;
 let blogDeckLoadingMore = false;
+let tuneFeeds = [];
+let tuneFeedsLoading = false;
+let tuneFeedsError = '';
 let readerHighlights = [];
 let readerHighlightsError = '';
 let readerHighlightsToken = 0;
@@ -1968,6 +1974,87 @@ function closeActiveModal() {
   popOverlayHistoryLayer();
 }
 
+function renderTuneFeedsHtml() {
+  if (tuneFeedsLoading && tuneFeeds.length === 0) {
+    return `<p class="list-row-sub" role="status">Loading your feeds…</p>`;
+  }
+  if (tuneFeedsError) {
+    return `<p class="tune-feed-error" role="alert">${esc(tuneFeedsError)}</p>`;
+  }
+  if (tuneFeeds.length === 0) {
+    return `<p class="list-row-sub">No imported feeds yet. Add a feed URL above or import OPML.</p>`;
+  }
+  return tuneFeeds
+    .map((feed) => {
+      const isPaused = feed.status === 'paused';
+      const statusLabel =
+        feed.status === 'paused'
+          ? 'Paused'
+          : feed.status === 'degraded' || feed.lastError
+          ? 'Needs attention'
+          : 'Active';
+      const count = Number(feed.articleCount) || 0;
+      return `
+        <div class="tune-imported-item">
+          <div class="tune-imported-main">
+            <strong class="tune-imported-title">${esc(feed.title || 'Imported feed')}</strong>
+            <span class="list-row-sub">${esc(feed.domain || '')} · ${statusLabel}${
+              count ? ` · ${count} ${count === 1 ? 'post' : 'posts'}` : ''
+            }</span>
+            ${feed.lastError ? `<span class="tune-feed-error">${esc(feed.lastError)}</span>` : ''}
+          </div>
+          <div class="tune-imported-actions">
+            <button
+              type="button"
+              class="btn-secondary"
+              data-action="toggle-feed-pause"
+              data-feed-id="${esc(feed.id)}"
+              data-status="${esc(feed.status || 'active')}"
+            >
+              ${isPaused ? 'Resume' : 'Pause'}
+            </button>
+            <button
+              type="button"
+              class="btn-secondary"
+              data-action="remove-feed"
+              data-feed-id="${esc(feed.id)}"
+            >
+              Remove
+            </button>
+          </div>
+        </div>
+      `;
+    })
+    .join('');
+}
+
+async function refreshTuneFeeds() {
+  tuneFeedsLoading = true;
+  tuneFeedsError = '';
+  if (tuneDrawerOpen) renderSheet();
+  try {
+    const data = await searchFeeds('', 100);
+    const feeds = Array.isArray(data) ? data : data?.feeds || [];
+    feeds.forEach((feed) => {
+      if (feed && feed.id) registerBlog(feed);
+    });
+    const userId = Number(authState.user?.id);
+    tuneFeeds = feeds.filter(
+      (feed) =>
+        feed &&
+        feed.id &&
+        feed.sourceTier === 'imported' &&
+        feed.ownerUserId != null &&
+        Number(feed.ownerUserId) === userId
+    );
+  } catch {
+    tuneFeedsError = 'Could not load your imported feeds.';
+  } finally {
+    tuneFeedsLoading = false;
+    if (tuneDrawerOpen) renderSheet();
+  }
+}
+
 function openTuneDrawer() {
   captureFocusForModal();
   pushOrReplaceUiLayer('tune');
@@ -1975,6 +2062,7 @@ function openTuneDrawer() {
   renderSheet();
   syncBackgroundInert();
   focusInsideModal(sheetMount);
+  refreshTuneFeeds();
   const token = ++tuneOpenToken;
   getStatus()
     .then(async (data) => {
@@ -5641,15 +5729,48 @@ function renderSheetInner() {
 
             <div class="tune-box">
               <strong>Your Feeds (OPML)</strong>
-              <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+              <div class="tune-add-feed">
+                <label class="auth-field">
+                  <span>Add feed by URL</span>
+                  <input
+                    id="add-feed-url"
+                    type="url"
+                    inputmode="url"
+                    placeholder="https://example.org/feed.xml"
+                    autocomplete="off"
+                  />
+                </label>
+                <label class="auth-field">
+                  <span>Title (optional)</span>
+                  <input id="add-feed-title" type="text" maxlength="120" autocomplete="off" />
+                </label>
+                <details class="tune-add-topics">
+                  <summary>Topics (optional)</summary>
+                  <div class="topic-grid tune-topic-checks">
+                    ${topics
+                      .map(
+                        (t) => `
+                      <label class="tune-topic-check">
+                        <input type="checkbox" name="add-feed-topic" value="${esc(t.id)}" />
+                        <span>${esc(t.label)}</span>
+                      </label>
+                    `
+                      )
+                      .join('')}
+                  </div>
+                </details>
+                <button type="button" class="btn-primary" data-action="add-feed">Add feed</button>
+                <p id="add-feed-error" class="tune-feed-error" role="alert" hidden></p>
+              </div>
+              <div class="tune-imported-head">
+                <span>Imported feeds</span>
+                <span>${tuneFeeds.length > 0 ? `${tuneFeeds.length} ${tuneFeeds.length === 1 ? 'feed' : 'feeds'}` : ''}</span>
+              </div>
+              <div class="tune-imported-list">${renderTuneFeedsHtml()}</div>
+              <div class="tune-ops-actions">
                 <button type="button" class="btn-secondary" data-action="import-opml">Import OPML</button>
                 <a class="btn-secondary" href="${esc(exportOpmlUrl())}" download="riffle-feeds.opml">Export OPML</a>
               </div>
-              ${
-                state.importedFeeds.length > 0
-                  ? `<div class="list-row-sub">${state.importedFeeds.length} imported OPML feed(s)</div>`
-                  : ''
-              }
             </div>
 
             <div id="sync-status-box" class="tune-box">
@@ -6357,6 +6478,97 @@ appEl.addEventListener('click', async (e) => {
     case 'refresh-feeds':
       await startManualRefresh();
       break;
+    case 'add-feed': {
+      const urlInput = document.getElementById('add-feed-url');
+      const titleInput = document.getElementById('add-feed-title');
+      const errorEl = document.getElementById('add-feed-error');
+      const feedUrl = urlInput instanceof HTMLInputElement ? urlInput.value.trim() : '';
+      const title = titleInput instanceof HTMLInputElement ? titleInput.value.trim() : '';
+      const selectedTopics = Array.from(
+        sheetMount.querySelectorAll('input[name="add-feed-topic"]:checked')
+      ).map((input) => input.value);
+      if (!feedUrl) {
+        if (errorEl) {
+          errorEl.textContent = 'Enter a feed URL first.';
+          errorEl.hidden = false;
+        }
+        if (urlInput instanceof HTMLInputElement) urlInput.focus();
+        break;
+      }
+      if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
+      try {
+        const res = await addFeed({ feedUrl, title, topics: selectedTopics });
+        showToast(`Added ${res?.feed?.title || 'feed'}`);
+        announce('Feed added and syncing');
+        await refreshTuneFeeds();
+      } catch (err) {
+        const message =
+          err?.payload?.error || 'Could not add feed. Check the URL and try again.';
+        if (errorEl) {
+          errorEl.textContent = message;
+          errorEl.hidden = false;
+        }
+        showToast(message);
+        announce(message);
+        if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
+      }
+      break;
+    }
+    case 'toggle-feed-pause': {
+      const feedId = trigger.getAttribute('data-feed-id');
+      const status = trigger.getAttribute('data-status') || 'active';
+      if (!feedId) break;
+      const nextStatus = status === 'paused' ? 'active' : 'paused';
+      if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
+      try {
+        const res = await updateFeed(feedId, { status: nextStatus });
+        const idx = tuneFeeds.findIndex((feed) => feed.id === feedId);
+        if (idx >= 0 && res?.feed) {
+          tuneFeeds[idx] = { ...tuneFeeds[idx], ...res.feed };
+          registerBlog(tuneFeeds[idx]);
+        }
+        showToast(nextStatus === 'paused' ? 'Feed paused' : 'Feed resumed');
+        announce(nextStatus === 'paused' ? 'Feed paused' : 'Feed resumed');
+        if (tuneDrawerOpen) renderSheet();
+      } catch (err) {
+        if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
+        const message = err?.payload?.error || 'Could not update feed.';
+        showToast(message);
+        announce(message);
+      }
+      break;
+    }
+    case 'remove-feed': {
+      const feedId = trigger.getAttribute('data-feed-id');
+      if (!feedId) break;
+      const feed = tuneFeeds.find((item) => item.id === feedId);
+      if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
+      try {
+        await deleteFeed(feedId);
+        tuneFeeds = tuneFeeds.filter((item) => item.id !== feedId);
+        if (feed) {
+          state = normalizeTaste({
+            ...state,
+            importedFeeds: state.importedFeeds.filter((entry) => entry.feedUrl !== feed.feedUrl),
+            followedFeedIds: state.followedFeedIds.filter((id) => id !== feedId),
+            mutedFeedIds: state.mutedFeedIds.filter((id) => id !== feedId)
+          });
+          saveLocalTaste(state);
+        }
+        invalidateStreamCaches();
+        showToast('Feed removed');
+        announce('Feed removed');
+        if (tuneDrawerOpen) renderSheet();
+        const card = currentCard();
+        loadActiveDeck({ restorePostId: card?.id || null, restoreSlide: slideIndex }).catch(() => {});
+      } catch (err) {
+        if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
+        const message = err?.payload?.error || 'Could not remove feed.';
+        showToast(message);
+        announce(message);
+      }
+      break;
+    }
     case 'import-opml':
       opmlFileInput.click();
       break;
