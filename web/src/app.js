@@ -1298,13 +1298,12 @@ function syncCarouselChrome(newIdx, card, slides) {
     if (clamped === 0) railLabel = 'Cover page';
     else if (slideKind === 'outtro') railLabel = 'Finished page';
     else if (slideKind === 'reader-handoff') railLabel = 'Continue reading page';
-    const ratio = maxIdx > 0 ? (clamped / maxIdx) * 100 : 0;
     rail.setAttribute('aria-valuenow', String(clamped + 1));
     rail.setAttribute('aria-valuetext', railLabel);
-    const fill = rail.querySelector('.slide-rail-fill');
-    const thumb = rail.querySelector('.slide-rail-thumb');
-    if (fill) fill.style.width = `${ratio.toFixed(2)}%`;
-    if (thumb) thumb.style.left = `${ratio.toFixed(2)}%`;
+    rail.querySelectorAll('.slide-rail-segment').forEach((segment, idx) => {
+      segment.classList.toggle('is-done', idx < clamped);
+      segment.classList.toggle('is-active', idx === clamped);
+    });
   }
 
   const pad2 = (n) => String(n).padStart(2, '0');
@@ -4506,10 +4505,10 @@ function renderStream() {
     return `Page ${idx + 1} of ${totalSlides}`;
   };
 
-  const useContinuousRail = totalSlides > 8;
-  const progressRatio = totalSlides > 1 ? (slideIndex / (totalSlides - 1)) * 100 : 0;
+  const useSegmentedSlider = totalSlides > 8;
+  const segmentGap = totalSlides > 48 ? 1 : 2;
   const currentSlideLabel = slideLabelFor(slideIndex);
-  const slideBars = useContinuousRail
+  const slideBars = useSegmentedSlider
     ? `<div
          class="slide-rail"
          data-slide-rail="true"
@@ -4522,9 +4521,11 @@ function renderStream() {
          aria-valuenow="${slideIndex + 1}"
          aria-valuetext="${esc(currentSlideLabel)}"
        >
-         <span class="slide-rail-track" aria-hidden="true">
-           <span class="slide-rail-fill" style="width: ${progressRatio.toFixed(2)}%"></span>
-           <span class="slide-rail-thumb" style="left: ${progressRatio.toFixed(2)}%"></span>
+         <span class="slide-rail-segments" aria-hidden="true" style="gap: ${segmentGap}px">
+           ${Array.from({ length: totalSlides }, (_, idx) => {
+             const cls = idx < slideIndex ? 'is-done' : idx === slideIndex ? 'is-active' : '';
+             return `<span class="slide-rail-segment ${cls}"></span>`;
+           }).join('')}
          </span>
        </div>`
     : Array.from({ length: totalSlides }, (_, idx) => {
@@ -4594,7 +4595,7 @@ function renderStream() {
               </div>
 
               <div class="card-progress-row" role="group" aria-label="Article pages">
-                <div class="slide-bars ${useContinuousRail ? 'is-continuous' : ''}">${slideBars}</div>
+                <div class="slide-bars ${useSegmentedSlider ? 'is-slider' : ''}">${slideBars}</div>
               </div>
             </article>
 
