@@ -423,6 +423,7 @@ export function attachGestures({
 
   function onKeyDown(e) {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (e.target?.closest?.('[data-slide-rail]')) return;
 
     const tag = e.target?.tagName?.toLowerCase();
     if (tag === 'input' || tag === 'textarea' || tag === 'select') {
