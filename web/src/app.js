@@ -5174,6 +5174,7 @@ attachGestures({
   onPrevPost: () => goPrevPost(),
   onNextSlide: () => goNextSlide(),
   onPrevSlide: () => goPrevSlide(),
+  onSnapToSlide: (idx) => scrollToSlide(idx),
   onSwipePastEnd: () => {
     if (isStarterFollowVisible() || isOnBlogrollCard()) return;
     const card = currentCard();
