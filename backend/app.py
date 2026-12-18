@@ -1345,6 +1345,29 @@ async def api_export(request: Request) -> JSONResponse:
     )
 
 
+async def api_liked(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user_id = int(request.state.user["id"])
+    taste = _merged_taste(database, user_id)
+    liked_ids = [
+        aid for aid in (taste.get("likedIds") or []) if isinstance(aid, str) and aid
+    ]
+    feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)}
+    articles_by_id = {
+        article["id"]: article
+        for article in (database.get_articles_by_ids(liked_ids) if liked_ids else [])
+    }
+    items = []
+    for aid in liked_ids:
+        article = articles_by_id.get(aid)
+        if not article or article.get("feedId") not in feeds_by_id:
+            continue
+        items.append(
+            _with_proxied_media({**article, "blog": feeds_by_id.get(article["feedId"])})
+        )
+    return JSONResponse({"items": items})
+
+
 async def api_saved(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
     user_id = int(request.state.user["id"])
@@ -1686,6 +1709,7 @@ routes = [
     Route("/api/events", api_events, methods=["POST"]),
     Route("/api/taste", api_put_taste, methods=["PUT"]),
     Route("/api/saved", api_saved, methods=["GET"]),
+    Route("/api/liked", api_liked, methods=["GET"]),
     Route("/api/export", api_export, methods=["GET"]),
     Route("/api/highlights", api_highlights, methods=["GET"]),
     Route("/api/highlights", api_highlight_create, methods=["POST"]),
@@ -1700,6 +1724,8 @@ routes = [
     Route("/feeds/{feed_id}", spa_index, methods=["GET"]),
     Route("/saved", spa_index, methods=["GET"]),
     Route("/saved/highlights", spa_index, methods=["GET"]),
+    Route("/saved/liked", spa_index, methods=["GET"]),
+    Route("/saved/continue", spa_index, methods=["GET"]),
     Mount("/", app=StaticFiles(directory=str(WEB_DIR), html=True), name="web"),
 ]
 

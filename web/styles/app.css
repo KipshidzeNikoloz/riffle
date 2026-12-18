@@ -1175,6 +1175,33 @@ button {
   gap: 10px;
 }
 
+.saved-view-tabs {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.saved-view-tabs .seg-btn {
+  padding: 6px 4px;
+  font-size: 0.74rem;
+}
+
+.continue-progress-track {
+  height: 5px;
+  border-radius: 99px;
+  background: var(--bar-inactive);
+  overflow: hidden;
+}
+
+.continue-progress-fill {
+  display: block;
+  height: 100%;
+  border-radius: 99px;
+  background: var(--accent);
+}
+
+.saved-card-actions .btn-secondary {
+  gap: 5px;
+}
+
 .saved-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(270px, 1fr));
