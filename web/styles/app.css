@@ -404,9 +404,19 @@ button {
 }
 
 .top-chrome .topic-pill,
-.top-chrome .search-trigger,
-.top-chrome .top-sync-pill {
+.top-chrome .top-sync-pill,
+.top-chrome .search-trigger .search-trigger-label,
+.top-chrome .search-trigger .search-kbd {
   display: none;
+}
+
+.top-chrome .search-trigger {
+  display: inline-flex;
+  min-width: 44px;
+  width: 44px;
+  padding: 0;
+  justify-content: center;
+  flex-shrink: 0;
 }
 
 .chrome-pill {
@@ -2817,8 +2827,19 @@ a.list-row:hover {
 
 @media (min-width: 1100px) {
   .top-chrome .top-sync-pill,
-  .top-chrome .topic-pill,
+  .top-chrome .topic-pill {
+    display: inline-flex;
+  }
+
   .top-chrome .search-trigger {
+    width: auto;
+    min-width: 172px;
+    padding: 6px 11px;
+    justify-content: flex-start;
+  }
+
+  .top-chrome .search-trigger .search-trigger-label,
+  .top-chrome .search-trigger .search-kbd {
     display: inline-flex;
   }
 

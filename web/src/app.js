@@ -1738,7 +1738,7 @@ function openTuneDrawer() {
 function renderSearchResultsHtml() {
   const q = searchQuery.trim();
   if (!q) {
-    return `<p class="search-state">Search by title, blog, or topic.</p>`;
+    return `<p class="search-state">Search by title, excerpt, or author.</p>`;
   }
   if (searchLoading) {
     return `<p class="search-state" role="status">Searching…</p>`;
@@ -3845,7 +3845,7 @@ function renderSheetInner() {
                 id="search-input"
                 class="search-input"
                 type="search"
-                placeholder="Search articles and blogs…"
+                placeholder="Search article titles, excerpts, or authors…"
                 value="${esc(searchQuery)}"
                 autocomplete="off"
                 autocapitalize="off"
