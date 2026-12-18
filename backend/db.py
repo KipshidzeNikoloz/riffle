@@ -468,6 +468,49 @@ class Database:
             edge_map = self._load_blogroll_map(conn)
             return [self._row_to_feed(r, edge_map.get(r["id"], [])) for r in rows]
 
+    def search_feeds(
+        self, query: str = "", limit: int = 40, user_id: int | None = None
+    ) -> list[dict[str, Any]]:
+        """Return visible feeds matching title, domain, bio, or topics."""
+        cleaned = (query or "").strip()
+        limit_val = max(1, min(100, int(limit)))
+        params: list[Any] = []
+        clauses: list[str] = []
+        if user_id is not None:
+            clauses.append("(f.owner_user_id IS NULL OR f.owner_user_id = ?)")
+            params.append(int(user_id))
+        if cleaned:
+            pattern = (
+                "%"
+                + cleaned.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                + "%"
+            )
+            clauses.append(
+                "(f.title LIKE ? ESCAPE '\\' OR f.domain LIKE ? ESCAPE '\\' "
+                "OR f.bio LIKE ? ESCAPE '\\' OR f.topics_json LIKE ? ESCAPE '\\')"
+            )
+            params.extend([pattern, pattern, pattern, pattern])
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        with self._connect() as conn:
+            rows = conn.execute(
+                f"""
+                SELECT f.*,
+                       (SELECT COUNT(*) FROM articles a WHERE a.feed_id = f.id) AS article_count
+                FROM feeds f
+                {where_sql}
+                ORDER BY f.title COLLATE NOCASE ASC
+                LIMIT ?
+                """,
+                (*params, limit_val),
+            ).fetchall()
+            edge_map = self._load_blogroll_map(conn)
+            output: list[dict[str, Any]] = []
+            for row in rows:
+                item = self._row_to_feed(row, edge_map.get(row["id"], []))
+                item["articleCount"] = int(row["article_count"])
+                output.append(item)
+            return output
+
     def get_feed(self, feed_id: str) -> dict[str, Any] | None:
         """Return a single feed by ID, or None if not found."""
         with self._connect() as conn:
@@ -1106,6 +1149,51 @@ class Database:
                 "SELECT * FROM articles WHERE feed_id = ? ORDER BY published_at DESC LIMIT ?",
                 (feed_id, max(1, int(limit))),
             ).fetchall()
+            return [self._row_to_article(r) for r in rows]
+
+    def get_articles_by_feed_page(
+        self,
+        feed_id: str,
+        *,
+        limit: int = 24,
+        before_published_at: str | None = None,
+        before_id: str | None = None,
+        user_id: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Return chronological feed archive rows with a (published_at, id) cursor."""
+        if not feed_id:
+            return []
+        limit_val = max(1, min(100, int(limit)))
+        with self._connect() as conn:
+            if user_id is not None:
+                owner_row = conn.execute(
+                    "SELECT owner_user_id FROM feeds WHERE id = ?", (feed_id,)
+                ).fetchone()
+                if owner_row is None:
+                    return []
+                if owner_row["owner_user_id"] is not None and int(owner_row["owner_user_id"]) != int(user_id):
+                    return []
+            if before_published_at is not None and before_id is not None:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM articles
+                    WHERE feed_id = ?
+                      AND (published_at < ? OR (published_at = ? AND id < ?))
+                    ORDER BY published_at DESC, id DESC
+                    LIMIT ?
+                    """,
+                    (feed_id, before_published_at, before_published_at, before_id, limit_val),
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT * FROM articles
+                    WHERE feed_id = ?
+                    ORDER BY published_at DESC, id DESC
+                    LIMIT ?
+                    """,
+                    (feed_id, limit_val),
+                ).fetchall()
             return [self._row_to_article(r) for r in rows]
 
     def get_articles_by_feeds(self, feed_ids: list[str], limit: int = 200) -> list[dict[str, Any]]:

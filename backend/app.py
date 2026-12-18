@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import base64
 from contextlib import asynccontextmanager, suppress
 import json
 import os
@@ -273,6 +274,38 @@ async def _json_object(request: Request) -> dict[str, Any] | None:
     except Exception:
         return None
     return payload if isinstance(payload, dict) else None
+
+
+def _feed_visible_to_user(feed: dict[str, Any] | None, user_id: int) -> bool:
+    if not feed:
+        return False
+    owner = feed.get("ownerUserId")
+    return owner is None or int(owner) == int(user_id)
+
+
+def _encode_archive_cursor(article: dict[str, Any]) -> str:
+    raw = json.dumps(
+        [article.get("publishedAt") or "", article.get("id") or ""],
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return base64.urlsafe_b64encode(raw).decode("ascii").rstrip("=")
+
+
+def _decode_archive_cursor(raw: str | None) -> tuple[str, str] | None:
+    if raw is None or raw == "":
+        return None
+    try:
+        padded = raw + "=" * (-len(raw) % 4)
+        data = json.loads(base64.urlsafe_b64decode(padded.encode("ascii")).decode("utf-8"))
+    except Exception as exc:
+        raise ValueError("invalid cursor") from exc
+    if (
+        not isinstance(data, list)
+        or len(data) != 2
+        or not all(isinstance(part, str) for part in data)
+    ):
+        raise ValueError("invalid cursor")
+    return data[0], data[1]
 
 
 def _load_seed_topics() -> list[dict[str, Any]]:
@@ -627,6 +660,79 @@ async def api_search(request: Request) -> JSONResponse:
         item["blog"] = feeds_by_id.get(article["feedId"])
         results.append(item)
     return JSONResponse({"query": q, "results": results})
+
+
+async def api_feeds(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user_id = int(request.state.user["id"])
+    q = request.query_params.get("q", "").strip()
+    try:
+        limit = max(1, min(100, int(request.query_params.get("limit", "40"))))
+    except ValueError:
+        limit = 40
+    return JSONResponse(
+        {"query": q, "feeds": database.search_feeds(q, limit=limit, user_id=user_id)}
+    )
+
+
+async def api_feed_detail(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user_id = int(request.state.user["id"])
+    feed_id = request.path_params.get("feed_id", "")
+    feed = database.get_feed(feed_id)
+    if not _feed_visible_to_user(feed, user_id):
+        return JSONResponse({"error": "Feed not found"}, status_code=404)
+    visible_feeds = database.get_feeds(user_id=user_id)
+    by_id = {f["id"]: f for f in visible_feeds}
+    related: list[dict[str, Any]] = []
+    seen = {feed["id"]}
+    for peer_id in feed.get("blogrollIds") or []:
+        if peer_id in by_id and peer_id not in seen:
+            seen.add(peer_id)
+            related.append(by_id[peer_id])
+    for other in visible_feeds:
+        if feed["id"] in (other.get("blogrollIds") or []) and other["id"] not in seen:
+            seen.add(other["id"])
+            related.append(other)
+    return JSONResponse({"feed": feed, "relatedBlogs": related[:6]})
+
+
+async def api_feed_articles(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user_id = int(request.state.user["id"])
+    feed_id = request.path_params.get("feed_id", "")
+    feed = database.get_feed(feed_id)
+    if not _feed_visible_to_user(feed, user_id):
+        return JSONResponse({"error": "Feed not found"}, status_code=404)
+    try:
+        limit = max(1, min(60, int(request.query_params.get("limit", "24"))))
+    except ValueError:
+        limit = 24
+    try:
+        cursor = _decode_archive_cursor(request.query_params.get("cursor"))
+    except ValueError:
+        return JSONResponse({"error": "Invalid cursor"}, status_code=400)
+    rows = database.get_articles_by_feed_page(
+        feed["id"],
+        limit=limit + 1,
+        before_published_at=cursor[0] if cursor else None,
+        before_id=cursor[1] if cursor else None,
+        user_id=user_id,
+    )
+    has_more = len(rows) > limit
+    page = rows[:limit]
+    items = [
+        {
+            **article,
+            "blog": feed,
+            "reasonLabel": f"Evergreen · {feed['title']}"
+            if article.get("isEvergreen")
+            else f"From {feed['title']}",
+        }
+        for article in page
+    ]
+    next_cursor = _encode_archive_cursor(page[-1]) if has_more and page else None
+    return JSONResponse({"items": items, "nextCursor": next_cursor})
 
 
 async def api_article_detail(request: Request) -> JSONResponse:
@@ -1035,6 +1141,9 @@ routes = [
     Route("/api/bootstrap", api_bootstrap, methods=["GET"]),
     Route("/api/deck", api_deck, methods=["GET"]),
     Route("/api/search", api_search, methods=["GET"]),
+    Route("/api/feeds", api_feeds, methods=["GET"]),
+    Route("/api/feeds/{feed_id}", api_feed_detail, methods=["GET"]),
+    Route("/api/feeds/{feed_id}/articles", api_feed_articles, methods=["GET"]),
     Route("/api/articles/{article_id}", api_article_detail, methods=["GET"]),
     Route("/api/events", api_events, methods=["POST"]),
     Route("/api/taste", api_put_taste, methods=["PUT"]),
