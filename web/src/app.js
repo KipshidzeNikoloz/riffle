@@ -286,6 +286,18 @@ function htmlContainsImageUrl(html, url) {
   return false;
 }
 
+function prefersReducedMotion() {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
+function scrollBehavior() {
+  return prefersReducedMotion() ? 'auto' : 'smooth';
+}
+
 function safeAccentHex(raw, fallback = 'var(--accent)') {
   if (typeof raw !== 'string') return fallback;
   return /^#[0-9a-fA-F]{3,8}$/.test(raw.trim()) ? raw.trim() : fallback;
@@ -1197,7 +1209,7 @@ function scrollToSlide(targetIdx) {
   const clamped = Math.max(0, Math.min(slides.length, targetIdx));
   const track = document.getElementById('card-slides-track');
   if (track && track.clientWidth > 0) {
-    track.scrollTo({ left: clamped * track.clientWidth, behavior: 'smooth' });
+    track.scrollTo({ left: clamped * track.clientWidth, behavior: scrollBehavior() });
   }
   syncCarouselChrome(clamped, card, slides);
 }
@@ -2584,6 +2596,9 @@ function renderHeroSlide(card, blog) {
           src="${esc(heroImgUrl)}"
           alt="${esc(card.heroImage?.alt || card.title)}"
           data-hero-card-id="${esc(card.id)}"
+          loading="eager"
+          decoding="async"
+          referrerpolicy="no-referrer"
         />
       </div>
     `
@@ -2646,7 +2661,13 @@ function renderSlideBlocks(blocks, isTechnical) {
         if (!imgSrc) return '';
         return `
           <figure class="slide-figure">
-            <img src="${esc(imgSrc)}" alt="${esc(block.alt || block.caption || '')}" />
+            <img
+              src="${esc(imgSrc)}"
+              alt="${esc(block.alt || block.caption || '')}"
+              loading="lazy"
+              decoding="async"
+              referrerpolicy="no-referrer"
+            />
             ${block.caption ? `<figcaption>${esc(block.caption)}</figcaption>` : ''}
           </figure>
         `;
@@ -3406,6 +3427,11 @@ function prepareReaderBody(rawHtml) {
     const doc = new DOMParser().parseFromString(`<div id="__reader_root">${html}</div>`, 'text/html');
     const root = doc.getElementById('__reader_root');
     if (!root) return { html, headings: [] };
+    root.querySelectorAll('img').forEach((img) => {
+      if (!img.getAttribute('loading')) img.setAttribute('loading', 'lazy');
+      if (!img.getAttribute('decoding')) img.setAttribute('decoding', 'async');
+      if (!img.getAttribute('referrerpolicy')) img.setAttribute('referrerpolicy', 'no-referrer');
+    });
     const nodes = Array.from(root.querySelectorAll('h2, h3'));
     const used = new Set();
     const headings = [];
@@ -3640,7 +3666,7 @@ function renderReader() {
             </div>
             ${
               showHeroFigure
-                ? `<figure class="reader-hero-figure"><img src="${esc(heroImgUrl)}" alt="${esc(article.heroImage?.alt || article.title)}" /></figure>`
+                ? `<figure class="reader-hero-figure"><img src="${esc(heroImgUrl)}" alt="${esc(article.heroImage?.alt || article.title)}" decoding="async" referrerpolicy="no-referrer" /></figure>`
                 : ''
             }
             ${readerState.loading ? `<p class="reader-loading">Loading full article…</p>` : ''}
@@ -3698,7 +3724,7 @@ function renderReader() {
       if (readerState.resumeAnchorId) {
         const anchor = activeScroller.querySelector('[data-resume-anchor="true"]');
         if (anchor) {
-          anchor.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          anchor.scrollIntoView({ behavior: scrollBehavior(), block: 'start' });
           return;
         }
       }
@@ -4595,7 +4621,7 @@ appEl.addEventListener('click', async (e) => {
     case 'jump-reader-heading': {
       const anchorId = trigger.getAttribute('data-anchor-id');
       const target = anchorId ? document.getElementById(anchorId) : null;
-      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      if (target) target.scrollIntoView({ behavior: scrollBehavior(), block: 'start' });
       break;
     }
     case 'jump-post': {
