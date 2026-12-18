@@ -49,7 +49,7 @@ uvicorn backend.app:app --host 127.0.0.1 --port 8768
 # Open http://127.0.0.1:8768
 ```
 
-Data lives in `./data` by default (SQLite WAL at `data/riffle.db`). Override with `RIFFLE_DATA_DIR`; set `RIFFLE_DISABLE_STARTUP_SYNC=1` to skip the initial background feed fetch (useful for development or offline demos).
+Data lives in `./data` by default (SQLite WAL at `data/riffle.db`). Override with `RIFFLE_DATA_DIR`; set `RIFFLE_DISABLE_STARTUP_SYNC=1` to skip the initial background feed fetch (useful for development or offline demos), and `RIFFLE_SYNC_BATCH_LIMIT` to cap how many due feeds each background/manual sync pass polls (default `200`).
 
 If you serve Riffle behind a reverse proxy or another origin, add the external origin(s) as a comma-separated list in `RIFFLE_ALLOWED_ORIGINS`. If the proxy terminates TLS or rewrites the `Host` header, also set `RIFFLE_TRUST_PROXY_HEADERS=1` so origin checks honor `X-Forwarded-Host` / `X-Forwarded-Proto`.
 
