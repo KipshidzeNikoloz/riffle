@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import secrets
 import sqlite3
 from contextlib import contextmanager
@@ -204,7 +205,59 @@ _MIGRATION_4_SQL = """
 ALTER TABLE feeds ADD COLUMN last_error TEXT NOT NULL DEFAULT '';
 """
 
-SCHEMA_VERSION = 4
+_MIGRATION_5_SQL = """
+CREATE VIRTUAL TABLE IF NOT EXISTS articles_fts USING fts5(
+    article_id UNINDEXED,
+    title,
+    hook_excerpt,
+    author,
+    blog_title,
+    blog_domain,
+    topics,
+    body,
+    tokenize = 'unicode61'
+);
+
+CREATE TRIGGER IF NOT EXISTS articles_fts_ai AFTER INSERT ON articles BEGIN
+    INSERT INTO articles_fts (
+        article_id, title, hook_excerpt, author, blog_title, blog_domain, topics, body
+    )
+    SELECT
+        NEW.id, COALESCE(NEW.title, ''), COALESCE(NEW.hook_excerpt, ''),
+        COALESCE(NEW.author, ''), COALESCE(f.title, ''), COALESCE(f.domain, ''),
+        COALESCE(NEW.topics_json, ''), COALESCE(NEW.reader_html, '')
+    FROM feeds f WHERE f.id = NEW.feed_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS articles_fts_ad AFTER DELETE ON articles BEGIN
+    DELETE FROM articles_fts WHERE article_id = OLD.id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS articles_fts_au
+AFTER UPDATE OF title, hook_excerpt, author, topics_json, reader_html, feed_id ON articles BEGIN
+    DELETE FROM articles_fts WHERE article_id = OLD.id;
+    INSERT INTO articles_fts (
+        article_id, title, hook_excerpt, author, blog_title, blog_domain, topics, body
+    )
+    SELECT
+        NEW.id, COALESCE(NEW.title, ''), COALESCE(NEW.hook_excerpt, ''),
+        COALESCE(NEW.author, ''), COALESCE(f.title, ''), COALESCE(f.domain, ''),
+        COALESCE(NEW.topics_json, ''), COALESCE(NEW.reader_html, '')
+    FROM feeds f WHERE f.id = NEW.feed_id;
+END;
+
+INSERT INTO articles_fts (
+    article_id, title, hook_excerpt, author, blog_title, blog_domain, topics, body
+)
+SELECT
+    a.id, COALESCE(a.title, ''), COALESCE(a.hook_excerpt, ''),
+    COALESCE(a.author, ''), COALESCE(f.title, ''), COALESCE(f.domain, ''),
+    COALESCE(a.topics_json, ''), COALESCE(a.reader_html, '')
+FROM articles a
+LEFT JOIN feeds f ON f.id = a.feed_id;
+"""
+
+SCHEMA_VERSION = 5
 
 # Ordered, append-only schema migrations. Each entry runs once and bumps
 # PRAGMA user_version, so existing deployed databases gain new schema safely.
@@ -213,6 +266,7 @@ _MIGRATIONS: tuple[tuple[int, str], ...] = (
     (2, _MIGRATION_2_SQL),
     (3, _MIGRATION_3_SQL),
     (4, _MIGRATION_4_SQL),
+    (5, _MIGRATION_5_SQL),
 )
 
 
@@ -264,7 +318,15 @@ class Database:
         for version, statement in _MIGRATIONS:
             if version <= current:
                 continue
-            conn.executescript(statement)
+            try:
+                conn.executescript(statement)
+            except sqlite3.OperationalError as exc:
+                if version == 5 and "fts5" in str(exc).lower():
+                    # SQLite build lacks FTS5: skip the index; search falls back to LIKE.
+                    conn.execute(f"PRAGMA user_version = {int(version)}")
+                    current = version
+                    continue
+                raise
             conn.execute(f"PRAGMA user_version = {int(version)}")
             current = version
         return current
@@ -1040,33 +1102,86 @@ class Database:
         )
         return article_id
 
-    def search_articles(
-        self, query: str, limit: int = 20, user_id: int | None = None
+    def _search_articles_like(
+        self,
+        tokens: list[str],
+        limit_val: int,
+        offset_val: int,
+        user_id: int | None,
     ) -> list[dict[str, Any]]:
-        """Return articles whose title, hook excerpt, or author matches query."""
-        query = (query or "").strip()
-        if len("".join(query.split())) < 2:
-            return []
-        limit_val = max(1, min(30, int(limit)))
-        pattern = "%" + query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+        clauses = [
+            "f.status != 'removed'",
+            "(? IS NULL OR f.owner_user_id IS NULL OR f.owner_user_id = ?)",
+        ]
+        params: list[Any] = [user_id, user_id]
+        for token in tokens:
+            pattern = (
+                "%"
+                + token.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                + "%"
+            )
+            clauses.append(
+                "(a.title LIKE ? ESCAPE '\\' OR a.hook_excerpt LIKE ? ESCAPE '\\' "
+                "OR a.author LIKE ? ESCAPE '\\' OR f.title LIKE ? ESCAPE '\\' "
+                "OR f.domain LIKE ? ESCAPE '\\' OR a.topics_json LIKE ? ESCAPE '\\' "
+                "OR a.reader_html LIKE ? ESCAPE '\\')"
+            )
+            params.extend([pattern] * 7)
+        params.extend([limit_val, offset_val])
         with self._connect() as conn:
             rows = conn.execute(
-                """
+                f"""
                 SELECT a.* FROM articles a
                 JOIN feeds f ON f.id = a.feed_id
-                WHERE f.status != 'removed'
-                  AND (? IS NULL OR f.owner_user_id IS NULL OR f.owner_user_id = ?)
-                  AND (
-                    a.title LIKE ? ESCAPE '\\'
-                    OR a.hook_excerpt LIKE ? ESCAPE '\\'
-                    OR a.author LIKE ? ESCAPE '\\'
-                  )
+                WHERE {' AND '.join(clauses)}
                 ORDER BY a.published_at DESC
-                LIMIT ?
+                LIMIT ? OFFSET ?
                 """,
-                (user_id, user_id, pattern, pattern, pattern, limit_val),
+                params,
             ).fetchall()
             return [self._row_to_article(r) for r in rows]
+
+    def search_articles(
+        self,
+        query: str,
+        limit: int = 20,
+        offset: int = 0,
+        user_id: int | None = None,
+    ) -> list[dict[str, Any]]:
+        """Search visible articles by title, excerpt, author, blog, topic, or body."""
+        raw_query = (query or "").strip()[:200]
+        if len("".join(raw_query.split())) < 2:
+            return []
+        limit_val = max(1, min(100, int(limit)))
+        offset_val = max(0, int(offset))
+        tokens = [
+            token
+            for token in re.findall(r"[^\W_]+", raw_query, flags=re.UNICODE)
+            if token
+        ]
+        if tokens:
+            match_query = " AND ".join(f"{token}*" for token in tokens[:8])
+            try:
+                with self._connect() as conn:
+                    rows = conn.execute(
+                        """
+                        SELECT a.* FROM articles_fts
+                        JOIN articles a ON a.id = articles_fts.article_id
+                        JOIN feeds f ON f.id = a.feed_id
+                        WHERE articles_fts MATCH ?
+                          AND f.status != 'removed'
+                          AND (? IS NULL OR f.owner_user_id IS NULL OR f.owner_user_id = ?)
+                        ORDER BY bm25(articles_fts), a.published_at DESC
+                        LIMIT ? OFFSET ?
+                        """,
+                        (match_query, user_id, user_id, limit_val, offset_val),
+                    ).fetchall()
+                    if rows:
+                        return [self._row_to_article(r) for r in rows]
+            except sqlite3.OperationalError:
+                pass
+        fallback_tokens = tokens or [raw_query]
+        return self._search_articles_like(fallback_tokens, limit_val, offset_val, user_id)
 
     def get_articles(self, limit: int = 200, user_id: int | None = None) -> list[dict[str, Any]]:
         """Return articles ordered newest-first up to limit, scoped if user_id is set."""

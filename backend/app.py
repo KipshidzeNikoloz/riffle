@@ -752,7 +752,17 @@ async def api_search(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
     user_id = int(request.state.user["id"])
     q = request.query_params.get("q", "")
-    articles = database.search_articles(q, user_id=user_id)
+    try:
+        limit = max(1, min(50, int(request.query_params.get("limit", "20"))))
+    except ValueError:
+        limit = 20
+    try:
+        offset = max(0, int(request.query_params.get("offset", "0")))
+    except ValueError:
+        offset = 0
+    fetched = database.search_articles(q, limit=limit + 1, offset=offset, user_id=user_id)
+    has_more = len(fetched) > limit
+    articles = fetched[:limit]
     feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)} if articles else {}
     summary_fields = (
         "id",
@@ -775,7 +785,15 @@ async def api_search(request: Request) -> JSONResponse:
             item["heroImage"] = article["heroImage"]
         item["blog"] = feeds_by_id.get(article["feedId"])
         results.append(item)
-    return JSONResponse({"query": q, "results": results})
+    return JSONResponse(
+        {
+            "query": q,
+            "results": results,
+            "limit": limit,
+            "offset": offset,
+            "hasMore": has_more,
+        }
+    )
 
 
 async def api_feeds(request: Request) -> JSONResponse:
