@@ -2093,6 +2093,12 @@ button {
   line-height: 1.45;
 }
 
+@media (max-width: 767px), (pointer: coarse) {
+  .reader-esc-hint {
+    display: none;
+  }
+}
+
 .reader-next-btn {
   flex-shrink: 0;
 }
