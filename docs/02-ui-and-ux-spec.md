@@ -83,7 +83,7 @@ Half of the best independent blogs on the web have **no cover images at all**—
 
 ## Screen-by-Screen Wireframes
 
-### Screen 1: First-Run Onboarding (Zero Login, < 15 Seconds)
+### Screen 1: First-Run Account Setup & Onboarding (< 15 Seconds)
 
 ```text
 ┌────────────────────────────────────┐

@@ -53,7 +53,7 @@ Data lives in `./data` by default (SQLite WAL at `data/riffle.db`). Override wit
 
 If you serve Riffle behind a reverse proxy or another origin, add the external origin(s) as a comma-separated list in `RIFFLE_ALLOWED_ORIGINS`. If the proxy terminates TLS or rewrites the `Host` header, also set `RIFFLE_TRUST_PROXY_HEADERS=1` so origin checks honor `X-Forwarded-Host` / `X-Forwarded-Proto`.
 
-> **Note:** Riffle is designed for a single user on a trusted network and has no built-in authentication. If exposing it beyond localhost/LAN/Tailscale, place it behind an authenticating reverse proxy or firewall.
+> **Accounts:** On first run you create the admin account, then optional additional accounts from Tune (closed registration). Each account has its own taste, saved shelf, imported feeds, and server-persisted data; sessions use HttpOnly `SameSite=Lax` cookies (`Secure` when served over HTTPS). Use HTTPS/Tailscale behind a reverse proxy when exposing beyond localhost/LAN, and set `RIFFLE_TRUST_PROXY_HEADERS=1` only behind a trusted proxy that sets `X-Forwarded-Host`/`X-Forwarded-Proto`.
 
 ### Docker (single container)
 

@@ -22,7 +22,7 @@ Riffle takes the **zero-friction entry** of a swipe feed and connects it to the 
 | Pillar | What it means in practice |
 | :--- | :--- |
 | **1. The River, Not the Inbox** | Never show unread counts, "mark all as read," folder trees, or chronological backlogs. Posts flow past; you catch the ones that resonate. |
-| **2. Instant Entry, Zero Blank Slate** | Onboarding takes under 15 seconds (pick 3–5 interest vibes). No account creation and no "paste your OPML file" gatekeeper. |
+| **2. Instant Entry, Zero Blank Slate** | Onboarding takes under 15 seconds (pick 3–5 interest vibes) after a quick local account sign-in. No external cloud account and no "paste your OPML file" gatekeeper. |
 | **3. Respect the Medium of Text** | Don't force 3,000-word essays into a cramped video UI. Pair a magnetic **Hero Card** with a **Horizontal Carousel** for smooth chunked reading and a **Full Reader** for deep dives. |
 | **4. Quiet, Transparent Curation** | Your taste profile starts local-only on your device. Every recommendation can be explained in one short phrase (e.g., *"From your Urbanism pack"* or *"Linked by a blog you saved"*), and you always hold the tuning dials. |
 | **5. Independent Web First** | Prioritize personal blogs, small publications, essays, tutorials, and niche journals—explicitly resisting high-frequency corporate newsfirehoses and clickbait aggregators. |
