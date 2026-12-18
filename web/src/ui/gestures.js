@@ -39,7 +39,9 @@ export function attachGestures({
 
   function getVerticalScroller(target) {
     if (!target || typeof target.closest !== 'function') return null;
-    const scroller = target.closest('.carousel-content, .hero-layout, .starter-follow-list, .blogroll-list');
+    const scroller = target.closest(
+      '.carousel-content, .hero-layout, .river-timeline, .starter-follow-list, .blogroll-list'
+    );
     if (scroller && scroller.scrollHeight > scroller.clientHeight + 2) {
       return scroller;
     }
