@@ -25,7 +25,7 @@ ALLOWED_TAGS = frozenset({
     "ul", "ol", "li", "dl", "dt", "dd", "hr", "br",
     "a", "em", "i", "strong", "b", "u", "s", "del", "ins", "mark",
     "small", "sub", "sup", "q", "cite", "abbr", "time", "kbd", "samp", "var",
-    "span", "img", "picture",
+    "span", "bdi", "img", "picture",
     "table", "thead", "tbody", "tfoot", "tr", "th", "td",
 })
 
@@ -417,6 +417,15 @@ def sanitize_html(raw_html: str) -> str:
 
         if orig_attrs.get("data-resume-anchor") == "true":
             new_attrs["data-resume-anchor"] = "true"
+
+        raw_lang = orig_attrs.get("lang")
+        if isinstance(raw_lang, str) and re.match(
+            r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*$", raw_lang.strip()
+        ):
+            new_attrs["lang"] = raw_lang.strip()[:35]
+        raw_dir = orig_attrs.get("dir")
+        if isinstance(raw_dir, str) and raw_dir.strip().lower() in ("ltr", "rtl", "auto"):
+            new_attrs["dir"] = raw_dir.strip().lower()
 
         if name == "a":
             safe_href = _validate_url(orig_attrs.get("href"), allow_svg_data=False)
