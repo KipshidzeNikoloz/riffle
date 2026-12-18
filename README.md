@@ -1,0 +1,118 @@
+# Riffle — A Calm, Swipe-First RSS Reader
+
+> A self-hosted RSS reader with no unread lists, no folders, and no inbox guilt — just a continuous, tastefully tuned stream of independent blogs you can skim as hero cards, flip through like a carousel, or open into a full reader.
+
+---
+
+## What it is
+
+Traditional RSS readers treat blogs like email: folders on the left, bold unread counters everywhere (`614 unread`), and an unspoken demand that you "clear your inbox." Because falling behind feels like homework, most people eventually quit RSS — even though independent blogs contain some of the most thoughtful, human writing on the internet.
+
+**Riffle** borrows the effortless *entry* of short-form feeds (open the app → pick a few topics once → immediately start swiping through great posts) and pairs it with a calm, magazine-like reading experience built specifically for text.
+
+### Why it matters
+
+- **Zero decision fatigue:** You never stare at a list of 400 headlines. You land directly on one beautifully presented post.
+- **Zero guilt:** No "unread" count and no "mark all as read." Dip back into the river whenever you like.
+- **Reads at your pace:** Every post starts as a **Hero Card** (a cover with a generous opening excerpt). Swipe vertically between posts, flick horizontally through paginated **Carousel** slides, or open the clean full-page **Reader**.
+- **Discovery without the algorithmic swamp:** A transparent, local-first taste model learns from the topics and writers you linger on, with curated starter packs and blogroll links to introduce new independent voices.
+
+---
+
+## Features
+
+- **For You | Following** streams with onboarding (pick 3+ topics or import OPML).
+- **114 curated independent feeds across 12 topics** in `backend/seed_feeds.json`, with a blogroll discovery graph.
+- **Hero Card + Carousel + Full Reader** reading loop in the Amber Tide glass-card design, with reserved cover-image space when an article has one.
+- **Tune drawer:** exploration/length dials, topic selection, followed/muted blogs, theme (Archival Paper / Espresso), feed status.
+- **Search (Ctrl/⌘K)** across cached articles and blogs, plus **Like, Save, Follow, Mute, Less like this** actions with Undo and a Saved Shelf.
+- **OPML import/export**, RSS/Atom/JSON feed ingestion, article extraction (Trafilatura), readable Markdown-like blocks.
+- **Installable offline-capable PWA** with service-worker app shell, cached deck, and queued offline actions.
+- **Hardened self-hosted backend:** strict HTML sanitizer, CSP, SSRF guard with DNS-pinned transport, streamed fetch size caps, CSRF/content-type guard on mutating API routes, OPML entity/DOCTYPE rejection.
+
+---
+
+## Run the Self-Hosted App
+
+Requires Python 3.11+ (the Docker image uses 3.13).
+
+### Local Python
+
+```bash
+# run from the repository root
+python3 -m venv .venv && source .venv/bin/activate
+pip install -r requirements.txt
+uvicorn backend.app:app --host 127.0.0.1 --port 8768
+# Open http://127.0.0.1:8768
+```
+
+Data lives in `./data` by default (SQLite WAL at `data/riffle.db`). Override with `RIFFLE_DATA_DIR`; set `RIFFLE_DISABLE_STARTUP_SYNC=1` to skip the initial background feed fetch (useful for development or offline demos).
+
+If you serve Riffle behind a reverse proxy or another origin, add the external origin(s) as a comma-separated list in `RIFFLE_ALLOWED_ORIGINS`. If the proxy terminates TLS or rewrites the `Host` header, also set `RIFFLE_TRUST_PROXY_HEADERS=1` so origin checks honor `X-Forwarded-Host` / `X-Forwarded-Proto`.
+
+> **Note:** Riffle is designed for a single user on a trusted network and has no built-in authentication. If exposing it beyond localhost/LAN/Tailscale, place it behind an authenticating reverse proxy or firewall.
+
+### Docker (single container)
+
+```bash
+docker compose up --build
+# Open http://127.0.0.1:8768
+```
+
+The compose file publishes port `8768`, mounts `./data` at `/data`, and configures `RIFFLE_DATA_DIR=/data`.
+
+### Run Backend Tests
+
+```bash
+pip install -r requirements.txt
+PYTHONPATH=. pytest -q tests/
+```
+
+---
+
+
+---
+
+## Project Layout
+
+| Path | What it contains |
+|---|---|
+| `backend/` | Starlette API, SQLite WAL persistence, RSS/Atom/JSON parsing, Trafilatura extraction, ranking, background sync worker, SSRF/CSRF guards, curated `seed_feeds.json`. |
+| `web/` | Live PWA frontend (HTML/CSS/ES modules), service worker, manifest, icons. |
+| `tests/` | Pytest suite covering API, extraction, parsing, SSRF, OPML, sync and persistence. |
+| `docs/` | Product vision, UI/UX, data model, and discovery/ranking documentation. |
+
+---
+
+## Document Map
+
+| Document | What it covers |
+| :--- | :--- |
+| [01-product-vision-and-principles.md](docs/01-product-vision-and-principles.md) | Core thesis, reader personas, intentional non-goals, reading loop, and non-commercial health metrics. |
+| [02-ui-and-ux-spec.md](docs/02-ui-and-ux-spec.md) | Full UI/UX blueprint combining the **Hero Card** and **Horizontal Carousel**, full reader mode, gesture/keyboard map, wireframes, calm visual system, onboarding, and Tune drawer. |
+| [03-data-and-app-model.md](docs/03-data-and-app-model.md) | Domain entities, schemas, client/server split, and the RSS-to-Card/Carousel content transformation pipeline. |
+| [04-discovery-and-ranking-engine.md](docs/04-discovery-and-ranking-engine.md) | Cold-start starter packs, transparent scoring math, the 10-card Deck Composer, the Blogroll Discovery Graph, and anti-firehose safeguards. |
+
+---
+
+## The Core Loop at a Glance
+
+```text
+  [ Pick 3–5 Vibes Once ]
+            │
+            ▼
+  ┌───────────────────────┐
+  │   SLIDE 0: HERO CARD  │ ◄──── Vertical Swipe (Up/Down) = Next / Previous Post
+  │  Cover · Excerpt · Meta │
+  └──────────┬────────────┘
+             │
+     ┌───────┴──────────────────────────┐
+     │                                  │
+     ▼ Horizontal Swipe (Left/Right)    ▼ Tap "Read Full" / Pull Up
+  ┌─────────────────────────┐       ┌─────────────────────────┐
+  │   CAROUSEL SLIDES 1..N  │       │   FULL READER OVERLAY   │
+  │  Paginated bite-sized   │       │  Continuous long-form   │
+  │  zine pages (no scroll  │       │  reading for deep dives │
+  │  conflict!)             │       │  & code-heavy essays    │
+  └─────────────────────────┘       └─────────────────────────┘
+```

@@ -1,0 +1,284 @@
+# 03 — Data & Application Model
+
+## Plain-Language Overview
+
+### How the app is split under the hood (Self-Hosted PWA Architecture)
+Because Riffle is built **self-hosted first**, everything runs neatly out of **one lightweight container + a single SQLite data volume** (on a homelab box, NAS, or small VPS), served to your phone and desktop as an installable PWA:
+
+1. **The Self-Hosted Feed & Sync Server (Single Container + SQLite):**
+   Polite background workers fetch RSS/Atom/JSON feeds on a schedule, clean up broken HTML, extract readable text and safe hero images, slice articles into ready-to-render Carousel blocks, map links between blogs (the Blogroll Graph), and store your personal `UserTasteProfile` and `SavedItem` snapshots—giving you effortless **phone ↔ desktop sync** across your own devices with zero third-party accounts.
+2. **The Offline-Ready PWA Client (Phone & Desktop Browser):**
+   Caches a rolling deck of **30–50 pre-rendered cards** and your Saved Shelf in IndexedDB so swiping is instantaneous even on the subway or airplane mode, then quietly syncs interactions back to your home server whenever you're online.
+
+---
+
+## Domain Entity Map
+
+```mermaid
+erDiagram
+    TOPIC ||--o{ FEED_TOPIC : categorizes
+    FEED ||--o{ FEED_TOPIC : belongs_to
+    FEED ||--o{ ARTICLE : publishes
+    ARTICLE ||--o{ CAROUSEL_SLIDE : paginated_into
+    FEED ||--o{ BLOGROLL_EDGE : links_to
+    USER_TASTE_PROFILE ||--o{ INTERACTION_EVENT : updated_by
+    USER_TASTE_PROFILE ||--o{ SAVED_ITEM : keeps
+    ARTICLE ||--o{ SAVED_ITEM : bookmarked_as
+    ARTICLE ||--o{ INTERACTION_EVENT : observed_on
+    SYNC_JOB_STATE ||--o{ FEED : tracks_health
+```
+
+---
+
+## Core Data Models
+
+### 1. Feed (A Blog / Source)
+```ts
+export interface Feed {
+  id: string;                     // Stable hash of canonical feed URL
+  feedUrl: string;                // RSS, Atom, or JSON Feed URL
+  siteUrl: string;                // Homepage URL
+  title: string;                  // e.g., "Low-Tech Magazine"
+  author?: string;
+  description?: string;
+  faviconUrl?: string;
+  accentColorHex?: string;        // Extracted & contrast-clamped brand accent
+  typographyStyle: 'editorial' | 'technical' | 'visual' | 'clean';
+
+  // Curation & quality metadata
+  topics: string[];               // e.g., ["indie-tech", "urbanism"]
+  sourceTier: 'curated' | 'blogroll-discovered' | 'user-imported';
+  qualityScore: number;           // 0..1 (full-text reliability, low-spam, readability)
+  postsPerWeekAvg: number;        // Used for adaptive polling & anti-firehose cap
+  isFullTextFeed: boolean;
+
+  // Polite polling state
+  etag?: string;
+  lastModified?: string;
+  lastFetchedAt?: string;
+  nextFetchAt?: string;
+  consecutiveFailures: number;
+  status: 'active' | 'quiet' | 'degraded' | 'dead';
+}
+```
+
+### 2. Article (Normalized Blog Post)
+```ts
+export interface Article {
+  id: string;
+  feedId: string;
+  canonicalUrl: string;
+  title: string;
+  author?: string;
+  publishedAt: string;
+  ingestedAt: string;
+
+  // Content & reading metadata
+  wordCount: number;
+  estimatedReadMinutes: number;
+  isEvergreen: boolean;           // Essay/guide vs. dated news/announcement
+  language: string;               // ISO 639-1, e.g., "en"
+  topics: string[];               // Inherited from feed + lightweight keyword/tag refinement
+
+  // Hero Card fields (Slide 0)
+  heroArchetype: 'photo-hero' | 'typographic-poster' | 'code-card' | 'photo-essay';
+  heroImage?: {
+    url: string;
+    proxiedUrl: string;           // Resized/cached safe image
+    width: number;
+    height: number;
+    alt?: string;
+    dominantHex?: string;
+  };
+  hookExcerpt: string;            // Clean 160–260 char opening hook or pull-quote
+  codePreviewSnippet?: {
+    language: string;
+    code: string;                 // Max 6 crisp lines for 'code-card' archetype
+  };
+
+  // Carousel & Full Reader payloads
+  carouselMode: 'complete' | 'highlight-trailer';
+  totalCarouselSlides: number;    // Includes Slide 0 (Hero) + reading slides + outtro
+  slides: CarouselSlide[];
+  readerHtml: string;             // Sanitized semantic HTML for Full Reader overlay
+  outboundBlogUrls: string[];     // Extracted links feeding the Blogroll Graph
+}
+```
+
+### 3. CarouselSlide (Structured Reading Page)
+```ts
+export type SlideBlock =
+  | { type: 'heading'; level: 2 | 3; text: string }
+  | { type: 'paragraph'; text: string; hasDropCap?: boolean }
+  | { type: 'blockquote'; text: string; attribution?: string }
+  | { type: 'image'; url: string; alt?: string; caption?: string }
+  | { type: 'code'; language?: string; code: string }
+  | { type: 'list'; ordered: boolean; items: string[] };
+
+export interface CarouselSlide {
+  index: number;                  // 1..N (Slide 0 is the Hero Card)
+  kind: 'content' | 'reader-handoff' | 'outtro';
+  blocks: SlideBlock[];
+  estimatedWords: number;
+  resumeAnchorId?: string;        // Matches element ID inside readerHtml for seamless handoff
+}
+```
+
+### 4. BlogrollEdge (Organic Discovery Graph)
+```ts
+export interface BlogrollEdge {
+  fromFeedId: string;
+  toFeedId: string;
+  edgeType: 'blogroll-page' | 'in-post-citation' | 'opml-bundle';
+  weight: number;                 // Increments when Blog A links to Blog B multiple times
+  firstSeenAt: string;
+  lastSeenAt: string;
+}
+```
+
+### 5. Local-First User State (Stored On-Device in IndexedDB)
+```ts
+export interface UserTasteProfile {
+  selectedTopics: string[];
+  topicWeights: Record<string, number>;     // -1.0 .. +2.0 dynamic affinity
+  blogWeights: Record<string, number>;      // -1.0 .. +3.0 (Boosted / natural / downgraded)
+  mutedFeedIds: string[];
+  mutedTopics: string[];
+  importedFeedIds: string[];                // From user OPML
+
+  // Transparent user dials (Tune Drawer)
+  dials: {
+    explorationRatio: number;               // 0.10 (familiar) .. 0.50 (surprise me), default 0.25
+    lengthPreference: 'quick' | 'balanced' | 'deep';
+    readingModeDefault: 'auto' | 'always-carousel' | 'always-full';
+  };
+
+  // Recent history for deduplication & anti-repetition (no unread counter!)
+  seenArticleIds: Array<{ id: string; seenAt: string }>;
+  recentFeedAppearances: Record<string, string[]>; // Timestamps for frequency caps
+}
+
+export interface InteractionEvent {
+  id: string;
+  articleId: string;
+  feedId: string;
+  topics: string[];
+  timestamp: string;
+  signal:
+    | 'quick-skip'          // Left Hero Card in < 2.5s without swiping horizontally
+    | 'hero-linger'         // Spent 3–10s on Hero Card
+    | 'carousel-progress'   // Reached >= 2 slides (carries progressRatio 0..1)
+    | 'carousel-complete'   // Reached final slide
+    | 'reader-open'         // Opened Full Reader
+    | 'reader-deep-scroll'  // Scrolled >= 65% of Full Reader
+    | 'save'
+    | 'boost-blog'
+    | 'less-like-this'
+    | 'mute-blog'
+    | 'open-original';
+  meta?: {
+    dwellMs?: number;
+    maxSlideReached?: number;
+    totalSlides?: number;
+    scrollDepthRatio?: number;
+  };
+}
+
+export interface SavedItem {
+  articleId: string;
+  savedAt: string;
+  snapshot: Pick<Article, 'title' | 'canonicalUrl' | 'estimatedReadMinutes' | 'hookExcerpt' | 'heroImage' | 'readerHtml' | 'slides'> & {
+    feedTitle: string;
+    feedDomain: string;
+  };
+}
+```
+
+### 6. Transparent Background Job State
+```ts
+export interface SyncJobState {
+  status: 'idle' | 'syncing' | 'offline' | 'degraded';
+  lastCompletedAt?: string;
+  activeJob?: {
+    kind: 'deck-refresh' | 'opml-import' | 'blogroll-discovery';
+    startedAt: string;
+    completedCount: number;
+    totalCount: number;
+  };
+  cachedDeckCount: number;
+  degradedFeedCount: number;      // Count only; never exposes internal paths/errors to readers
+}
+```
+
+---
+
+## The RSS-to-Card Transformation Pipeline
+
+Raw RSS feeds on the open web are notoriously messy. Turning an arbitrary blog post into a calm, magazine-quality Hero Card + Carousel happens in **6 deterministic steps**:
+
+```text
+  [1. Polite Fetch] ──► [2. Clean Extract] ──► [3. Media & Theme] ──► [4. Hook & Archetype] ──► [5. Carousel Chunker] ──► [6. Graph Harvest]
+```
+
+### Step 1: Polite, Adaptive Feed Polling
+- Always send `ETag` and `If-Modified-Since` headers; respect `304 Not Modified` and `Cache-Control`.
+- **Adaptive cadence:** A personal essay blog that posts twice a month is polled every 12–24 hours; an active daily blog is polled every 1–2 hours. Exponential backoff on HTTP 429/5xx.
+- Identifies itself honestly via a clean `User-Agent` string.
+
+### Step 2: Clean Content Extraction (Trafilatura-First)
+Every article—even from summary-only or messy RSS feeds—must be readable in full:
+- If the RSS/Atom entry already includes complete body HTML (`content:encoded` or `<content>` with ≥ 150 words and no truncation marker like `[...]`), sanitize directly—no extra HTTP hit to the blog!
+- Otherwise, fetch the canonical article URL once and run **Trafilatura** (primary extractor in the self-hosted Python worker for best-in-class precision/recall on personal blogs, essay sites, and native author/date metadata), falling back to **Mozilla Readability** if needed, then sanitize strictly with an allowlist HTML sanitizer.
+- Reject or heavily downrank posts that fail extraction (e.g., hard paywalls returning 40 words of boilerplate).
+
+### Step 3: Media Vetting & Brand Identity
+- Filter out candidate images that are tracking pixels (`< 50px`), tiny icons, social buttons, or repetitive site-wide author headshots.
+- Require `width >= 500px` and sane aspect ratio (`0.45 <= w/h <= 2.8`) for a Photo Hero.
+- Cache/resize accepted images through a lightweight image proxy so mobile readers don't download 8MB unoptimized PNGs over cellular data.
+- Extract a subtle accent hue from the site's favicon or hero image and clamp lightness/saturation so text contrast always exceeds WCAG AA.
+
+### Step 4: Hook Selection & Hero Archetype Assignment
+- Cleanly pick the opening hook (160–260 characters): skip weak meta-openers (*"Hi everyone, sorry I haven't posted in a while..."* or *"In this post I will discuss..."* where a stronger first real paragraph or `<blockquote>` exists).
+- Choose `heroArchetype`:
+  - Photo-essay (image-to-word ratio is high) → `photo-essay`
+  - Technical post with a crisp short code block (`<= 8 lines`) and no strong hero photo → `code-card`
+  - Qualified hero photo → `photo-hero`
+  - Otherwise → `typographic-poster` (intentional, expressive text cover).
+
+### Step 5: How Highlights Are Chosen & Server-AST vs. Per-Device Pagination
+
+#### How Highlights Are Chosen (Strictly Extractive, Never Paraphrased)
+For Deep Dives (`> 1,600 words`), Riffle builds **3–4 verbatim highlight slides** before handing off to Full Reader:
+1. **Deterministic Editorial Heuristics (Default, Zero-LLM):**
+   - *Slide 1 (The Opening Hook):* First substantive paragraph(s), automatically skipping meta-openers (*"Sorry I haven't posted in a month..."*).
+   - *Slide 2 (Core Thesis / Pull-Quote):* Strongest author `<blockquote>` or `<figure>` if present; otherwise the highest-scoring central sentence via lightweight TextRank/TF-IDF centrality.
+   - *Slide 3 (Mid-Essay Turning Point):* The first key `<h2>` section opener or substantive paragraph immediately preceding `resumeAnchor`—so clicking **Continue in Full Reader** feels like turning the page seamlessly.
+2. **Optional Local-Model Polish (Homelab Ollama / `llama.cpp`):**
+   - Strictly selects indices of 3 verbatim passages + a crisp hook from the extracted AST; never invents or paraphrases the author's prose.
+
+#### Server-Side Block AST + Per-Device Pagination
+Instead of baking fixed-size slides on the server (which either clip on a `375×640` phone or leave huge blank voids on a `1280×800` desktop):
+- **Server parses once (at ingest):** Trafilatura + HTML parser emit a device-agnostic **Normalized Block AST** (`heading`, `paragraph`, `blockquote`, `code`, `image`, `list`, each tagged with `wordCount`, `highlightScore`, and `sectionIndex`).
+- **Client packs per-device (in ~1ms):** Using the device's real card height and the user's `[Aa]` font-size setting, the client packs AST blocks into viewport-safe slides—preserving sentence boundaries, keeping headings with their first paragraph, and keeping images with captions.
+- **Graceful deep-dive handoff:** Deep Dives emit 3–4 highlight slides followed by a crisp `reader-handoff` slide anchored to the exact next AST block (`data-resume-anchor`).
+
+### Step 6: Outbound Link & Blogroll Harvest
+- Extract outbound `<a href>` domains from the article body (ignoring social giants like X/YouTube/Wikipedia/Amazon) and probe candidate personal domains asynchronously for RSS/Atom autodiscovery (`<link rel="alternate" type="application/rss+xml">`).
+- Verified indie blogs become nodes and edges in the **Blogroll Discovery Graph** (detailed in [04-discovery-and-ranking-engine.md](04-discovery-and-ranking-engine.md)).
+
+---
+
+## Core Self-Hosted API Surface (Minimal & Clean)
+
+Because there is no multi-tenant commercial bloat, the server API stays tiny and easy to audit:
+
+| Endpoint | Purpose |
+| :--- | :--- |
+| `GET /api/deck` | Returns the next composed batch of 20–30 cards (Hero + Carousel slides + `reasonLabel`) excluding already-seen/muted IDs. |
+| `GET /api/articles/:id` | Returns full `readerHtml` and anchor metadata when opening Full Reader (also prefetched for cards in the active deck). |
+| `GET /api/feeds/:id/more` | Powers the **More from this blog** sheet: blog bio, Boost/Mute state, recent + Evergreen posts (no unread counts), and up to 5 Blogroll neighbors. |
+| `POST /api/events` | Batch-ingests `InteractionEvent[]` (dwell, carousel depth, saves, boosts, mutes) and updates `UserTasteProfile`. |
+| `GET/PUT /api/taste` | Reads/updates Tune Drawer dials, active topics, boosted/muted blogs. |
+| `GET/POST/DELETE /api/saved` | Manages the Saved Shelf (offline-friendly snapshots). |
+| `POST /api/opml/import` & `GET /api/opml/export` | Bring your own feeds in, or export your discovered favorites anytime. |
+| `GET /api/status` | Live `SyncJobState` for the Tune Drawer (active polling progress, elapsed time, last sync, cached count—redacting internal paths/secrets). |

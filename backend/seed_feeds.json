@@ -1,0 +1,2544 @@
+{
+  "topics": [
+    {
+      "id": "indie-tech",
+      "label": "Indie Tech",
+      "desc": "Small web, local-first tools & hardware"
+    },
+    {
+      "id": "urbanism",
+      "label": "Urbanism",
+      "desc": "Walkable cities, transit & public space"
+    },
+    {
+      "id": "personal-essays",
+      "label": "Personal Essays",
+      "desc": "Reflective writing & slow thoughts"
+    },
+    {
+      "id": "cooking",
+      "label": "Cooking",
+      "desc": "Home kitchens, technique & pantry lore"
+    },
+    {
+      "id": "film-music",
+      "label": "Film & Music",
+      "desc": "Cinema notes, albums & soundtracks"
+    },
+    {
+      "id": "weird-history",
+      "label": "Weird History",
+      "desc": "Forgotten inventions & odd archives"
+    },
+    {
+      "id": "design-type",
+      "label": "Design & Type",
+      "desc": "Editorial grids, craft & typography"
+    },
+    {
+      "id": "science-nature",
+      "label": "Science & Nature",
+      "desc": "Field notes, ecology & curiosity"
+    },
+    {
+      "id": "books-lit",
+      "label": "Books & Lit",
+      "desc": "Bookshops, translations & margins"
+    },
+    {
+      "id": "indie-games",
+      "label": "Indie Games",
+      "desc": "Small studios, mechanics & pixel craft"
+    },
+    {
+      "id": "photography",
+      "label": "Photography",
+      "desc": "Photo essays, light & street frames"
+    },
+    {
+      "id": "philosophy",
+      "label": "Philosophy",
+      "desc": "Attention, ethics & everyday life"
+    }
+  ],
+  "blogs": [
+    {
+      "id": "low-tech-magazine",
+      "title": "Low-Tech Magazine",
+      "domain": "solar.lowtechmagazine.com",
+      "feedUrl": "https://solar.lowtechmagazine.com/feeds/all-en.atom.xml",
+      "siteUrl": "https://solar.lowtechmagazine.com",
+      "author": "Kris De Decker",
+      "bio": "Solar-powered web magazine examining past and forgotten low-tech solutions.",
+      "accentLight": "#A33E1E",
+      "accentDark": "#E2835F",
+      "typographyStyle": "editorial",
+      "topics": [
+        "indie-tech",
+        "science-nature",
+        "urbanism"
+      ],
+      "blogrollIds": [
+        "100-rabbits",
+        "public-domain-review",
+        "macwright"
+      ],
+      "postsPerWeekAvg": 0.4
+    },
+    {
+      "id": "simon-willison",
+      "title": "Simon Willison's Weblog",
+      "domain": "simonwillison.net",
+      "feedUrl": "https://simonwillison.net/atom/everything/",
+      "siteUrl": "https://simonwillison.net",
+      "author": "Simon Willison",
+      "bio": "Notes on SQLite, Datasette, local tools, and building small open-source software.",
+      "accentLight": "#2A5C82",
+      "accentDark": "#7BB3DE",
+      "typographyStyle": "technical",
+      "topics": [
+        "indie-tech"
+      ],
+      "blogrollIds": [
+        "julia-evans",
+        "brandur",
+        "manton-reece",
+        "kottke"
+      ],
+      "postsPerWeekAvg": 5.0
+    },
+    {
+      "id": "julia-evans",
+      "title": "Julia Evans",
+      "domain": "jvns.ca",
+      "feedUrl": "https://jvns.ca/atom.xml",
+      "siteUrl": "https://jvns.ca",
+      "author": "Julia Evans",
+      "bio": "Illustrated explainers and programming zines on networking, git, and Linux internals.",
+      "accentLight": "#8A4A6B",
+      "accentDark": "#D992B5",
+      "typographyStyle": "technical",
+      "topics": [
+        "indie-tech",
+        "design-type"
+      ],
+      "blogrollIds": [
+        "simon-willison",
+        "scattered-thoughts",
+        "maggie-appleton"
+      ],
+      "postsPerWeekAvg": 1.2
+    },
+    {
+      "id": "scattered-thoughts",
+      "title": "Scattered Thoughts",
+      "domain": "scattered-thoughts.net",
+      "feedUrl": "https://www.scattered-thoughts.net/feed.xml",
+      "siteUrl": "https://www.scattered-thoughts.net",
+      "author": "Jamie Brandon",
+      "bio": "Independent essays on databases, programming languages, and the craft of thinking clearly about software.",
+      "accentLight": "#3B5368",
+      "accentDark": "#89A9C4",
+      "typographyStyle": "technical",
+      "topics": [
+        "indie-tech"
+      ],
+      "blogrollIds": [
+        "julia-evans",
+        "simon-willison",
+        "antirez"
+      ],
+      "postsPerWeekAvg": 0.8
+    },
+    {
+      "id": "craig-mod",
+      "title": "Craig Mod",
+      "domain": "craigmod.com",
+      "feedUrl": "https://craigmod.com/index.xml",
+      "siteUrl": "https://craigmod.com",
+      "author": "Craig Mod",
+      "bio": "Essays and photo dispatches from long walks in Japan, bookmaking, and slow publishing.",
+      "accentLight": "#6E5239",
+      "accentDark": "#CCA885",
+      "typographyStyle": "editorial",
+      "topics": [
+        "personal-essays",
+        "photography",
+        "books-lit"
+      ],
+      "blogrollIds": [
+        "robin-sloan",
+        "austin-kleon",
+        "kottke",
+        "derek-sivers"
+      ],
+      "postsPerWeekAvg": 0.8
+    },
+    {
+      "id": "austin-kleon",
+      "title": "Austin Kleon",
+      "domain": "austinkleon.com",
+      "feedUrl": "https://austinkleon.com/feed/",
+      "siteUrl": "https://austinkleon.com",
+      "author": "Austin Kleon",
+      "bio": "Daily notebooks on creative habits, collage, reading stacks, and analog media.",
+      "accentLight": "#4A5A42",
+      "accentDark": "#96B08A",
+      "typographyStyle": "editorial",
+      "topics": [
+        "personal-essays",
+        "design-type",
+        "books-lit"
+      ],
+      "blogrollIds": [
+        "craig-mod",
+        "kottke",
+        "frank-chimero"
+      ],
+      "postsPerWeekAvg": 3.2
+    },
+    {
+      "id": "kottke",
+      "title": "Kottke.org",
+      "domain": "kottke.org",
+      "feedUrl": "https://feeds.kottke.org/main",
+      "siteUrl": "https://kottke.org",
+      "author": "Jason Kottke",
+      "bio": "A long-running humanist cabinet of curiosities across science, art, film, and culture.",
+      "accentLight": "#9C3F28",
+      "accentDark": "#E38870",
+      "typographyStyle": "clean",
+      "topics": [
+        "weird-history",
+        "science-nature",
+        "film-music"
+      ],
+      "blogrollIds": [
+        "craig-mod",
+        "austin-kleon",
+        "public-domain-review"
+      ],
+      "postsPerWeekAvg": 6.0
+    },
+    {
+      "id": "robin-sloan",
+      "title": "Robin Sloan",
+      "domain": "robinsloan.com",
+      "feedUrl": "https://www.robinsloan.com/feed.xml",
+      "siteUrl": "https://www.robinsloan.com",
+      "author": "Robin Sloan",
+      "bio": "Dispatches on fiction, olive oil, home-cooked software, and media experiments.",
+      "accentLight": "#3B6B56",
+      "accentDark": "#7EC2A4",
+      "typographyStyle": "editorial",
+      "topics": [
+        "books-lit",
+        "indie-tech",
+        "cooking"
+      ],
+      "blogrollIds": [
+        "craig-mod",
+        "maggie-appleton"
+      ],
+      "postsPerWeekAvg": 0.4
+    },
+    {
+      "id": "strong-towns",
+      "title": "Strong Towns",
+      "domain": "strongtowns.org",
+      "feedUrl": "https://www.strongtowns.org/journal?format=rss",
+      "siteUrl": "https://www.strongtowns.org",
+      "author": "Charles Marohn & Contributors",
+      "bio": "Essays on financially resilient neighborhoods, street geometry, and human-scale cities.",
+      "accentLight": "#2B6A4F",
+      "accentDark": "#6FC29B",
+      "typographyStyle": "clean",
+      "topics": [
+        "urbanism"
+      ],
+      "blogrollIds": [
+        "human-transit",
+        "pedestrian-observations",
+        "macwright"
+      ],
+      "postsPerWeekAvg": 4.5
+    },
+    {
+      "id": "david-lebovitz",
+      "title": "David Lebovitz",
+      "domain": "davidlebovitz.com",
+      "feedUrl": "https://www.davidlebovitz.com/feed/",
+      "siteUrl": "https://www.davidlebovitz.com",
+      "author": "David Lebovitz",
+      "bio": "Pastry recipes, Paris market notes, and unhurried dispatches from a working kitchen.",
+      "accentLight": "#9C4221",
+      "accentDark": "#E59573",
+      "typographyStyle": "editorial",
+      "topics": [
+        "cooking",
+        "personal-essays"
+      ],
+      "blogrollIds": [
+        "smitten-kitchen",
+        "101-cookbooks"
+      ],
+      "postsPerWeekAvg": 1.1
+    },
+    {
+      "id": "digital-antiquarian",
+      "title": "The Digital Antiquarian",
+      "domain": "filfre.net",
+      "feedUrl": "https://www.filfre.net/feed/",
+      "siteUrl": "https://www.filfre.net",
+      "author": "Jimmy Maher",
+      "bio": "Deep archival histories of interactive fiction, early home computers, and game craft.",
+      "accentLight": "#6E4B78",
+      "accentDark": "#C299CF",
+      "typographyStyle": "editorial",
+      "topics": [
+        "indie-games",
+        "weird-history",
+        "books-lit"
+      ],
+      "blogrollIds": [
+        "100-rabbits",
+        "public-domain-review"
+      ],
+      "postsPerWeekAvg": 1.0
+    },
+    {
+      "id": "brandur",
+      "title": "Brandur Leach",
+      "domain": "brandur.org",
+      "feedUrl": "https://brandur.org/articles.atom",
+      "siteUrl": "https://brandur.org",
+      "author": "Brandur Leach",
+      "bio": "Thoughtful essays on Postgres, resilient software architecture, and minimalist web design.",
+      "accentLight": "#2C5E7A",
+      "accentDark": "#79B2D1",
+      "typographyStyle": "technical",
+      "topics": [
+        "indie-tech",
+        "design-type"
+      ],
+      "blogrollIds": [
+        "simon-willison",
+        "scattered-thoughts",
+        "macwright",
+        "antirez"
+      ],
+      "postsPerWeekAvg": 0.6
+    },
+    {
+      "id": "maggie-appleton",
+      "title": "Maggie Appleton",
+      "domain": "maggieappleton.com",
+      "feedUrl": "https://maggieappleton.com/rss.xml",
+      "siteUrl": "https://maggieappleton.com",
+      "author": "Maggie Appleton",
+      "bio": "Digital garden essays on visual programming, anthropology of tools, and interface craft.",
+      "accentLight": "#9A4A36",
+      "accentDark": "#DF8F7B",
+      "typographyStyle": "editorial",
+      "topics": [
+        "design-type",
+        "indie-tech",
+        "philosophy"
+      ],
+      "blogrollIds": [
+        "robin-sloan",
+        "julia-evans",
+        "frank-chimero"
+      ],
+      "postsPerWeekAvg": 0.5
+    },
+    {
+      "id": "frank-chimero",
+      "title": "Frank Chimero",
+      "domain": "frankchimero.com",
+      "feedUrl": "https://frankchimero.com/feed.xml",
+      "siteUrl": "https://frankchimero.com",
+      "author": "Frank Chimero",
+      "bio": "Reflections on graphic design, creative longevity, and making calmer things for the web.",
+      "accentLight": "#3E5F58",
+      "accentDark": "#88C4B6",
+      "typographyStyle": "editorial",
+      "topics": [
+        "design-type",
+        "personal-essays"
+      ],
+      "blogrollIds": [
+        "austin-kleon",
+        "maggie-appleton",
+        "craig-mod"
+      ],
+      "postsPerWeekAvg": 0.4
+    },
+    {
+      "id": "manton-reece",
+      "title": "Manton Reece",
+      "domain": "manton.org",
+      "feedUrl": "https://www.manton.org/feed.json",
+      "siteUrl": "https://www.manton.org",
+      "author": "Manton Reece",
+      "bio": "Indie publishing, open web standards, RSS ecosystems, and independent software.",
+      "accentLight": "#A35224",
+      "accentDark": "#E69E73",
+      "typographyStyle": "clean",
+      "topics": [
+        "indie-tech",
+        "personal-essays"
+      ],
+      "blogrollIds": [
+        "simon-willison",
+        "derek-sivers"
+      ],
+      "postsPerWeekAvg": 3.0
+    },
+    {
+      "id": "pedestrian-observations",
+      "title": "Pedestrian Observations",
+      "domain": "pedestrianobservations.com",
+      "feedUrl": "https://pedestrianobservations.com/feed/",
+      "siteUrl": "https://pedestrianobservations.com",
+      "author": "Alon Levy",
+      "bio": "Comparative transit engineering, rail construction costs, and urban density.",
+      "accentLight": "#2B6A4F",
+      "accentDark": "#6FC29B",
+      "typographyStyle": "clean",
+      "topics": [
+        "urbanism"
+      ],
+      "blogrollIds": [
+        "human-transit",
+        "strong-towns"
+      ],
+      "postsPerWeekAvg": 1.8
+    },
+    {
+      "id": "human-transit",
+      "title": "Human Transit",
+      "domain": "humantransit.org",
+      "feedUrl": "https://humantransit.org/feed",
+      "siteUrl": "https://humantransit.org",
+      "author": "Jarrett Walker",
+      "bio": "How transit geometry shapes freedom, equity, and livable neighborhoods.",
+      "accentLight": "#2F665B",
+      "accentDark": "#79BAAD",
+      "typographyStyle": "clean",
+      "topics": [
+        "urbanism"
+      ],
+      "blogrollIds": [
+        "strong-towns",
+        "pedestrian-observations",
+        "macwright"
+      ],
+      "postsPerWeekAvg": 1.4
+    },
+    {
+      "id": "smitten-kitchen",
+      "title": "Smitten Kitchen",
+      "domain": "smittenkitchen.com",
+      "feedUrl": "https://smittenkitchen.com/feed/",
+      "siteUrl": "https://smittenkitchen.com",
+      "author": "Deb Perelman",
+      "bio": "Reliable, unfussy home cooking from a tiny apartment kitchen.",
+      "accentLight": "#A8422B",
+      "accentDark": "#E88B76",
+      "typographyStyle": "editorial",
+      "topics": [
+        "cooking"
+      ],
+      "blogrollIds": [
+        "david-lebovitz",
+        "101-cookbooks"
+      ],
+      "postsPerWeekAvg": 1.5
+    },
+    {
+      "id": "101-cookbooks",
+      "title": "101 Cookbooks",
+      "domain": "101cookbooks.com",
+      "feedUrl": "https://www.101cookbooks.com/feed",
+      "siteUrl": "https://www.101cookbooks.com",
+      "author": "Heidi Swanson",
+      "bio": "Whole-ingredient seasonal recipes paired with warm daylight food photography.",
+      "accentLight": "#6E5A2E",
+      "accentDark": "#CBB378",
+      "typographyStyle": "visual",
+      "topics": [
+        "cooking",
+        "photography"
+      ],
+      "blogrollIds": [
+        "smitten-kitchen",
+        "david-lebovitz"
+      ],
+      "postsPerWeekAvg": 1.0
+    },
+    {
+      "id": "the-marginalian",
+      "title": "The Marginalian",
+      "domain": "themarginalian.org",
+      "feedUrl": "https://www.themarginalian.org/feed/",
+      "siteUrl": "https://www.themarginalian.org",
+      "author": "Maria Popova",
+      "bio": "Literary commonplace essays connecting poetry, philosophy, natural history, and art.",
+      "accentLight": "#7A4E2D",
+      "accentDark": "#D9A077",
+      "typographyStyle": "editorial",
+      "topics": [
+        "books-lit",
+        "philosophy",
+        "personal-essays"
+      ],
+      "blogrollIds": [
+        "public-domain-review",
+        "aeon-essays",
+        "craig-mod"
+      ],
+      "postsPerWeekAvg": 3.0
+    },
+    {
+      "id": "public-domain-review",
+      "title": "The Public Domain Review",
+      "domain": "publicdomainreview.org",
+      "feedUrl": "https://publicdomainreview.org/rss.xml",
+      "siteUrl": "https://publicdomainreview.org",
+      "author": "Adam Green & Contributors",
+      "bio": "Curated essays and archival visual plates celebrating curious works from history.",
+      "accentLight": "#8A5A1E",
+      "accentDark": "#DFB170",
+      "typographyStyle": "editorial",
+      "topics": [
+        "weird-history",
+        "books-lit",
+        "photography"
+      ],
+      "blogrollIds": [
+        "futility-closet",
+        "the-marginalian",
+        "kottke"
+      ],
+      "postsPerWeekAvg": 1.0
+    },
+    {
+      "id": "futility-closet",
+      "title": "Futility Closet",
+      "domain": "futilitycloset.com",
+      "feedUrl": "https://www.futilitycloset.com/feed/",
+      "siteUrl": "https://www.futilitycloset.com",
+      "author": "Greg Ross",
+      "bio": "An archive of entertaining curiosities, forgotten episodes, and lateral puzzles.",
+      "accentLight": "#7E5329",
+      "accentDark": "#D1A375",
+      "typographyStyle": "clean",
+      "topics": [
+        "weird-history"
+      ],
+      "blogrollIds": [
+        "public-domain-review",
+        "kottke",
+        "gwern"
+      ],
+      "postsPerWeekAvg": 4.0
+    },
+    {
+      "id": "bright-wall-dark-room",
+      "title": "Bright Wall/Dark Room",
+      "domain": "brightwalldarkroom.com",
+      "feedUrl": "https://www.brightwalldarkroom.com/feed/",
+      "siteUrl": "https://www.brightwalldarkroom.com",
+      "author": "Chad Perman & Writers",
+      "bio": "Personal, long-form film criticism exploring how cinema lingers in memory.",
+      "accentLight": "#6B427A",
+      "accentDark": "#C69CD6",
+      "typographyStyle": "editorial",
+      "topics": [
+        "film-music"
+      ],
+      "blogrollIds": [
+        "aquarium-drunkard",
+        "kottke"
+      ],
+      "postsPerWeekAvg": 1.2
+    },
+    {
+      "id": "aquarium-drunkard",
+      "title": "Aquarium Drunkard",
+      "domain": "aquariumdrunkard.com",
+      "feedUrl": "https://aquariumdrunkard.com/feed/",
+      "siteUrl": "https://aquariumdrunkard.com",
+      "author": "Justin Gage & Contributors",
+      "bio": "Eclectic music journal covering private-press folk, dub, jazz, and crate-digging.",
+      "accentLight": "#5A4E7A",
+      "accentDark": "#B3A6D6",
+      "typographyStyle": "editorial",
+      "topics": [
+        "film-music"
+      ],
+      "blogrollIds": [
+        "bright-wall-dark-room",
+        "kottke"
+      ],
+      "postsPerWeekAvg": 4.0
+    },
+    {
+      "id": "aeon-essays",
+      "title": "Aeon Essays",
+      "domain": "aeon.co",
+      "feedUrl": "https://aeon.co/feed.rss",
+      "siteUrl": "https://aeon.co",
+      "author": "Aeon Editors",
+      "bio": "Long-form essays in philosophy, science, ecology, and the history of ideas.",
+      "accentLight": "#4D466E",
+      "accentDark": "#A79FD1",
+      "typographyStyle": "editorial",
+      "topics": [
+        "philosophy",
+        "science-nature"
+      ],
+      "blogrollIds": [
+        "the-marginalian",
+        "gwern"
+      ],
+      "postsPerWeekAvg": 3.5
+    },
+    {
+      "id": "100-rabbits",
+      "title": "Hundred Rabbits",
+      "domain": "100r.co",
+      "feedUrl": "https://100r.co/links/rss.xml",
+      "siteUrl": "https://100r.co",
+      "author": "Devine Lu Linvega & Rekka Bellum",
+      "bio": "Off-grid permacomputing, tiny virtual machines, Uxn, and small creative tools.",
+      "accentLight": "#2E6B5C",
+      "accentDark": "#78C4B0",
+      "typographyStyle": "technical",
+      "topics": [
+        "indie-games",
+        "indie-tech"
+      ],
+      "blogrollIds": [
+        "low-tech-magazine",
+        "digital-antiquarian"
+      ],
+      "postsPerWeekAvg": 0.7
+    },
+    {
+      "id": "derek-sivers",
+      "title": "Derek Sivers",
+      "domain": "sive.rs",
+      "feedUrl": "https://sive.rs/en.atom",
+      "siteUrl": "https://sive.rs",
+      "author": "Derek Sivers",
+      "bio": "Short, distilled essays on independent living, philosophy, programming, and book notes.",
+      "accentLight": "#8B4A2B",
+      "accentDark": "#D99B78",
+      "typographyStyle": "editorial",
+      "topics": [
+        "personal-essays",
+        "philosophy",
+        "indie-tech"
+      ],
+      "blogrollIds": [
+        "craig-mod",
+        "austin-kleon",
+        "manton-reece"
+      ],
+      "postsPerWeekAvg": 0.6
+    },
+    {
+      "id": "macwright",
+      "title": "MacWright",
+      "domain": "macwright.com",
+      "feedUrl": "https://macwright.com/rss.xml",
+      "siteUrl": "https://macwright.com",
+      "author": "Tom MacWright",
+      "bio": "Notes on web architecture, cartography, cycling, and building calm independent software.",
+      "accentLight": "#2D5F73",
+      "accentDark": "#7EB6CC",
+      "typographyStyle": "technical",
+      "topics": [
+        "indie-tech",
+        "design-type",
+        "urbanism"
+      ],
+      "blogrollIds": [
+        "simon-willison",
+        "brandur",
+        "strong-towns"
+      ],
+      "postsPerWeekAvg": 1.2
+    },
+    {
+      "id": "antirez",
+      "title": "antirez",
+      "domain": "antirez.com",
+      "feedUrl": "http://antirez.com/rss",
+      "siteUrl": "http://antirez.com",
+      "author": "Salvatore Sanfilippo",
+      "bio": "Systems engineering notes, C experiments, AI reflections, and dispatches from Sicily.",
+      "accentLight": "#9E3B2B",
+      "accentDark": "#E08475",
+      "typographyStyle": "technical",
+      "topics": [
+        "indie-tech",
+        "personal-essays"
+      ],
+      "blogrollIds": [
+        "scattered-thoughts",
+        "brandur",
+        "simon-willison"
+      ],
+      "postsPerWeekAvg": 0.5
+    },
+    {
+      "id": "gwern",
+      "title": "Gwern",
+      "domain": "gwern.substack.com",
+      "feedUrl": "https://gwern.substack.com/feed",
+      "siteUrl": "https://gwern.net",
+      "author": "Gwern Branwen",
+      "bio": "Research notes on statistics, psychology, history, and unusual cultural artifacts.",
+      "accentLight": "#4F5666",
+      "accentDark": "#9EA7BA",
+      "typographyStyle": "editorial",
+      "topics": [
+        "science-nature",
+        "philosophy",
+        "weird-history"
+      ],
+      "blogrollIds": [
+        "scattered-thoughts",
+        "aeon-essays",
+        "futility-closet"
+      ],
+      "postsPerWeekAvg": 0.8
+    },
+    {
+      "id": "jim-nielsen",
+      "title": "Jim Nielsen’s Blog",
+      "domain": "blog.jim-nielsen.com",
+      "feedUrl": "https://blog.jim-nielsen.com/feed.xml",
+      "siteUrl": "https://blog.jim-nielsen.com",
+      "author": "Jim Nielsen",
+      "bio": "Web designer and developer writing about design systems, CSS, and the indie web.",
+      "accentLight": "#A33E1E",
+      "accentDark": "#E2835F",
+      "typographyStyle": "editorial",
+      "topics": [
+        "indie-tech",
+        "design-type"
+      ],
+      "blogrollIds": [
+        "brandur",
+        "julia-evans",
+        "macwright"
+      ],
+      "postsPerWeekAvg": 1.5
+    },
+    {
+      "id": "xe-iaso",
+      "title": "Xe Iaso",
+      "domain": "xeiaso.net",
+      "feedUrl": "https://xeiaso.net/blog.rss",
+      "siteUrl": "https://xeiaso.net",
+      "author": "Xe Iaso",
+      "bio": "Systems engineer writing about NixOS, security, and running internet infrastructure.",
+      "accentLight": "#2A5C82",
+      "accentDark": "#7BB3DE",
+      "typographyStyle": "technical",
+      "topics": [
+        "indie-tech"
+      ],
+      "blogrollIds": [
+        "100-rabbits",
+        "antirez",
+        "brandur"
+      ],
+      "postsPerWeekAvg": 1.2
+    },
+    {
+      "id": "drew-devault",
+      "title": "Drew DeVault’s Blog",
+      "domain": "drewdevault.com",
+      "feedUrl": "https://drewdevault.com/blog/index.xml",
+      "siteUrl": "https://drewdevault.com",
+      "author": "Drew DeVault",
+      "bio": "Open-source developer and founder writing about software freedom, protocol design, and FOSS governance.",
+      "accentLight": "#2B6A4F",
+      "accentDark": "#6FC29B",
+      "typographyStyle": "technical",
+      "topics": [
+        "indie-tech"
+      ],
+      "blogrollIds": [
+        "100-rabbits",
+        "antirez",
+        "brandur"
+      ],
+      "postsPerWeekAvg": 1.0
+    },
+    {
+      "id": "tbray",
+      "title": "ongoing by Tim Bray",
+      "domain": "tbray.org",
+      "feedUrl": "https://www.tbray.org/ongoing/ongoing.atom",
+      "siteUrl": "https://www.tbray.org",
+      "author": "Tim Bray",
+      "bio": "Veteran software engineer and writer commenting on technology, standards, and online life.",
+      "accentLight": "#6B427A",
+      "accentDark": "#C69CD6",
+      "typographyStyle": "editorial",
+      "topics": [
+        "indie-tech",
+        "personal-essays"
+      ],
+      "blogrollIds": [
+        "antirez",
+        "derek-sivers",
+        "manton-reece"
+      ],
+      "postsPerWeekAvg": 2.5
+    },
+    {
+      "id": "overreacted",
+      "title": "overreacted",
+      "domain": "overreacted.io",
+      "feedUrl": "https://overreacted.io/rss.xml",
+      "siteUrl": "https://overreacted.io",
+      "author": "Dan Abramov",
+      "bio": "Software engineer exploring JavaScript, React, and the craft of learning.",
+      "accentLight": "#6E5239",
+      "accentDark": "#CCA885",
+      "typographyStyle": "technical",
+      "topics": [
+        "indie-tech"
+      ],
+      "blogrollIds": [
+        "100-rabbits",
+        "antirez",
+        "brandur"
+      ],
+      "postsPerWeekAvg": 0.4
+    },
+    {
+      "id": "joshwcomeau",
+      "title": "Josh W. Comeau’s Blog",
+      "domain": "joshwcomeau.com",
+      "feedUrl": "https://www.joshwcomeau.com/rss.xml",
+      "siteUrl": "https://www.joshwcomeau.com",
+      "author": "Josh W. Comeau",
+      "bio": "Interactive front-end developer writing playful deep dives into CSS and React.",
+      "accentLight": "#7A4E2D",
+      "accentDark": "#D9A077",
+      "typographyStyle": "technical",
+      "topics": [
+        "indie-tech",
+        "design-type"
+      ],
+      "blogrollIds": [
+        "brandur",
+        "julia-evans",
+        "macwright"
+      ],
+      "postsPerWeekAvg": 1.0
+    },
+    {
+      "id": "russ-cox",
+      "title": "research!rsc",
+      "domain": "research.swtch.com",
+      "feedUrl": "https://research.swtch.com/feed.atom",
+      "siteUrl": "https://research.swtch.com",
+      "author": "Russ Cox",
+      "bio": "Go team engineer writing detailed essays on programming language design and systems.",
+      "accentLight": "#3B5368",
+      "accentDark": "#89A9C4",
+      "typographyStyle": "technical",
+      "topics": [
+        "indie-tech"
+      ],
+      "blogrollIds": [
+        "100-rabbits",
+        "antirez",
+        "brandur"
+      ],
+      "postsPerWeekAvg": 0.4
+    },
+    {
+      "id": "ben-kuhn",
+      "title": "Ben Kuhn’s Blog",
+      "domain": "benkuhn.net",
+      "feedUrl": "https://www.benkuhn.net/index.xml",
+      "siteUrl": "https://www.benkuhn.net",
+      "author": "Ben Kuhn",
+      "bio": "Writer and engineer on startups, effective altruism, and decision-making.",
+      "accentLight": "#8A4A6B",
+      "accentDark": "#D992B5",
+      "typographyStyle": "editorial",
+      "topics": [
+        "indie-tech",
+        "personal-essays",
+        "philosophy"
+      ],
+      "blogrollIds": [
+        "derek-sivers",
+        "antirez",
+        "maggie-appleton"
+      ],
+      "postsPerWeekAvg": 0.6
+    },
+    {
+      "id": "the-urbanist",
+      "title": "The Urbanist",
+      "domain": "theurbanist.org",
+      "feedUrl": "https://www.theurbanist.org/feed/",
+      "siteUrl": "https://www.theurbanist.org",
+      "author": "Editorial Team",
+      "bio": "Seattle-based nonprofit news outlet covering urbanism, transit, and housing.",
+      "accentLight": "#4A5A42",
+      "accentDark": "#96B08A",
+      "typographyStyle": "editorial",
+      "topics": [
+        "urbanism"
+      ],
+      "blogrollIds": [
+        "human-transit",
+        "low-tech-magazine",
+        "macwright"
+      ],
+      "postsPerWeekAvg": 3.5
+    },
+    {
+      "id": "streets-mn",
+      "title": "Streets.mn",
+      "domain": "streets.mn",
+      "feedUrl": "https://streets.mn/feed/",
+      "siteUrl": "https://streets.mn",
+      "author": "Editorial Team",
+      "bio": "Community blog about transportation, land use, and livable cities in Minnesota.",
+      "accentLight": "#8A5A1E",
+      "accentDark": "#DFB170",
+      "typographyStyle": "editorial",
+      "topics": [
+        "urbanism"
+      ],
+      "blogrollIds": [
+        "human-transit",
+        "low-tech-magazine",
+        "macwright"
+      ],
+      "postsPerWeekAvg": 2.5
+    },
+    {
+      "id": "urban-milwaukee",
+      "title": "Urban Milwaukee",
+      "domain": "urbanmilwaukee.com",
+      "feedUrl": "https://urbanmilwaukee.com/feed/",
+      "siteUrl": "https://urbanmilwaukee.com",
+      "author": "Editorial Team",
+      "bio": "Independent Milwaukee news site focused on city life, development, and policy.",
+      "accentLight": "#5A4E7A",
+      "accentDark": "#B3A6D6",
+      "typographyStyle": "editorial",
+      "topics": [
+        "urbanism"
+      ],
+      "blogrollIds": [
+        "human-transit",
+        "low-tech-magazine",
+        "macwright"
+      ],
+      "postsPerWeekAvg": 4.5
+    },
+    {
+      "id": "seattle-transit-blog",
+      "title": "Seattle Transit Blog",
+      "domain": "seattletransitblog.com",
+      "feedUrl": "https://www.seattletransitblog.com/feed/",
+      "siteUrl": "https://www.seattletransitblog.com",
+      "author": "Editorial Team",
+      "bio": "Volunteer blog analyzing Seattle-area transit, planning, and mobility.",
+      "accentLight": "#2D5F73",
+      "accentDark": "#7EB6CC",
+      "typographyStyle": "editorial",
+      "topics": [
+        "urbanism"
+      ],
+      "blogrollIds": [
+        "human-transit",
+        "low-tech-magazine",
+        "macwright"
+      ],
+      "postsPerWeekAvg": 2.0
+    },
+    {
+      "id": "raptitude",
+      "title": "Raptitude",
+      "domain": "raptitude.com",
+      "feedUrl": "https://www.raptitude.com/feed/",
+      "siteUrl": "https://www.raptitude.com",
+      "author": "David Cain",
+      "bio": "Essays about attention, habits, and living deliberately in a distracted world.",
+      "accentLight": "#8B4A2B",
+      "accentDark": "#D99B78",
+      "typographyStyle": "editorial",
+      "topics": [
+        "personal-essays",
+        "philosophy"
+      ],
+      "blogrollIds": [
+        "derek-sivers",
+        "the-marginalian",
+        "ayjay"
+      ],
+      "postsPerWeekAvg": 0.6
+    },
+    {
+      "id": "more-to-that",
+      "title": "More To That",
+      "domain": "moretothat.com",
+      "feedUrl": "https://moretothat.com/feed/",
+      "siteUrl": "https://moretothat.com",
+      "author": "Lawrence Yeo",
+      "bio": "Thoughtful essays and visual stories exploring the human condition.",
+      "accentLight": "#3E5F58",
+      "accentDark": "#88C4B6",
+      "typographyStyle": "editorial",
+      "topics": [
+        "personal-essays",
+        "philosophy"
+      ],
+      "blogrollIds": [
+        "derek-sivers",
+        "the-marginalian",
+        "ayjay"
+      ],
+      "postsPerWeekAvg": 0.5
+    },
+    {
+      "id": "escaping-flatland",
+      "title": "Escaping Flatland",
+      "domain": "henrikkarlsson.xyz",
+      "feedUrl": "https://www.henrikkarlsson.xyz/feed",
+      "siteUrl": "https://www.henrikkarlsson.xyz",
+      "author": "Henrik Karlsson",
+      "bio": "Essays on culture, family, learning, and how to live a good life.",
+      "accentLight": "#9A4A36",
+      "accentDark": "#DF8F7B",
+      "typographyStyle": "editorial",
+      "topics": [
+        "personal-essays",
+        "philosophy",
+        "books-lit"
+      ],
+      "blogrollIds": [
+        "the-marginalian",
+        "ayjay",
+        "austin-kleon"
+      ],
+      "postsPerWeekAvg": 1.2
+    },
+    {
+      "id": "ayjay",
+      "title": "A New Testament",
+      "domain": "blog.ayjay.org",
+      "feedUrl": "https://blog.ayjay.org/feed/",
+      "siteUrl": "https://blog.ayjay.org",
+      "author": "Alan Jacobs",
+      "bio": "Writer and professor sharing daily notes on books, faith, culture, and technology.",
+      "accentLight": "#2C5E7A",
+      "accentDark": "#79B2D1",
+      "typographyStyle": "editorial",
+      "topics": [
+        "books-lit",
+        "philosophy",
+        "personal-essays"
+      ],
+      "blogrollIds": [
+        "the-marginalian",
+        "escaping-flatland",
+        "austin-kleon"
+      ],
+      "postsPerWeekAvg": 3.0
+    },
+    {
+      "id": "swiss-miss",
+      "title": "Swiss Miss",
+      "domain": "swiss-miss.com",
+      "feedUrl": "https://www.swiss-miss.com/feed/",
+      "siteUrl": "https://www.swiss-miss.com",
+      "author": "Tina Roth Eisenberg",
+      "bio": "Design studio founder sharing creative finds, events, and inspiration.",
+      "accentLight": "#6E4B78",
+      "accentDark": "#C299CF",
+      "typographyStyle": "editorial",
+      "topics": [
+        "design-type",
+        "personal-essays"
+      ],
+      "blogrollIds": [
+        "austin-kleon",
+        "frank-chimero",
+        "robin-rendle"
+      ],
+      "postsPerWeekAvg": 2.5
+    },
+    {
+      "id": "tom-critchlow",
+      "title": "Tom Critchlow",
+      "domain": "tomcritchlow.com",
+      "feedUrl": "https://tomcritchlow.com/feed.xml",
+      "siteUrl": "https://tomcritchlow.com",
+      "author": "Tom Critchlow",
+      "bio": "Independent strategy consultant writing about indie consulting, writing, and the web.",
+      "accentLight": "#4F5666",
+      "accentDark": "#9EA7BA",
+      "typographyStyle": "editorial",
+      "topics": [
+        "indie-tech",
+        "design-type",
+        "personal-essays"
+      ],
+      "blogrollIds": [
+        "robin-rendle",
+        "antirez",
+        "austin-kleon"
+      ],
+      "postsPerWeekAvg": 0.8
+    },
+    {
+      "id": "robin-rendle",
+      "title": "Robin Rendle",
+      "domain": "robinrendle.com",
+      "feedUrl": "https://www.robinrendle.com/feed.xml",
+      "siteUrl": "https://www.robinrendle.com",
+      "author": "Robin Rendle",
+      "bio": "Designer and writer reflecting on typography, the web, and making software.",
+      "accentLight": "#A33E1E",
+      "accentDark": "#E2835F",
+      "typographyStyle": "editorial",
+      "topics": [
+        "design-type",
+        "personal-essays",
+        "indie-tech"
+      ],
+      "blogrollIds": [
+        "tom-critchlow",
+        "antirez",
+        "austin-kleon"
+      ],
+      "postsPerWeekAvg": 0.8
+    },
+    {
+      "id": "culture-study",
+      "title": "Culture Study",
+      "domain": "annehelen.substack.com",
+      "feedUrl": "https://annehelen.substack.com/feed",
+      "siteUrl": "https://annehelen.substack.com",
+      "author": "Anne Helen Petersen",
+      "bio": "Newsletter essays on work, culture, burnout, and modern life.",
+      "accentLight": "#2A5C82",
+      "accentDark": "#7BB3DE",
+      "typographyStyle": "editorial",
+      "topics": [
+        "personal-essays",
+        "film-music"
+      ],
+      "blogrollIds": [
+        "the-rumpus",
+        "antirez",
+        "aquarium-drunkard"
+      ],
+      "postsPerWeekAvg": 1.5
+    },
+    {
+      "id": "budget-bytes",
+      "title": "Budget Bytes",
+      "domain": "budgetbytes.com",
+      "feedUrl": "https://www.budgetbytes.com/feed/",
+      "siteUrl": "https://www.budgetbytes.com",
+      "author": "Beth Moncel",
+      "bio": "Affordable, practical recipes with clear step-by-step instructions.",
+      "accentLight": "#2B6A4F",
+      "accentDark": "#6FC29B",
+      "typographyStyle": "editorial",
+      "topics": [
+        "cooking"
+      ],
+      "blogrollIds": [
+        "101-cookbooks",
+        "david-lebovitz",
+        "robin-sloan"
+      ],
+      "postsPerWeekAvg": 1.5
+    },
+    {
+      "id": "joy-the-baker",
+      "title": "Joy the Baker",
+      "domain": "joythebaker.com",
+      "feedUrl": "https://www.joythebaker.com/feed/",
+      "siteUrl": "https://www.joythebaker.com",
+      "author": "Joy Wilson",
+      "bio": "Baking recipes and warm kitchen stories from a New Orleans baker.",
+      "accentLight": "#6B427A",
+      "accentDark": "#C69CD6",
+      "typographyStyle": "editorial",
+      "topics": [
+        "cooking",
+        "personal-essays"
+      ],
+      "blogrollIds": [
+        "david-lebovitz",
+        "full-helping",
+        "leites-culinaria"
+      ],
+      "postsPerWeekAvg": 1.0
+    },
+    {
+      "id": "perfect-loaf",
+      "title": "The Perfect Loaf",
+      "domain": "theperfectloaf.com",
+      "feedUrl": "https://www.theperfectloaf.com/feed/",
+      "siteUrl": "https://www.theperfectloaf.com",
+      "author": "Maurizio Leo",
+      "bio": "Sourdough bread baking guides, recipes, and fermentation experiments.",
+      "accentLight": "#6E5239",
+      "accentDark": "#CCA885",
+      "typographyStyle": "editorial",
+      "topics": [
+        "cooking"
+      ],
+      "blogrollIds": [
+        "101-cookbooks",
+        "david-lebovitz",
+        "robin-sloan"
+      ],
+      "postsPerWeekAvg": 1.0
+    },
+    {
+      "id": "mediterranean-dish",
+      "title": "The Mediterranean Dish",
+      "domain": "themediterraneandish.com",
+      "feedUrl": "https://www.themediterraneandish.com/feed/",
+      "siteUrl": "https://www.themediterraneandish.com",
+      "author": "Suzy Karadsheh",
+      "bio": "Fresh Mediterranean recipes rooted in family tradition.",
+      "accentLight": "#7A4E2D",
+      "accentDark": "#D9A077",
+      "typographyStyle": "editorial",
+      "topics": [
+        "cooking",
+        "photography"
+      ],
+      "blogrollIds": [
+        "101-cookbooks",
+        "first-mess",
+        "craig-mod"
+      ],
+      "postsPerWeekAvg": 1.5
+    },
+    {
+      "id": "full-helping",
+      "title": "The Full Helping",
+      "domain": "thefullhelping.com",
+      "feedUrl": "https://www.thefullhelping.com/feed/",
+      "siteUrl": "https://www.thefullhelping.com",
+      "author": "Gena Hamshaw",
+      "bio": "Plant-based recipes and thoughtful writing about food and wellbeing.",
+      "accentLight": "#3B5368",
+      "accentDark": "#89A9C4",
+      "typographyStyle": "editorial",
+      "topics": [
+        "cooking",
+        "personal-essays"
+      ],
+      "blogrollIds": [
+        "david-lebovitz",
+        "joy-the-baker",
+        "leites-culinaria"
+      ],
+      "postsPerWeekAvg": 1.2
+    },
+    {
+      "id": "first-mess",
+      "title": "The First Mess",
+      "domain": "thefirstmess.com",
+      "feedUrl": "https://www.thefirstmess.com/feed/",
+      "siteUrl": "https://www.thefirstmess.com",
+      "author": "Laura Wright",
+      "bio": "Seasonal plant-based cooking with rustic photography and simple recipes.",
+      "accentLight": "#8A4A6B",
+      "accentDark": "#D992B5",
+      "typographyStyle": "editorial",
+      "topics": [
+        "cooking",
+        "photography"
+      ],
+      "blogrollIds": [
+        "101-cookbooks",
+        "mediterranean-dish",
+        "craig-mod"
+      ],
+      "postsPerWeekAvg": 0.8
+    },
+    {
+      "id": "leites-culinaria",
+      "title": "Leite’s Culinaria",
+      "domain": "leitesculinaria.com",
+      "feedUrl": "https://www.leitesculinaria.com/feed",
+      "siteUrl": "https://www.leitesculinaria.com",
+      "author": "David Leite",
+      "bio": "Portuguese and global home cooking recipes and culinary stories.",
+      "accentLight": "#4A5A42",
+      "accentDark": "#96B08A",
+      "typographyStyle": "editorial",
+      "topics": [
+        "cooking",
+        "personal-essays"
+      ],
+      "blogrollIds": [
+        "david-lebovitz",
+        "full-helping",
+        "joy-the-baker"
+      ],
+      "postsPerWeekAvg": 1.2
+    },
+    {
+      "id": "cookie-and-kate",
+      "title": "Cookie and Kate",
+      "domain": "cookieandkate.com",
+      "feedUrl": "https://www.cookieandkate.com/feed/",
+      "siteUrl": "https://www.cookieandkate.com",
+      "author": "Kathryne Taylor",
+      "bio": "Vegetarian recipes, wholesome meals, and seasonal cooking.",
+      "accentLight": "#8A5A1E",
+      "accentDark": "#DFB170",
+      "typographyStyle": "editorial",
+      "topics": [
+        "cooking"
+      ],
+      "blogrollIds": [
+        "101-cookbooks",
+        "david-lebovitz",
+        "robin-sloan"
+      ],
+      "postsPerWeekAvg": 1.0
+    },
+    {
+      "id": "woks-of-life",
+      "title": "The Woks of Life",
+      "domain": "thewoksoflife.com",
+      "feedUrl": "https://thewoksoflife.com/feed/",
+      "siteUrl": "https://thewoksoflife.com",
+      "author": "The Leung Family",
+      "bio": "Chinese home cooking recipes and stories from a family kitchen.",
+      "accentLight": "#5A4E7A",
+      "accentDark": "#B3A6D6",
+      "typographyStyle": "editorial",
+      "topics": [
+        "cooking",
+        "personal-essays"
+      ],
+      "blogrollIds": [
+        "david-lebovitz",
+        "full-helping",
+        "joy-the-baker"
+      ],
+      "postsPerWeekAvg": 1.2
+    },
+    {
+      "id": "film-stage",
+      "title": "The Film Stage",
+      "domain": "thefilmstage.com",
+      "feedUrl": "https://thefilmstage.com/feed/",
+      "siteUrl": "https://thefilmstage.com",
+      "author": "Editorial Team",
+      "bio": "Film reviews, interviews, and festival coverage from independent critics.",
+      "accentLight": "#2D5F73",
+      "accentDark": "#7EB6CC",
+      "typographyStyle": "editorial",
+      "topics": [
+        "film-music"
+      ],
+      "blogrollIds": [
+        "aquarium-drunkard",
+        "bright-wall-dark-room",
+        "kottke"
+      ],
+      "postsPerWeekAvg": 3.5
+    },
+    {
+      "id": "roger-ebert",
+      "title": "RogerEbert.com",
+      "domain": "rogerebert.com",
+      "feedUrl": "https://www.rogerebert.com/feed",
+      "siteUrl": "https://www.rogerebert.com",
+      "author": "Editorial Team",
+      "bio": "Reviews and essays celebrating film criticism and the art of cinema.",
+      "accentLight": "#8B4A2B",
+      "accentDark": "#D99B78",
+      "typographyStyle": "editorial",
+      "topics": [
+        "film-music"
+      ],
+      "blogrollIds": [
+        "aquarium-drunkard",
+        "bright-wall-dark-room",
+        "kottke"
+      ],
+      "postsPerWeekAvg": 3.0
+    },
+    {
+      "id": "spectrum-culture",
+      "title": "Spectrum Culture",
+      "domain": "spectrumculture.com",
+      "feedUrl": "https://www.spectrumculture.com/feed/",
+      "siteUrl": "https://www.spectrumculture.com",
+      "author": "Editorial Team",
+      "bio": "Reviews and essays on film, music, books, and culture.",
+      "accentLight": "#3E5F58",
+      "accentDark": "#88C4B6",
+      "typographyStyle": "editorial",
+      "topics": [
+        "film-music",
+        "books-lit"
+      ],
+      "blogrollIds": [
+        "the-rumpus",
+        "aquarium-drunkard",
+        "austin-kleon"
+      ],
+      "postsPerWeekAvg": 3.0
+    },
+    {
+      "id": "the-rumpus",
+      "title": "The Rumpus",
+      "domain": "therumpus.net",
+      "feedUrl": "https://www.therumpus.net/feed/",
+      "siteUrl": "https://www.therumpus.net",
+      "author": "Editorial Team",
+      "bio": "Independent magazine of literature, culture, and arts commentary.",
+      "accentLight": "#9A4A36",
+      "accentDark": "#DF8F7B",
+      "typographyStyle": "editorial",
+      "topics": [
+        "books-lit",
+        "film-music",
+        "personal-essays"
+      ],
+      "blogrollIds": [
+        "austin-kleon",
+        "craig-mod",
+        "the-marginalian"
+      ],
+      "postsPerWeekAvg": 3.0
+    },
+    {
+      "id": "the-quietus",
+      "title": "The Quietus",
+      "domain": "thequietus.com",
+      "feedUrl": "https://www.thequietus.com/feed/",
+      "siteUrl": "https://www.thequietus.com",
+      "author": "Editorial Team",
+      "bio": "British music and culture magazine with irreverent, in-depth criticism.",
+      "accentLight": "#2C5E7A",
+      "accentDark": "#79B2D1",
+      "typographyStyle": "editorial",
+      "topics": [
+        "film-music"
+      ],
+      "blogrollIds": [
+        "aquarium-drunkard",
+        "bright-wall-dark-room",
+        "kottke"
+      ],
+      "postsPerWeekAvg": 3.5
+    },
+    {
+      "id": "stereogum",
+      "title": "Stereogum",
+      "domain": "stereogum.com",
+      "feedUrl": "https://www.stereogum.com/feed/",
+      "siteUrl": "https://www.stereogum.com",
+      "author": "Editorial Team",
+      "bio": "Independent music news, reviews, and commentary on new releases.",
+      "accentLight": "#6E4B78",
+      "accentDark": "#C299CF",
+      "typographyStyle": "editorial",
+      "topics": [
+        "film-music"
+      ],
+      "blogrollIds": [
+        "aquarium-drunkard",
+        "bright-wall-dark-room",
+        "kottke"
+      ],
+      "postsPerWeekAvg": 5.0
+    },
+    {
+      "id": "filmmaker-mag",
+      "title": "Filmmaker Magazine",
+      "domain": "filmmakermagazine.com",
+      "feedUrl": "https://filmmakermagazine.com/feed/",
+      "siteUrl": "https://filmmakermagazine.com",
+      "author": "Editorial Team",
+      "bio": "Independent filmmaking news, interviews, and craft focused on indie cinema.",
+      "accentLight": "#4F5666",
+      "accentDark": "#9EA7BA",
+      "typographyStyle": "editorial",
+      "topics": [
+        "film-music"
+      ],
+      "blogrollIds": [
+        "aquarium-drunkard",
+        "bright-wall-dark-room",
+        "kottke"
+      ],
+      "postsPerWeekAvg": 2.5
+    },
+    {
+      "id": "film-comment",
+      "title": "Film Comment",
+      "domain": "filmcomment.com",
+      "feedUrl": "https://www.filmcomment.com/feed/",
+      "siteUrl": "https://www.filmcomment.com",
+      "author": "Editorial Team",
+      "bio": "Film criticism and essays from the long-running cinema journal.",
+      "accentLight": "#A33E1E",
+      "accentDark": "#E2835F",
+      "typographyStyle": "editorial",
+      "topics": [
+        "film-music"
+      ],
+      "blogrollIds": [
+        "aquarium-drunkard",
+        "bright-wall-dark-room",
+        "kottke"
+      ],
+      "postsPerWeekAvg": 1.5
+    },
+    {
+      "id": "medievalists",
+      "title": "Medievalists.net",
+      "domain": "medievalists.net",
+      "feedUrl": "https://www.medievalists.net/feed/",
+      "siteUrl": "https://www.medievalists.net",
+      "author": "Editorial Team",
+      "bio": "News and articles about the Middle Ages, from Byzantium to the Vikings.",
+      "accentLight": "#2A5C82",
+      "accentDark": "#7BB3DE",
+      "typographyStyle": "editorial",
+      "topics": [
+        "weird-history",
+        "books-lit"
+      ],
+      "blogrollIds": [
+        "digital-antiquarian",
+        "public-domain-review",
+        "ilove-typography"
+      ],
+      "postsPerWeekAvg": 2.5
+    },
+    {
+      "id": "atlas-obscura",
+      "title": "Atlas Obscura",
+      "domain": "atlasobscura.com",
+      "feedUrl": "https://www.atlasobscura.com/feeds/latest",
+      "siteUrl": "https://www.atlasobscura.com",
+      "author": "Editorial Team",
+      "bio": "Stories of the world’s hidden wonders, strange places, and curious histories.",
+      "accentLight": "#2B6A4F",
+      "accentDark": "#6FC29B",
+      "typographyStyle": "editorial",
+      "topics": [
+        "weird-history",
+        "science-nature"
+      ],
+      "blogrollIds": [
+        "gwern",
+        "kottke",
+        "history-blog"
+      ],
+      "postsPerWeekAvg": 3.0
+    },
+    {
+      "id": "ilove-typography",
+      "title": "I Love Typography",
+      "domain": "ilovetypography.com",
+      "feedUrl": "https://ilovetypography.com/feed/",
+      "siteUrl": "https://ilovetypography.com",
+      "author": "John Boardley",
+      "bio": "Essays and news about typography, lettering, and the history of print.",
+      "accentLight": "#6B427A",
+      "accentDark": "#C69CD6",
+      "typographyStyle": "editorial",
+      "topics": [
+        "design-type",
+        "weird-history",
+        "books-lit"
+      ],
+      "blogrollIds": [
+        "austin-kleon",
+        "digital-antiquarian",
+        "public-domain-review"
+      ],
+      "postsPerWeekAvg": 0.5
+    },
+    {
+      "id": "design-observer",
+      "title": "Design Observer",
+      "domain": "designobserver.com",
+      "feedUrl": "https://designobserver.com/feed/",
+      "siteUrl": "https://designobserver.com",
+      "author": "Editorial Team",
+      "bio": "Independent journal of design opinion, criticism, and history.",
+      "accentLight": "#6E5239",
+      "accentDark": "#CCA885",
+      "typographyStyle": "editorial",
+      "topics": [
+        "design-type"
+      ],
+      "blogrollIds": [
+        "austin-kleon",
+        "brandur",
+        "frank-chimero"
+      ],
+      "postsPerWeekAvg": 1.5
+    },
+    {
+      "id": "a-list-apart",
+      "title": "A List Apart",
+      "domain": "alistapart.com",
+      "feedUrl": "https://alistapart.com/main/feed/",
+      "siteUrl": "https://alistapart.com",
+      "author": "Editorial Team",
+      "bio": "Established magazine about web design standards and craft.",
+      "accentLight": "#7A4E2D",
+      "accentDark": "#D9A077",
+      "typographyStyle": "editorial",
+      "topics": [
+        "design-type",
+        "indie-tech"
+      ],
+      "blogrollIds": [
+        "brandur",
+        "julia-evans",
+        "macwright"
+      ],
+      "postsPerWeekAvg": 0.3
+    },
+    {
+      "id": "zach-leat",
+      "title": "Zach Leatherman’s Blog",
+      "domain": "zachleat.com",
+      "feedUrl": "https://www.zachleat.com/web/feed/",
+      "siteUrl": "https://www.zachleat.com",
+      "author": "Zach Leatherman",
+      "bio": "Web performance engineer and font enthusiast writing about the open web.",
+      "accentLight": "#3B5368",
+      "accentDark": "#89A9C4",
+      "typographyStyle": "technical",
+      "topics": [
+        "indie-tech",
+        "design-type"
+      ],
+      "blogrollIds": [
+        "brandur",
+        "julia-evans",
+        "macwright"
+      ],
+      "postsPerWeekAvg": 0.8
+    },
+    {
+      "id": "quanta",
+      "title": "Quanta Magazine",
+      "domain": "quantamagazine.org",
+      "feedUrl": "https://www.quantamagazine.org/feed/",
+      "siteUrl": "https://www.quantamagazine.org",
+      "author": "Editorial Team",
+      "bio": "Magazine reporting on mathematics, physics, biology, and computer science.",
+      "accentLight": "#8A4A6B",
+      "accentDark": "#D992B5",
+      "typographyStyle": "editorial",
+      "topics": [
+        "science-nature"
+      ],
+      "blogrollIds": [
+        "aeon-essays",
+        "gwern",
+        "kottke"
+      ],
+      "postsPerWeekAvg": 2.5
+    },
+    {
+      "id": "nautilus",
+      "title": "Nautilus",
+      "domain": "nautil.us",
+      "feedUrl": "https://nautil.us/feed",
+      "siteUrl": "https://nautil.us",
+      "author": "Editorial Team",
+      "bio": "Science writing exploring the intersection of nature, culture, and philosophy.",
+      "accentLight": "#4A5A42",
+      "accentDark": "#96B08A",
+      "typographyStyle": "editorial",
+      "topics": [
+        "science-nature",
+        "philosophy"
+      ],
+      "blogrollIds": [
+        "aeon-essays",
+        "gwern",
+        "noema"
+      ],
+      "postsPerWeekAvg": 2.0
+    },
+    {
+      "id": "anthropocene",
+      "title": "Anthropocene Magazine",
+      "domain": "anthropocenemagazine.org",
+      "feedUrl": "https://www.anthropocenemagazine.org/feed/",
+      "siteUrl": "https://www.anthropocenemagazine.org",
+      "author": "Editorial Team",
+      "bio": "Science journalism about climate change, energy, and the human planet.",
+      "accentLight": "#8A5A1E",
+      "accentDark": "#DFB170",
+      "typographyStyle": "editorial",
+      "topics": [
+        "science-nature"
+      ],
+      "blogrollIds": [
+        "aeon-essays",
+        "gwern",
+        "kottke"
+      ],
+      "postsPerWeekAvg": 3.0
+    },
+    {
+      "id": "carbon-brief",
+      "title": "Carbon Brief",
+      "domain": "carbonbrief.org",
+      "feedUrl": "https://www.carbonbrief.org/feed/",
+      "siteUrl": "https://www.carbonbrief.org",
+      "author": "Editorial Team",
+      "bio": "Science, policy, and analysis on climate change and energy.",
+      "accentLight": "#5A4E7A",
+      "accentDark": "#B3A6D6",
+      "typographyStyle": "editorial",
+      "topics": [
+        "science-nature"
+      ],
+      "blogrollIds": [
+        "aeon-essays",
+        "gwern",
+        "kottke"
+      ],
+      "postsPerWeekAvg": 2.5
+    },
+    {
+      "id": "yale-climate",
+      "title": "Yale Climate Connections",
+      "domain": "yaleclimateconnections.org",
+      "feedUrl": "https://yaleclimateconnections.org/feed/",
+      "siteUrl": "https://yaleclimateconnections.org",
+      "author": "Editorial Team",
+      "bio": "Radio and web journalism explaining climate change and its solutions.",
+      "accentLight": "#2D5F73",
+      "accentDark": "#7EB6CC",
+      "typographyStyle": "editorial",
+      "topics": [
+        "science-nature"
+      ],
+      "blogrollIds": [
+        "aeon-essays",
+        "gwern",
+        "kottke"
+      ],
+      "postsPerWeekAvg": 2.0
+    },
+    {
+      "id": "eos",
+      "title": "Eos",
+      "domain": "eos.org",
+      "feedUrl": "https://eos.org/feed",
+      "siteUrl": "https://eos.org",
+      "author": "Editorial Team",
+      "bio": "Earth and space science news and commentary from AGU.",
+      "accentLight": "#8B4A2B",
+      "accentDark": "#D99B78",
+      "typographyStyle": "editorial",
+      "topics": [
+        "science-nature"
+      ],
+      "blogrollIds": [
+        "aeon-essays",
+        "gwern",
+        "kottke"
+      ],
+      "postsPerWeekAvg": 2.5
+    },
+    {
+      "id": "revelator",
+      "title": "The Revelator",
+      "domain": "therevelator.org",
+      "feedUrl": "https://therevelator.org/feed/",
+      "siteUrl": "https://therevelator.org",
+      "author": "Editorial Team",
+      "bio": "Environmental journalism from the Center for Biological Diversity.",
+      "accentLight": "#3E5F58",
+      "accentDark": "#88C4B6",
+      "typographyStyle": "editorial",
+      "topics": [
+        "science-nature",
+        "urbanism"
+      ],
+      "blogrollIds": [
+        "low-tech-magazine",
+        "aeon-essays",
+        "gwern"
+      ],
+      "postsPerWeekAvg": 1.0
+    },
+    {
+      "id": "lithub",
+      "title": "Literary Hub",
+      "domain": "lithub.com",
+      "feedUrl": "https://lithub.com/feed/",
+      "siteUrl": "https://lithub.com",
+      "author": "Editorial Team",
+      "bio": "Literary hub of excerpts, criticism, interviews, and book news.",
+      "accentLight": "#9A4A36",
+      "accentDark": "#DF8F7B",
+      "typographyStyle": "editorial",
+      "topics": [
+        "books-lit"
+      ],
+      "blogrollIds": [
+        "austin-kleon",
+        "craig-mod",
+        "digital-antiquarian"
+      ],
+      "postsPerWeekAvg": 4.0
+    },
+    {
+      "id": "electric-literature",
+      "title": "Electric Literature",
+      "domain": "electricliterature.com",
+      "feedUrl": "https://electricliterature.com/feed/",
+      "siteUrl": "https://electricliterature.com",
+      "author": "Editorial Team",
+      "bio": "Independent magazine publishing bold literary fiction, essays, and reviews.",
+      "accentLight": "#2C5E7A",
+      "accentDark": "#79B2D1",
+      "typographyStyle": "editorial",
+      "topics": [
+        "books-lit"
+      ],
+      "blogrollIds": [
+        "austin-kleon",
+        "craig-mod",
+        "digital-antiquarian"
+      ],
+      "postsPerWeekAvg": 3.5
+    },
+    {
+      "id": "public-books",
+      "title": "Public Books",
+      "domain": "publicbooks.org",
+      "feedUrl": "https://www.publicbooks.org/feed/",
+      "siteUrl": "https://www.publicbooks.org",
+      "author": "Editorial Team",
+      "bio": "Scholars and writers reviewing books across the humanities and social sciences.",
+      "accentLight": "#6E4B78",
+      "accentDark": "#C299CF",
+      "typographyStyle": "editorial",
+      "topics": [
+        "books-lit",
+        "philosophy",
+        "urbanism"
+      ],
+      "blogrollIds": [
+        "the-marginalian",
+        "3am-magazine",
+        "ayjay"
+      ],
+      "postsPerWeekAvg": 1.5
+    },
+    {
+      "id": "the-baffler",
+      "title": "The Baffler",
+      "domain": "thebaffler.com",
+      "feedUrl": "https://thebaffler.com/feed/",
+      "siteUrl": "https://thebaffler.com",
+      "author": "Editorial Team",
+      "bio": "Cultural criticism and essays on politics, media, and literature.",
+      "accentLight": "#4F5666",
+      "accentDark": "#9EA7BA",
+      "typographyStyle": "editorial",
+      "topics": [
+        "books-lit",
+        "philosophy"
+      ],
+      "blogrollIds": [
+        "the-marginalian",
+        "3am-magazine",
+        "ayjay"
+      ],
+      "postsPerWeekAvg": 1.5
+    },
+    {
+      "id": "strange-horizons",
+      "title": "Strange Horizons",
+      "domain": "strangehorizons.com",
+      "feedUrl": "https://strangehorizons.com/feed/",
+      "siteUrl": "https://strangehorizons.com",
+      "author": "Editorial Team",
+      "bio": "Nonprofit speculative fiction magazine publishing new stories and reviews.",
+      "accentLight": "#A33E1E",
+      "accentDark": "#E2835F",
+      "typographyStyle": "editorial",
+      "topics": [
+        "books-lit"
+      ],
+      "blogrollIds": [
+        "austin-kleon",
+        "craig-mod",
+        "digital-antiquarian"
+      ],
+      "postsPerWeekAvg": 1.5
+    },
+    {
+      "id": "paris-review",
+      "title": "The Paris Review",
+      "domain": "theparisreview.org",
+      "feedUrl": "https://www.theparisreview.org/blog/feed/",
+      "siteUrl": "https://www.theparisreview.org",
+      "author": "Editorial Team",
+      "bio": "Daily dispatches on literature, art, and the writing life.",
+      "accentLight": "#2A5C82",
+      "accentDark": "#7BB3DE",
+      "typographyStyle": "editorial",
+      "topics": [
+        "books-lit"
+      ],
+      "blogrollIds": [
+        "austin-kleon",
+        "craig-mod",
+        "digital-antiquarian"
+      ],
+      "postsPerWeekAvg": 2.0
+    },
+    {
+      "id": "rock-paper-shotgun",
+      "title": "Rock Paper Shotgun",
+      "domain": "rockpapershotgun.com",
+      "feedUrl": "https://www.rockpapershotgun.com/feed",
+      "siteUrl": "https://www.rockpapershotgun.com",
+      "author": "Editorial Team",
+      "bio": "PC games journalism covering indies, design, and player culture.",
+      "accentLight": "#2B6A4F",
+      "accentDark": "#6FC29B",
+      "typographyStyle": "editorial",
+      "topics": [
+        "indie-games",
+        "indie-tech"
+      ],
+      "blogrollIds": [
+        "100-rabbits",
+        "game-developer",
+        "gamediscoverco"
+      ],
+      "postsPerWeekAvg": 4.5
+    },
+    {
+      "id": "game-developer",
+      "title": "Game Developer",
+      "domain": "gamedeveloper.com",
+      "feedUrl": "https://www.gamedeveloper.com/rss.xml",
+      "siteUrl": "https://www.gamedeveloper.com",
+      "author": "Editorial Team",
+      "bio": "Trade publication for game developers on craft, tools, and industry.",
+      "accentLight": "#6B427A",
+      "accentDark": "#C69CD6",
+      "typographyStyle": "editorial",
+      "topics": [
+        "indie-games",
+        "indie-tech"
+      ],
+      "blogrollIds": [
+        "100-rabbits",
+        "gamediscoverco",
+        "gaming-on-linux"
+      ],
+      "postsPerWeekAvg": 4.0
+    },
+    {
+      "id": "indie-games-plus",
+      "title": "Indie Games Plus",
+      "domain": "indiegamesplus.com",
+      "feedUrl": "https://www.indiegamesplus.com/feed/",
+      "siteUrl": "https://www.indiegamesplus.com",
+      "author": "Editorial Team",
+      "bio": "Blog dedicated to indie games, experimental titles, and niche releases.",
+      "accentLight": "#6E5239",
+      "accentDark": "#CCA885",
+      "typographyStyle": "editorial",
+      "topics": [
+        "indie-games"
+      ],
+      "blogrollIds": [
+        "100-rabbits",
+        "digital-antiquarian",
+        "aftermath"
+      ],
+      "postsPerWeekAvg": 2.0
+    },
+    {
+      "id": "aftermath",
+      "title": "Aftermath",
+      "domain": "aftermath.site",
+      "feedUrl": "https://aftermath.site/feed",
+      "siteUrl": "https://aftermath.site",
+      "author": "Editorial Team",
+      "bio": "Worker-owned games and culture publication with critical, personal writing.",
+      "accentLight": "#7A4E2D",
+      "accentDark": "#D9A077",
+      "typographyStyle": "editorial",
+      "topics": [
+        "indie-games",
+        "personal-essays"
+      ],
+      "blogrollIds": [
+        "unwinnable",
+        "100-rabbits",
+        "antirez"
+      ],
+      "postsPerWeekAvg": 3.0
+    },
+    {
+      "id": "gaming-on-linux",
+      "title": "GamingOnLinux",
+      "domain": "gamingonlinux.com",
+      "feedUrl": "https://www.gamingonlinux.com/article_rss.php",
+      "siteUrl": "https://www.gamingonlinux.com",
+      "author": "Liam Dawe",
+      "bio": "News and reviews about Linux gaming, Steam Deck, and indie releases.",
+      "accentLight": "#3B5368",
+      "accentDark": "#89A9C4",
+      "typographyStyle": "editorial",
+      "topics": [
+        "indie-games",
+        "indie-tech"
+      ],
+      "blogrollIds": [
+        "100-rabbits",
+        "game-developer",
+        "gamediscoverco"
+      ],
+      "postsPerWeekAvg": 4.0
+    },
+    {
+      "id": "casual-photophile",
+      "title": "Casual Photophile",
+      "domain": "casualphotophile.com",
+      "feedUrl": "https://casualphotophile.com/feed/",
+      "siteUrl": "https://casualphotophile.com",
+      "author": "Editorial Team",
+      "bio": "Film photography reviews, camera culture, and analog community stories.",
+      "accentLight": "#8A4A6B",
+      "accentDark": "#D992B5",
+      "typographyStyle": "editorial",
+      "topics": [
+        "photography",
+        "design-type"
+      ],
+      "blogrollIds": [
+        "japan-camera-hunter",
+        "101-cookbooks",
+        "austin-kleon"
+      ],
+      "postsPerWeekAvg": 1.0
+    },
+    {
+      "id": "35mmc",
+      "title": "35mmc",
+      "domain": "35mmc.com",
+      "feedUrl": "https://www.35mmc.com/feed/",
+      "siteUrl": "https://www.35mmc.com",
+      "author": "Editorial Team",
+      "bio": "Community blog about film cameras, lenses, and personal photography.",
+      "accentLight": "#4A5A42",
+      "accentDark": "#96B08A",
+      "typographyStyle": "editorial",
+      "topics": [
+        "photography"
+      ],
+      "blogrollIds": [
+        "101-cookbooks",
+        "craig-mod",
+        "public-domain-review"
+      ],
+      "postsPerWeekAvg": 3.0
+    },
+    {
+      "id": "japan-camera-hunter",
+      "title": "Japan Camera Hunter",
+      "domain": "japancamerahunter.com",
+      "feedUrl": "https://www.japancamerahunter.com/feed/",
+      "siteUrl": "https://www.japancamerahunter.com",
+      "author": "Bellamy Hunt",
+      "bio": "Film camera culture, news, and buying guides from Tokyo.",
+      "accentLight": "#8A5A1E",
+      "accentDark": "#DFB170",
+      "typographyStyle": "editorial",
+      "topics": [
+        "photography",
+        "design-type"
+      ],
+      "blogrollIds": [
+        "casual-photophile",
+        "101-cookbooks",
+        "austin-kleon"
+      ],
+      "postsPerWeekAvg": 0.8
+    },
+    {
+      "id": "petapixel",
+      "title": "PetaPixel",
+      "domain": "petapixel.com",
+      "feedUrl": "https://petapixel.com/feed/",
+      "siteUrl": "https://petapixel.com",
+      "author": "Editorial Team",
+      "bio": "Photography news, tutorials, and gear coverage.",
+      "accentLight": "#5A4E7A",
+      "accentDark": "#B3A6D6",
+      "typographyStyle": "editorial",
+      "topics": [
+        "photography"
+      ],
+      "blogrollIds": [
+        "101-cookbooks",
+        "craig-mod",
+        "public-domain-review"
+      ],
+      "postsPerWeekAvg": 4.5
+    },
+    {
+      "id": "diy-photography",
+      "title": "DIY Photography",
+      "domain": "diyphotography.net",
+      "feedUrl": "https://www.diyphotography.net/feed/",
+      "siteUrl": "https://www.diyphotography.net",
+      "author": "Editorial Team",
+      "bio": "Creative photography tips, projects, and gear news.",
+      "accentLight": "#2D5F73",
+      "accentDark": "#7EB6CC",
+      "typographyStyle": "editorial",
+      "topics": [
+        "photography",
+        "indie-tech"
+      ],
+      "blogrollIds": [
+        "100-rabbits",
+        "101-cookbooks",
+        "antirez"
+      ],
+      "postsPerWeekAvg": 3.0
+    },
+    {
+      "id": "the-phoblographer",
+      "title": "The Phoblographer",
+      "domain": "thephoblographer.com",
+      "feedUrl": "https://www.thephoblographer.com/feed/",
+      "siteUrl": "https://www.thephoblographer.com",
+      "author": "Editorial Team",
+      "bio": "Photography gear reviews and visual culture coverage.",
+      "accentLight": "#8B4A2B",
+      "accentDark": "#D99B78",
+      "typographyStyle": "editorial",
+      "topics": [
+        "photography"
+      ],
+      "blogrollIds": [
+        "101-cookbooks",
+        "craig-mod",
+        "public-domain-review"
+      ],
+      "postsPerWeekAvg": 3.0
+    },
+    {
+      "id": "aperture",
+      "title": "Aperture",
+      "domain": "aperture.org",
+      "feedUrl": "https://aperture.org/feed/",
+      "siteUrl": "https://aperture.org",
+      "author": "Editorial Team",
+      "bio": "Photography magazine and publisher sharing essays, portfolios, and book news.",
+      "accentLight": "#3E5F58",
+      "accentDark": "#88C4B6",
+      "typographyStyle": "editorial",
+      "topics": [
+        "photography",
+        "books-lit"
+      ],
+      "blogrollIds": [
+        "craig-mod",
+        "public-domain-review",
+        "101-cookbooks"
+      ],
+      "postsPerWeekAvg": 1.0
+    },
+    {
+      "id": "the-point",
+      "title": "The Point",
+      "domain": "thepointmag.com",
+      "feedUrl": "https://thepointmag.com/feed/",
+      "siteUrl": "https://thepointmag.com",
+      "author": "Editorial Team",
+      "bio": "Essays and criticism on philosophy, culture, and everyday life.",
+      "accentLight": "#9A4A36",
+      "accentDark": "#DF8F7B",
+      "typographyStyle": "editorial",
+      "topics": [
+        "philosophy",
+        "personal-essays"
+      ],
+      "blogrollIds": [
+        "derek-sivers",
+        "the-marginalian",
+        "ayjay"
+      ],
+      "postsPerWeekAvg": 1.0
+    },
+    {
+      "id": "noema",
+      "title": "Noema",
+      "domain": "noemamag.com",
+      "feedUrl": "https://www.noemamag.com/feed/",
+      "siteUrl": "https://www.noemamag.com",
+      "author": "Editorial Team",
+      "bio": "Philosophy and culture magazine exploring the ideas shaping our world.",
+      "accentLight": "#2C5E7A",
+      "accentDark": "#79B2D1",
+      "typographyStyle": "editorial",
+      "topics": [
+        "philosophy",
+        "science-nature"
+      ],
+      "blogrollIds": [
+        "aeon-essays",
+        "gwern",
+        "nautilus"
+      ],
+      "postsPerWeekAvg": 1.5
+    },
+    {
+      "id": "3am-magazine",
+      "title": "3:AM Magazine",
+      "domain": "3ammagazine.com",
+      "feedUrl": "https://www.3ammagazine.com/3am/feed/",
+      "siteUrl": "https://www.3ammagazine.com",
+      "author": "Editorial Team",
+      "bio": "Literary and philosophical magazine with sharp cultural commentary.",
+      "accentLight": "#6E4B78",
+      "accentDark": "#C299CF",
+      "typographyStyle": "editorial",
+      "topics": [
+        "philosophy",
+        "books-lit"
+      ],
+      "blogrollIds": [
+        "the-marginalian",
+        "ayjay",
+        "escaping-flatland"
+      ],
+      "postsPerWeekAvg": 2.0
+    },
+    {
+      "id": "philosophy-now",
+      "title": "Philosophy Now",
+      "domain": "philosophynow.org",
+      "feedUrl": "https://philosophynow.org/rss",
+      "siteUrl": "https://philosophynow.org",
+      "author": "Editorial Team",
+      "bio": "Magazine bringing philosophy to everyday life through essays, interviews, and book reviews.",
+      "accentLight": "#4F5666",
+      "accentDark": "#9EA7BA",
+      "typographyStyle": "editorial",
+      "topics": [
+        "philosophy",
+        "books-lit"
+      ],
+      "blogrollIds": [
+        "the-marginalian",
+        "3am-magazine",
+        "ayjay"
+      ],
+      "postsPerWeekAvg": 1.0
+    },
+    {
+      "id": "psyche",
+      "title": "Psyche",
+      "domain": "psyche.co",
+      "feedUrl": "https://psyche.co/feed",
+      "siteUrl": "https://psyche.co",
+      "author": "Editorial Team",
+      "bio": "Ideas and essays on psychology, philosophy, and everyday life.",
+      "accentLight": "#A33E1E",
+      "accentDark": "#E2835F",
+      "typographyStyle": "editorial",
+      "topics": [
+        "philosophy",
+        "personal-essays"
+      ],
+      "blogrollIds": [
+        "derek-sivers",
+        "the-marginalian",
+        "ayjay"
+      ],
+      "postsPerWeekAvg": 2.0
+    },
+    {
+      "id": "daily-nous",
+      "title": "Daily Nous",
+      "domain": "dailynous.com",
+      "feedUrl": "https://dailynous.com/feed/",
+      "siteUrl": "https://dailynous.com",
+      "author": "Justin Weinberg",
+      "bio": "News and discussion for and about the philosophy profession.",
+      "accentLight": "#2A5C82",
+      "accentDark": "#7BB3DE",
+      "typographyStyle": "editorial",
+      "topics": [
+        "philosophy"
+      ],
+      "blogrollIds": [
+        "aeon-essays",
+        "derek-sivers",
+        "gwern"
+      ],
+      "postsPerWeekAvg": 2.0
+    },
+    {
+      "id": "hillel-wayne",
+      "title": "Hillel Wayne",
+      "domain": "hillelwayne.com",
+      "feedUrl": "https://www.hillelwayne.com/post/index.xml",
+      "siteUrl": "https://www.hillelwayne.com",
+      "author": "Hillel Wayne",
+      "bio": "Formal methods consultant writing about software correctness, testing, and engineering practice.",
+      "accentLight": "#2B6A4F",
+      "accentDark": "#6FC29B",
+      "typographyStyle": "technical",
+      "topics": [
+        "indie-tech"
+      ],
+      "blogrollIds": [
+        "100-rabbits",
+        "antirez",
+        "brandur"
+      ],
+      "postsPerWeekAvg": 1.5
+    },
+    {
+      "id": "anish-athalye",
+      "title": "Anish Athalye’s Blog",
+      "domain": "anishathalye.com",
+      "feedUrl": "https://www.anishathalye.com/feed.xml",
+      "siteUrl": "https://anishathalye.com",
+      "author": "Anish Athalye",
+      "bio": "Researcher and hacker writing about security, machine learning, and systems.",
+      "accentLight": "#6B427A",
+      "accentDark": "#C69CD6",
+      "typographyStyle": "technical",
+      "topics": [
+        "indie-tech",
+        "science-nature"
+      ],
+      "blogrollIds": [
+        "low-tech-magazine",
+        "100-rabbits",
+        "aeon-essays"
+      ],
+      "postsPerWeekAvg": 0.4
+    },
+    {
+      "id": "denver-urbanism",
+      "title": "Denver Urbanism",
+      "domain": "denverurbanism.com",
+      "feedUrl": "https://denverurbanism.com/feed/",
+      "siteUrl": "https://denverurbanism.com",
+      "author": "Editorial Team",
+      "bio": "Volunteer blog advocating for walkable neighborhoods and better transit in Denver.",
+      "accentLight": "#6E5239",
+      "accentDark": "#CCA885",
+      "typographyStyle": "editorial",
+      "topics": [
+        "urbanism"
+      ],
+      "blogrollIds": [
+        "human-transit",
+        "low-tech-magazine",
+        "macwright"
+      ],
+      "postsPerWeekAvg": 0.5
+    },
+    {
+      "id": "messy-nessy-chic",
+      "title": "Messy Nessy Chic",
+      "domain": "messynessychic.com",
+      "feedUrl": "https://www.messynessychic.com/feed/",
+      "siteUrl": "https://www.messynessychic.com",
+      "author": "Vanessa Grall",
+      "bio": "Cabinet of curiosities exploring forgotten places, vintage culture, and odd history.",
+      "accentLight": "#7A4E2D",
+      "accentDark": "#D9A077",
+      "typographyStyle": "editorial",
+      "topics": [
+        "weird-history",
+        "photography"
+      ],
+      "blogrollIds": [
+        "public-domain-review",
+        "101-cookbooks",
+        "craig-mod"
+      ],
+      "postsPerWeekAvg": 1.2
+    },
+    {
+      "id": "history-blog",
+      "title": "The History Blog",
+      "domain": "thehistoryblog.com",
+      "feedUrl": "https://www.thehistoryblog.com/feed/",
+      "siteUrl": "https://www.thehistoryblog.com",
+      "author": "Editorial Team",
+      "bio": "News and commentary on archaeology, antiquities, and historical discoveries.",
+      "accentLight": "#3B5368",
+      "accentDark": "#89A9C4",
+      "typographyStyle": "editorial",
+      "topics": [
+        "weird-history",
+        "science-nature"
+      ],
+      "blogrollIds": [
+        "gwern",
+        "kottke",
+        "atlas-obscura"
+      ],
+      "postsPerWeekAvg": 2.0
+    },
+    {
+      "id": "unwinnable",
+      "title": "Unwinnable",
+      "domain": "unwinnable.com",
+      "feedUrl": "https://unwinnable.com/feed/",
+      "siteUrl": "https://unwinnable.com",
+      "author": "Editorial Team",
+      "bio": "Independent culture zine covering games, comics, and playful media.",
+      "accentLight": "#8A4A6B",
+      "accentDark": "#D992B5",
+      "typographyStyle": "editorial",
+      "topics": [
+        "indie-games",
+        "personal-essays"
+      ],
+      "blogrollIds": [
+        "aftermath",
+        "100-rabbits",
+        "antirez"
+      ],
+      "postsPerWeekAvg": 0.8
+    },
+    {
+      "id": "hardcore-gaming-101",
+      "title": "Hardcore Gaming 101",
+      "domain": "hardcoregaming101.net",
+      "feedUrl": "https://www.hardcoregaming101.net/feed/",
+      "siteUrl": "https://www.hardcoregaming101.net",
+      "author": "Editorial Team",
+      "bio": "Deep dives into retro, obscure, and overlooked video games.",
+      "accentLight": "#4A5A42",
+      "accentDark": "#96B08A",
+      "typographyStyle": "editorial",
+      "topics": [
+        "indie-games",
+        "weird-history"
+      ],
+      "blogrollIds": [
+        "digital-antiquarian",
+        "100-rabbits",
+        "futility-closet"
+      ],
+      "postsPerWeekAvg": 1.5
+    },
+    {
+      "id": "killscreen",
+      "title": "Kill Screen",
+      "domain": "killscreen.com",
+      "feedUrl": "https://killscreen.com/feed",
+      "siteUrl": "https://killscreen.com",
+      "author": "Editorial Team",
+      "bio": "Criticism and features at the intersection of games, art, and culture.",
+      "accentLight": "#8A5A1E",
+      "accentDark": "#DFB170",
+      "typographyStyle": "editorial",
+      "topics": [
+        "indie-games",
+        "design-type"
+      ],
+      "blogrollIds": [
+        "100-rabbits",
+        "austin-kleon",
+        "brandur"
+      ],
+      "postsPerWeekAvg": 2.0
+    },
+    {
+      "id": "how-to-market-a-game",
+      "title": "How To Market A Game",
+      "domain": "howtomarketagame.com",
+      "feedUrl": "https://howtomarketagame.com/feed/",
+      "siteUrl": "https://howtomarketagame.com",
+      "author": "Chris Zukowski",
+      "bio": "Practical marketing advice for indie game developers and small studios.",
+      "accentLight": "#5A4E7A",
+      "accentDark": "#B3A6D6",
+      "typographyStyle": "editorial",
+      "topics": [
+        "indie-games",
+        "indie-tech"
+      ],
+      "blogrollIds": [
+        "100-rabbits",
+        "game-developer",
+        "gamediscoverco"
+      ],
+      "postsPerWeekAvg": 1.0
+    },
+    {
+      "id": "gamediscoverco",
+      "title": "GameDiscoverCo",
+      "domain": "newsletter.gamediscover.co",
+      "feedUrl": "https://newsletter.gamediscover.co/feed",
+      "siteUrl": "https://newsletter.gamediscover.co",
+      "author": "Simon Carless",
+      "bio": "Newsletter analyzing game discovery, storefronts, and indie sales data.",
+      "accentLight": "#2D5F73",
+      "accentDark": "#7EB6CC",
+      "typographyStyle": "technical",
+      "topics": [
+        "indie-games",
+        "indie-tech"
+      ],
+      "blogrollIds": [
+        "100-rabbits",
+        "game-developer",
+        "gaming-on-linux"
+      ],
+      "postsPerWeekAvg": 1.5
+    }
+  ],
+  "starter_articles": []
+}

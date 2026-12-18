@@ -1,0 +1,159 @@
+@font-face {
+  font-family: "Newsreader";
+  src: url("../fonts/newsreader-latin.woff2") format("woff2");
+  font-weight: 200 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Newsreader";
+  src: url("../fonts/newsreader-italic-latin.woff2") format("woff2");
+  font-weight: 200 800;
+  font-style: italic;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Inter Tight";
+  src: url("../fonts/inter-tight-latin.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("../fonts/ibm-plex-mono-400-latin.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "IBM Plex Mono";
+  src: url("../fonts/ibm-plex-mono-500-latin.woff2") format("woff2");
+  font-weight: 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+:root {
+  /* Amber Tide — Light */
+  --bg-canvas: #F4EEE3;
+  --bg-card: #FBF8F1;
+  --bg-elevated: #EFE7D9;
+  --bg-code: #EDE4D4;
+  --ink-primary: #211C16;
+  --ink-secondary: #6B6052;
+  --border-subtle: rgba(62, 44, 24, 0.12);
+  --bar-inactive: rgba(62, 44, 24, 0.16);
+  --accent: #A9502A;
+  --accent-ink: #FFF9F0;
+  --accent-soft: #F6E2D4;
+  --like: #B8333A;
+  --like-soft: #FBE6E4;
+  --state-saved: #2B6A4F;
+  --state-saved-soft: #DFEFE6;
+
+  /* Ambient glows */
+  --glow-amber: rgba(240, 170, 88, 0.34);
+  --glow-lavender: rgba(184, 166, 226, 0.26);
+  --glow-sage: rgba(150, 190, 154, 0.24);
+  --glow-rose: rgba(232, 156, 156, 0.22);
+
+  /* Glass surfaces */
+  --glass-bg: rgba(255, 251, 243, 0.66);
+  --glass-bg-strong: rgba(255, 251, 243, 0.84);
+  --glass-bg-soft: rgba(255, 250, 240, 0.44);
+  --glass-border: rgba(255, 255, 255, 0.62);
+  --glass-edge: rgba(76, 52, 28, 0.11);
+  --glass-shadow: 0 18px 48px rgba(84, 57, 28, 0.12), 0 2px 10px rgba(84, 57, 28, 0.06);
+  --glass-blur: 22px;
+  --reader-backdrop: rgba(244, 236, 223, 0.72);
+
+  --shadow-card: var(--glass-shadow);
+  --shadow-sheet: 0 -14px 44px rgba(70, 46, 22, 0.18);
+  --scrim-backdrop: rgba(36, 28, 20, 0.38);
+
+  /* Typography */
+  --font-serif: "Newsreader", "Iowan Old Style", "Charter", "Palatino Linotype", Georgia, serif;
+  --font-display: "Newsreader", "Iowan Old Style", "New York", "Charter", Georgia, serif;
+  --font-sans: "Inter Tight", system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+
+  /* Reader defaults */
+  --reader-font: var(--font-serif);
+  --reader-size: 1.0625rem;
+  --reader-line-height: 1.72;
+
+  /* Radii & Spacing */
+  --radius-card: 28px;
+  --radius-sm: 12px;
+  --radius-pill: 999px;
+
+  /* Z-index layers */
+  --z-peek: 6;
+  --z-stage: 10;
+  --z-chrome: 20;
+  --z-burst: 30;
+  --z-reader: 40;
+  --z-sheet: 55;
+  --z-popover: 65;
+  --z-toast: 80;
+
+  /* Motion */
+  --ease-calm: cubic-bezier(0.22, 1, 0.36, 1);
+  --dur-fast: 160ms;
+  --dur-mid: 260ms;
+}
+
+html[data-theme="dark"] {
+  /* Amber Tide — Warm Espresso */
+  --bg-canvas: #17130F;
+  --bg-card: #211B16;
+  --bg-elevated: #2B241D;
+  --bg-code: #1B1612;
+  --ink-primary: #F1EAE0;
+  --ink-secondary: #B3A797;
+  --border-subtle: rgba(244, 233, 220, 0.11);
+  --bar-inactive: rgba(244, 233, 220, 0.20);
+  --accent: #E8956C;
+  --accent-ink: #1A1410;
+  --accent-soft: #3A281F;
+  --like: #F07B81;
+  --like-soft: #3B2224;
+  --state-saved: #6FC29B;
+  --state-saved-soft: #1F3329;
+
+  --glow-amber: rgba(214, 132, 68, 0.22);
+  --glow-lavender: rgba(142, 118, 192, 0.16);
+  --glow-sage: rgba(98, 146, 112, 0.14);
+  --glow-rose: rgba(196, 100, 104, 0.14);
+
+  --glass-bg: rgba(39, 32, 26, 0.68);
+  --glass-bg-strong: rgba(40, 33, 27, 0.86);
+  --glass-bg-soft: rgba(48, 39, 31, 0.48);
+  --glass-border: rgba(255, 234, 208, 0.11);
+  --glass-edge: rgba(255, 234, 208, 0.09);
+  --glass-shadow: 0 20px 52px rgba(8, 6, 4, 0.52), 0 2px 10px rgba(8, 6, 4, 0.34);
+  --glass-blur: 22px;
+  --reader-backdrop: rgba(18, 14, 10, 0.70);
+
+  --shadow-card: var(--glass-shadow);
+  --shadow-sheet: 0 -14px 44px rgba(8, 6, 4, 0.62);
+  --scrim-backdrop: rgba(10, 8, 6, 0.62);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 1ms;
+    --dur-mid: 1ms;
+  }
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+}

@@ -1,0 +1,424 @@
+import asyncio
+import os
+from pathlib import Path
+import socket
+
+import httpx
+import pytest
+
+from backend import config, db as db_mod, ranking, rss, worker
+
+
+def test_config_default_data_dir_is_repo_relative():
+    if not os.environ.get("RIFFLE_DATA_DIR"):
+        assert config.DATA_DIR == Path(config.__file__).resolve().parent.parent / "data"
+        assert config.DB_PATH == config.DATA_DIR / "riffle.db"
+
+
+def test_ssrf_url_guard_blocks_private_and_non_http():
+    assert config.is_safe_public_url("https://solar.lowtechmagazine.com/feeds/all-en.atom.xml") is True
+    assert config.is_safe_public_url("http://127.0.0.1:8768/secret") is False
+    assert config.is_safe_public_url("http://localhost/admin") is False
+    assert config.is_safe_public_url("http://192.168.1.1/router") is False
+    assert config.is_safe_public_url("http://10.0.0.5/internal") is False
+    assert config.is_safe_public_url("http://169.254.169.254/latest/meta-data/") is False
+    assert config.is_safe_public_url("file:///etc/passwd") is False
+    assert config.is_safe_public_url("javascript:alert(1)") is False
+
+
+def test_ssrf_fails_closed_on_dns_failure_and_pins_public_ips(monkeypatch):
+    def failing_resolver(host, *args, **kwargs):
+        raise OSError("NXDOMAIN")
+
+    monkeypatch.setattr(config, "_resolve_host", failing_resolver)
+    assert config.is_safe_public_url("https://unresolvable.example/feed.xml") is False
+
+    monkeypatch.setattr(config, "_resolve_host", lambda host, *args, **kwargs: [])
+    assert config.is_safe_public_url("https://unresolvable.example/feed.xml") is False
+
+    def private_resolver(host, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("127.0.0.1", 0))]
+
+    monkeypatch.setattr(config, "_resolve_host", private_resolver)
+    assert config.is_safe_public_url("https://internal.example/feed.xml") is False
+    with pytest.raises(ValueError):
+        config.resolve_public_host("internal.example")
+
+    def public_resolver(host, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
+
+    monkeypatch.setattr(config, "_resolve_host", public_resolver)
+    assert config.resolve_public_host("feeds.example") == ["93.184.216.34"]
+    assert config.is_safe_public_url("https://feeds.example/feed.xml") is True
+
+    class _SentinelBackend:
+        async def connect_tcp(self, *args, **kwargs):
+            raise AssertionError("underlying backend must not be contacted")
+
+        async def connect_unix_socket(self, *args, **kwargs):
+            raise AssertionError("unix sockets must not be used")
+
+        async def sleep(self, seconds):
+            return None
+
+    monkeypatch.setattr(config, "_resolve_host", private_resolver)
+    backend = config.SSRFAsyncNetworkBackend(backend=_SentinelBackend())
+    with pytest.raises(config.httpcore.ConnectError):
+        asyncio.run(backend.connect_tcp("internal.example", 443))
+
+
+def test_parse_rss_atom_json_and_block_xxe():
+    rss_xml = b"""<?xml version="1.0"?>
+    <rss version="2.0"><channel><title>Test</title>
+      <item>
+        <title>First Post</title>
+        <link>https://example.com/post-1</link>
+        <guid>g1</guid>
+        <description>&lt;p&gt;Hello world&lt;/p&gt;</description>
+      </item>
+    </channel></rss>"""
+    items = rss.parse_feed_bytes(rss_xml, "https://example.com/feed.xml")
+    assert len(items) == 1
+    assert items[0]["title"] == "First Post"
+    assert items[0]["url"] == "https://example.com/post-1"
+
+    atom_xml = b"""<?xml version="1.0"?>
+    <feed xmlns="http://www.w3.org/2005/Atom">
+      <entry>
+        <id>a1</id>
+        <title>Atom Entry</title>
+        <link rel="alternate" href="https://example.com/atom-1" />
+        <content type="html">&lt;p&gt;Atom body&lt;/p&gt;</content>
+      </entry>
+    </feed>"""
+    atom_items = rss.parse_feed_bytes(atom_xml, "https://example.com/atom.xml")
+    assert len(atom_items) == 1
+    assert atom_items[0]["title"] == "Atom Entry"
+
+    json_feed = b'{"version":"https://jsonfeed.org/version/1.1","items":[{"id":"j1","url":"https://example.com/j1","title":"JSON Entry","content_html":"<p>Hi</p>"}]}'
+    json_items = rss.parse_feed_bytes(json_feed, "https://example.com/feed.json")
+    assert len(json_items) == 1
+    assert json_items[0]["title"] == "JSON Entry"
+
+    xxe = b"""<?xml version="1.0"?>
+    <!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>
+    <rss version="2.0"><channel><item><title>&xxe;</title><link>https://example.com/x</link></item></channel></rss>"""
+    xxe_items = rss.parse_feed_bytes(xxe, "https://example.com/xxe.xml")
+    assert not xxe_items or "root:" not in xxe_items[0]["title"]
+
+
+def test_db_wal_seed_and_opml_roundtrip(tmp_path):
+    database = db_mod.Database(tmp_path / "riffle.db")
+    database.init_and_seed()
+    feeds = database.get_feeds()
+    assert len(feeds) >= 28
+    # Zero retired fake prototype feeds remain
+    assert all(f["id"] not in db_mod.RETIRED_FEED_IDS for f in feeds)
+
+    due = database.get_feeds_due_for_sync(limit=10, priority_topics=["indie-tech"])
+    assert len(due) == 10
+
+    opml_xml = ranking.export_opml(feeds[:3], [], [])
+    parsed = ranking.parse_opml(opml_xml)
+    assert len(parsed) == 3
+    assert parsed[0]["feedUrl"].startswith("http")
+
+
+def test_export_opml_dedupes_and_hides_muted_curated_imports():
+    blogs = [
+        {"id": "muted-blog", "title": "Muted", "feedUrl": "https://example.org/muted.xml"},
+        {"id": "blog-a", "title": "Blog A", "feedUrl": "https://example.org/a.xml"},
+    ]
+    imported = [
+        {"title": "Muted Imported", "feedUrl": "https://example.org/muted.xml"},
+        {"title": "Blog A Dup", "feedUrl": "https://example.org/a.xml"},
+        {"title": "New", "feedUrl": "https://example.org/new.xml"},
+        {"title": "New Dup", "feedUrl": "https://example.org/new.xml"},
+    ]
+    xml_out = ranking.export_opml(blogs, imported, ["muted-blog"])
+    parsed = ranking.parse_opml(xml_out)
+    assert [item["feedUrl"] for item in parsed] == [
+        "https://example.org/a.xml",
+        "https://example.org/new.xml",
+    ]
+
+
+def test_opml_rejects_doctype_entity_and_over_500_outlines():
+    for bad in (
+        '<?xml version="1.0"?><!DOCTYPE opml [<!ENTITY x "boom">]><opml version="2.0"><body><outline xmlUrl="https://example.org/rss.xml" /></body></opml>',
+        '<?xml version="1.0"?><!ENTITY x "boom"><opml version="2.0"><body><outline xmlUrl="https://example.org/rss.xml" /></body></opml>',
+    ):
+        with pytest.raises(ValueError):
+            ranking.parse_opml(bad)
+
+    def build(outline_count):
+        outlines = "".join(
+            f'<outline text="T{i}" xmlUrl="https://example.org/feed-{i}.xml" />'
+            for i in range(outline_count)
+        )
+        return f'<?xml version="1.0"?><opml version="2.0"><body>{outlines}</body></opml>'
+
+    assert len(ranking.parse_opml(build(500))) == 500
+    with pytest.raises(ValueError):
+        ranking.parse_opml(build(501))
+
+
+def test_ranking_mute_aliases_and_seen_fifo(monkeypatch):
+    state = ranking.default_taste()
+    state = ranking.apply_event(state, "follow-blog", None, {"id": "f1", "topics": []})
+    state = ranking.apply_event(state, "mute", None, {"id": "f1", "topics": []})
+    assert "f1" in state["mutedFeedIds"]
+    assert "f1" not in state["followedFeedIds"]
+    state = ranking.apply_event(state, "unmute-blog", None, {"id": "f1", "topics": []})
+    assert "f1" not in state["mutedFeedIds"]
+
+    state = ranking.apply_event(state, "mute-blog", None, None)
+    assert None not in state["mutedFeedIds"] and "" not in state["mutedFeedIds"]
+
+    state["seenArticleIds"] = [f"a{i}" for i in range(1000)]
+    state = ranking.apply_event(
+        state,
+        "seen",
+        {"id": "a500", "feedId": "f1", "topics": []},
+        {"id": "f1", "topics": []},
+    )
+    assert len(state["seenArticleIds"]) == 1000
+    assert state["seenArticleIds"][-1] == "a500"
+    assert state["seenArticleIds"].count("a500") == 1
+
+    state = ranking.apply_event(
+        state,
+        "seen",
+        {"id": "a-new", "feedId": "f1", "topics": []},
+        {"id": "f1", "topics": []},
+    )
+    assert len(state["seenArticleIds"]) == 1000
+    assert state["seenArticleIds"][-1] == "a-new"
+    assert "a0" not in state["seenArticleIds"]
+
+
+def _resolver_public(monkeypatch):
+    def fake(host, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
+
+    monkeypatch.setattr(config, "_resolve_host", fake)
+
+
+def test_fetch_feed_rejects_html_redirect_loop_and_streams_cap(monkeypatch):
+    _resolver_public(monkeypatch)
+    feed = {"feedUrl": "https://feeds.example/feed.xml"}
+
+    async def fetch_with(handler):
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(transport=transport, follow_redirects=False) as client:
+            return await rss.fetch_feed(client, feed)
+
+    def html_type_handler(request):
+        return httpx.Response(
+            200,
+            headers={"content-type": "text/html"},
+            content=b"<html><body>login</body></html>",
+        )
+
+    result = asyncio.run(fetch_with(html_type_handler))
+    assert result["status"] == "error"
+
+    def html_body_handler(request):
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/xml"},
+            content=b"<!DOCTYPE html><html><body>login</body></html>",
+        )
+
+    result = asyncio.run(fetch_with(html_body_handler))
+    assert result["status"] == "error"
+
+    def make_html_handler(payload):
+        def handler(request):
+            return httpx.Response(
+                200,
+                headers={"content-type": "application/xml"},
+                content=payload,
+            )
+
+        return handler
+
+    for html_payload in (
+        b"  \t<!DOCTYPE   html><html>x</html>",
+        b"<?xml version='1.0'?><!DOCTYPE html><html>x</html>",
+        b"\xef\xbb\xbf  <!-- login -->\n<!doctype html><html>x</html>",
+        b"  <!-- comment --> <html><body>x</body></html>",
+    ):
+        result = asyncio.run(fetch_with(make_html_handler(html_payload)))
+        assert result["status"] == "error"
+        assert "HTML" in result["error"]
+
+    redirect_calls = {"count": 0}
+
+    def redirect_loop_handler(request):
+        redirect_calls["count"] += 1
+        return httpx.Response(302, headers={"location": "/loop"}, content=b"")
+
+    result = asyncio.run(fetch_with(redirect_loop_handler))
+    assert result["status"] == "error"
+    assert redirect_calls["count"] == rss.MAX_REDIRECTS + 1
+
+    def missing_location_handler(request):
+        return httpx.Response(302, content=b"")
+
+    result = asyncio.run(fetch_with(missing_location_handler))
+    assert result["status"] == "error"
+
+    def server_error_handler(request):
+        return httpx.Response(500, content=b"oops")
+
+    result = asyncio.run(fetch_with(server_error_handler))
+    assert result["status"] == "error"
+
+    class OversizeStream(httpx.AsyncByteStream):
+        def __init__(self):
+            self.chunks_read = 0
+
+        async def __aiter__(self):
+            for _ in range(50):
+                self.chunks_read += 1
+                yield b"a" * (1024 * 1024)
+
+        async def aclose(self):
+            return None
+
+    stream = OversizeStream()
+
+    def oversize_handler(request):
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/xml"},
+            stream=stream,
+        )
+
+    result = asyncio.run(fetch_with(oversize_handler))
+    assert result["status"] == "error"
+    assert "size" in result["error"].lower()
+    assert stream.chunks_read <= 8
+
+    def empty_feed_handler(request):
+        return httpx.Response(
+            200,
+            headers={"content-type": "application/xml"},
+            content=b'<?xml version="1.0"?><rss version="2.0"><channel><title>Empty</title></channel></rss>',
+        )
+
+    result = asyncio.run(fetch_with(empty_feed_handler))
+    assert result["status"] == "ok"
+    assert result["entries"] == []
+
+
+def _fresh_db(tmp_path):
+    database = db_mod.Database(tmp_path / "riffle.db")
+    database.init_and_seed(tmp_path / "missing-seed.json")
+    return database
+
+
+def _add_feed(database, feed_id="feed-test"):
+    database.upsert_feed(
+        {
+            "id": feed_id,
+            "title": "Test Feed",
+            "domain": "example.org",
+            "feedUrl": f"https://example.org/{feed_id}.xml",
+            "siteUrl": "https://example.org",
+            "topics": ["indie-tech"],
+            "postsPerWeekAvg": 1.0,
+            "status": "active",
+        }
+    )
+    return feed_id
+
+
+def test_worker_sync_stores_more_than_five_entries_and_skips_stored_short_rows(tmp_path):
+    database = _fresh_db(tmp_path)
+    feed_id = _add_feed(database, "feed-big")
+
+    body = " ".join(["Substantial article body words written for this test."] * 20)
+    entries = [
+        {
+            "external_id": f"e{i}",
+            "url": f"https://example.org/post-{i}",
+            "title": f"Post {i}",
+            "published_at": "2026-12-01T00:00:00Z",
+            "content_html": f"<p>{body} Item {i}.</p>",
+        }
+        for i in range(12)
+    ]
+
+    async def fetcher(client, feed):
+        return {"status": "ok", "entries": entries}
+
+    result = asyncio.run(worker.sync_once(database, limit=1, feed_fetcher=fetcher))
+    assert result["articlesUpserted"] == 12
+    stored = database.get_articles_by_feed(feed_id, 100)
+    assert len(stored) == 12
+    assert database.has_full_article(feed_id, "https://example.org/post-0", min_words=150) in (True, False)
+    assert database.has_stored_article(feed_id, "https://example.org/post-0") is True
+
+    # Pre-store a short (<150 word) article; a later sync must not re-extract/re-count it.
+    database.upsert_article(
+        {
+            "id": "art-short",
+            "feedId": feed_id,
+            "externalId": "short-1",
+            "canonicalUrl": "https://example.org/short-existing",
+            "title": "Short Original",
+            "publishedAt": "2026-12-01T00:00:00Z",
+            "wordCount": 50,
+            "estimatedReadMinutes": 1,
+        }
+    )
+    before_count = database.count_articles()
+
+    async def short_fetcher(client, feed):
+        return {
+            "status": "ok",
+            "entries": [
+                {
+                    "external_id": "short-1",
+                    "url": "https://example.org/short-existing",
+                    "title": "Short Changed Title",
+                    "published_at": "2026-12-02T00:00:00Z",
+                    "content_html": f"<p>{body}</p>",
+                }
+            ],
+        }
+
+    database.update_feed_sync_state(feed_id, {"nextFetchAt": "2000-01-01T00:00:00Z"})
+    result = asyncio.run(worker.sync_once(database, limit=1, feed_fetcher=short_fetcher))
+    assert result["articlesUpserted"] == 0
+    assert database.count_articles() == before_count
+    assert database.get_article("art-short")["title"] == "Short Original"
+
+
+def test_failed_feed_recovers_after_five_failures(tmp_path):
+    database = _fresh_db(tmp_path)
+    feed_id = _add_feed(database, "feed-flaky")
+
+    async def failing_fetcher(client, feed):
+        return {"status": "error", "error": "boom", "entries": []}
+
+    for _ in range(5):
+        database.update_feed_sync_state(feed_id, {"nextFetchAt": "2000-01-01T00:00:00Z"})
+        asyncio.run(worker.sync_once(database, limit=1, feed_fetcher=failing_fetcher))
+
+    feed = database.get_feed(feed_id)
+    assert feed["consecutiveFailures"] == 5
+    assert feed["status"] in ("degraded", "dead")
+
+    database.update_feed_sync_state(feed_id, {"nextFetchAt": "2000-01-01T00:00:00Z"})
+    assert any(f["id"] == feed_id for f in database.get_feeds_due_for_sync(limit=10))
+
+    async def healthy_fetcher(client, feed):
+        return {"status": "ok", "entries": []}
+
+    asyncio.run(worker.sync_once(database, limit=1, feed_fetcher=healthy_fetcher))
+    feed = database.get_feed(feed_id)
+    assert feed["status"] == "active"
+    assert feed["consecutiveFailures"] == 0

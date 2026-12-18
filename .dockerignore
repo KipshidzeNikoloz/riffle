@@ -1,0 +1,19 @@
+# Keep the Docker build context lean and free of local state/secrets
+.git
+.gitignore
+.dockerignore
+data/
+*.db
+*.db-shm
+*.db-wal
+.env
+.env.*
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.playwright-mcp/
+.venv/
+venv/
+docs/
+tests/
+README.md

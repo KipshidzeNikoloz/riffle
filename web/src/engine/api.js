@@ -1,0 +1,419 @@
+const CACHE_KEYS = {
+  bootstrap: 'riffle_cache_bootstrap_v1',
+  deckPrefix: 'riffle_cache_deck_v1:',
+  deckLatest: 'riffle_cache_deck_latest_v1',
+  saved: 'riffle_cache_saved_v1',
+  taste: 'riffle_cache_taste_v1',
+  pendingEvents: 'riffle_offline_events_v1',
+  offlineTaste: 'riffle_offline_taste_v1'
+};
+
+function readCache(key, fallback = null) {
+  try {
+    const raw = localStorage.getItem(key);
+    return raw ? JSON.parse(raw) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function isQuotaError(err) {
+  if (!err) return false;
+  return (
+    err.name === 'QuotaExceededError' ||
+    err.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    err.code === 22 ||
+    err.code === 1014
+  );
+}
+
+function writeCache(key, value) {
+  let raw;
+  try {
+    raw = JSON.stringify(value);
+  } catch {
+    return false;
+  }
+  try {
+    localStorage.setItem(key, raw);
+    return true;
+  } catch (err) {
+    if (!isQuotaError(err)) return false;
+    // Evict the oldest deck caches one at a time and retry after each removal.
+    const keys = [];
+    try {
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i);
+        if (k && k.startsWith(CACHE_KEYS.deckPrefix) && k !== key) keys.push(k);
+      }
+    } catch {}
+    for (const k of keys) {
+      try {
+        localStorage.removeItem(k);
+      } catch {}
+      try {
+        localStorage.setItem(key, raw);
+        return true;
+      } catch (retryErr) {
+        if (!isQuotaError(retryErr)) return false;
+      }
+    }
+    try {
+      localStorage.setItem(key, raw);
+      return true;
+    } catch {
+      console.warn('Riffle cache write skipped: localStorage quota exceeded');
+      return false;
+    }
+  }
+}
+
+function leanDeckPayload(data) {
+  if (!data || typeof data !== 'object') return data;
+  const stripCard = (card) => {
+    if (!card || typeof card !== 'object') return card;
+    if (!('readerHtml' in card) && !('slides' in card)) return card;
+    const { readerHtml, slides, ...rest } = card;
+    return rest;
+  };
+  if (Array.isArray(data)) return data.map(stripCard);
+  const copy = { ...data };
+  for (const field of ['cards', 'articles', 'items']) {
+    if (Array.isArray(copy[field])) copy[field] = copy[field].map(stripCard);
+  }
+  return copy;
+}
+
+async function requestJson(url, options = {}) {
+  const providedHeaders = options.headers || {};
+  const hasContentType = Object.keys(providedHeaders).some(
+    (k) => k.toLowerCase() === 'content-type'
+  );
+  const headers = {
+    Accept: 'application/json',
+    ...(options.body && typeof options.body === 'string' && !hasContentType
+      ? { 'Content-Type': 'application/json' }
+      : {}),
+    ...providedHeaders
+  };
+  const res = await fetch(url, {
+    credentials: 'same-origin',
+    ...options,
+    headers
+  });
+
+  if (!res.ok) {
+    const err = new Error(`HTTP ${res.status} for ${url}`);
+    err.status = res.status;
+    try {
+      err.payload = await res.json();
+    } catch {
+      err.payload = null;
+    }
+    throw err;
+  }
+
+  if (res.status === 204) return null;
+  return res.json();
+}
+
+function isNetworkOrServerFailure(err) {
+  return !err?.status || err.status >= 500;
+}
+
+function deckCacheKey(mode = 'for-you', blogId = null) {
+  return `${CACHE_KEYS.deckPrefix}${mode || 'for-you'}:${blogId || 'all'}`;
+}
+
+function filterSavedItems(items, filter) {
+  if (!Array.isArray(items)) return [];
+  if (filter === 'quick') {
+    return items.filter((item) => {
+      const mins = Number(item?.estimatedReadMinutes ?? item?.snapshot?.estimatedReadMinutes ?? 3);
+      return mins < 5;
+    });
+  }
+  if (filter === 'deep') {
+    return items.filter((item) => {
+      const mins = Number(item?.estimatedReadMinutes ?? item?.snapshot?.estimatedReadMinutes ?? 3);
+      return mins >= 5;
+    });
+  }
+  return items;
+}
+
+export async function getBootstrap() {
+  try {
+    const data = await requestJson('/api/bootstrap');
+    writeCache(CACHE_KEYS.bootstrap, data);
+    if (data?.taste || data?.profile) {
+      writeCache(CACHE_KEYS.taste, data.taste || data.profile);
+    }
+    return data;
+  } catch (err) {
+    if (isNetworkOrServerFailure(err)) {
+      const cached = readCache(CACHE_KEYS.bootstrap);
+      if (cached) return { ...cached, offline: true };
+    }
+    throw err;
+  }
+}
+
+export async function getDeck({ mode = 'for-you', blogId = null } = {}) {
+  const params = new URLSearchParams();
+  if (mode) params.set('mode', mode);
+  if (blogId) params.set('blogId', blogId);
+  const query = params.toString();
+  const url = query ? `/api/deck?${query}` : '/api/deck';
+  const key = deckCacheKey(mode, blogId);
+
+  try {
+    const data = await requestJson(url);
+    if (writeCache(key, leanDeckPayload(data)) && !blogId && mode === 'for-you') {
+      // Lean cache is stored under the keyed entry; drop the old duplicate full payload.
+      try {
+        localStorage.removeItem(CACHE_KEYS.deckLatest);
+      } catch {}
+    }
+    return data;
+  } catch (err) {
+    if (isNetworkOrServerFailure(err)) {
+      const cached = readCache(key) || (!blogId && mode === 'for-you' ? readCache(CACHE_KEYS.deckLatest) : null);
+      if (cached) return { ...cached, offline: true };
+    }
+    throw err;
+  }
+}
+
+export async function getArticle(articleId) {
+  if (!articleId) return null;
+  return requestJson(`/api/articles/${encodeURIComponent(articleId)}`);
+}
+
+export async function searchArticles(query) {
+  const q = String(query || '').trim();
+  if (!q) return { query: '', results: [] };
+  return requestJson(`/api/search?q=${encodeURIComponent(q)}`);
+}
+
+const MAX_EVENT_BATCH = 50;
+
+export async function flushPendingEvents() {
+  let flushed = 0;
+  let guard = 0;
+  while (guard < 1000) {
+    guard += 1;
+    const queue = readCache(CACHE_KEYS.pendingEvents, []);
+    if (!Array.isArray(queue) || queue.length === 0) return { ok: true, flushed };
+    const batch = queue.slice(0, MAX_EVENT_BATCH);
+    try {
+      await requestJson('/api/events', {
+        method: 'POST',
+        body: JSON.stringify({ events: batch })
+      });
+      const fresh = readCache(CACHE_KEYS.pendingEvents, []);
+      writeCache(CACHE_KEYS.pendingEvents, Array.isArray(fresh) ? fresh.slice(batch.length) : []);
+      flushed += batch.length;
+    } catch (err) {
+      if (isNetworkOrServerFailure(err)) {
+        return { ok: false, offline: true, flushed };
+      }
+      // 4xx: drop the bad queued event(s) instead of poisoning the queue forever
+      if (batch.length > 1) {
+        let processed = 0;
+        for (const ev of batch) {
+          try {
+            await requestJson('/api/events', {
+              method: 'POST',
+              body: JSON.stringify({ events: [ev] })
+            });
+            flushed += 1;
+            processed += 1;
+          } catch (inner) {
+            if (isNetworkOrServerFailure(inner)) {
+              const fresh = readCache(CACHE_KEYS.pendingEvents, []);
+              writeCache(CACHE_KEYS.pendingEvents, Array.isArray(fresh) ? fresh.slice(processed) : []);
+              return { ok: false, offline: true, flushed };
+            }
+            processed += 1;
+          }
+        }
+        const fresh = readCache(CACHE_KEYS.pendingEvents, []);
+        writeCache(CACHE_KEYS.pendingEvents, Array.isArray(fresh) ? fresh.slice(processed) : []);
+      } else {
+        const fresh = readCache(CACHE_KEYS.pendingEvents, []);
+        writeCache(CACHE_KEYS.pendingEvents, Array.isArray(fresh) ? fresh.slice(1) : []);
+      }
+    }
+  }
+  return { ok: true, flushed };
+}
+
+function enqueueOfflineTastePatch(patch) {
+  const queue = readCache(CACHE_KEYS.offlineTaste, []);
+  const next = Array.isArray(queue) ? [...queue, patch] : [patch];
+  writeCache(CACHE_KEYS.offlineTaste, next.slice(-50));
+}
+
+export async function flushOfflineTaste() {
+  let flushed = 0;
+  let guard = 0;
+  while (guard < 1000) {
+    guard += 1;
+    const queue = readCache(CACHE_KEYS.offlineTaste, []);
+    if (!Array.isArray(queue) || queue.length === 0) return { ok: true, flushed };
+    const patch = queue[0];
+    try {
+      const res = await requestJson('/api/taste', {
+        method: 'PUT',
+        body: JSON.stringify(patch)
+      });
+      if (res && typeof res === 'object') {
+        writeCache(CACHE_KEYS.taste, res.taste || res.profile || res);
+      }
+      const fresh = readCache(CACHE_KEYS.offlineTaste, []);
+      writeCache(CACHE_KEYS.offlineTaste, Array.isArray(fresh) ? fresh.slice(1) : []);
+      flushed += 1;
+    } catch (err) {
+      if (isNetworkOrServerFailure(err)) return { ok: false, offline: true, flushed };
+      // 4xx: drop invalid patch rather than retrying forever
+      const fresh = readCache(CACHE_KEYS.offlineTaste, []);
+      writeCache(CACHE_KEYS.offlineTaste, Array.isArray(fresh) ? fresh.slice(1) : []);
+    }
+  }
+  return { ok: true, flushed };
+}
+
+export function hasPendingOfflineChanges() {
+  const events = readCache(CACHE_KEYS.pendingEvents, []);
+  const taste = readCache(CACHE_KEYS.offlineTaste, []);
+  return (
+    (Array.isArray(events) && events.length > 0) ||
+    (Array.isArray(taste) && taste.length > 0)
+  );
+}
+
+export async function flushOfflineQueues() {
+  const taste = await flushOfflineTaste().catch(() => ({ ok: false, offline: true }));
+  const events = await flushPendingEvents().catch(() => ({ ok: false, offline: true }));
+  return { ok: Boolean(taste.ok && events.ok), taste, events };
+}
+
+export async function postEvent({ articleId = null, feedId = null, signal, meta = null }) {
+  if (!signal) return null;
+  const payload = {
+    articleId,
+    feedId,
+    signal,
+    ...(meta ? { meta } : {}),
+    timestamp: new Date().toISOString()
+  };
+
+  try {
+    const res = await requestJson('/api/events', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+    flushPendingEvents().catch(() => {});
+    flushOfflineTaste().catch(() => {});
+    return res;
+  } catch (err) {
+    if (isNetworkOrServerFailure(err)) {
+      const queue = readCache(CACHE_KEYS.pendingEvents, []);
+      const next = Array.isArray(queue) ? [...queue.slice(-99), payload] : [payload];
+      writeCache(CACHE_KEYS.pendingEvents, next);
+      return { ok: false, offline: true };
+    }
+    throw err;
+  }
+}
+
+export async function putTaste(patch) {
+  const cachedTaste = readCache(CACHE_KEYS.taste, {});
+  writeCache(CACHE_KEYS.taste, { ...cachedTaste, ...patch });
+
+  const pendingBefore = readCache(CACHE_KEYS.offlineTaste, []);
+  if (Array.isArray(pendingBefore) && pendingBefore.length > 0) {
+    // Preserve ordering: queue this patch behind older unsynced patches and replay in order.
+    enqueueOfflineTastePatch(patch);
+    const flushed = await flushOfflineTaste();
+    return { ...cachedTaste, ...patch, ...(flushed.ok ? {} : { offline: true }) };
+  }
+
+  try {
+    const res = await requestJson('/api/taste', {
+      method: 'PUT',
+      body: JSON.stringify(patch)
+    });
+    if (res && typeof res === 'object') {
+      writeCache(CACHE_KEYS.taste, res.taste || res.profile || res);
+    }
+    return res;
+  } catch (err) {
+    if (isNetworkOrServerFailure(err)) {
+      enqueueOfflineTastePatch(patch);
+      return { ...cachedTaste, ...patch, offline: true };
+    }
+    throw err;
+  }
+}
+
+export async function getSaved(filter = 'all') {
+  const params = new URLSearchParams();
+  if (filter && filter !== 'all') params.set('filter', filter);
+  const query = params.toString();
+  const url = query ? `/api/saved?${query}` : '/api/saved';
+
+  try {
+    const data = await requestJson(url);
+    if (!filter || filter === 'all') {
+      writeCache(CACHE_KEYS.saved, data);
+    }
+    return data;
+  } catch (err) {
+    if (isNetworkOrServerFailure(err)) {
+      const cached = readCache(CACHE_KEYS.saved);
+      if (cached) {
+        const rawItems = Array.isArray(cached) ? cached : cached.items || cached.articles || [];
+        const filtered = filterSavedItems(rawItems, filter);
+        return Array.isArray(cached)
+          ? filtered
+          : { ...cached, items: filtered, articles: filtered, offline: true };
+      }
+    }
+    throw err;
+  }
+}
+
+export async function importOpml(xml) {
+  return requestJson('/api/opml/import', {
+    method: 'POST',
+    body: JSON.stringify({ xml })
+  });
+}
+
+export function exportOpmlUrl() {
+  return '/api/opml/export';
+}
+
+export async function getStatus() {
+  try {
+    return await requestJson('/api/status');
+  } catch (err) {
+    if (isNetworkOrServerFailure(err)) {
+      return { status: 'offline', offline: true };
+    }
+    throw err;
+  }
+}
+
+export async function triggerRefresh() {
+  return requestJson('/api/sync/refresh', {
+    method: 'POST',
+    body: JSON.stringify({})
+  });
+}
+
+export function getCachedTasteFallback() {
+  return readCache(CACHE_KEYS.taste, null);
+}

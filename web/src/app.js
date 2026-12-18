@@ -1,0 +1,4739 @@
+import {
+  getBootstrap,
+  getDeck,
+  getArticle,
+  postEvent,
+  putTaste,
+  getSaved,
+  importOpml,
+  exportOpmlUrl,
+  getStatus,
+  triggerRefresh,
+  getCachedTasteFallback,
+  flushPendingEvents,
+  flushOfflineTaste,
+  hasPendingOfflineChanges,
+  searchArticles
+} from './engine/api.js';
+import { paginateArticle } from './engine/paginator.js';
+import { attachGestures } from './ui/gestures.js';
+import { icon } from './ui/icons.js';
+
+const appEl = document.getElementById('app');
+const toastRegion = document.getElementById('toast-region');
+const opmlFileInput = document.getElementById('opml-file-input');
+
+// Persistent root containers (never wiped wholesale during normal use)
+appEl.innerHTML = `
+  <div id="view-onboarding"></div>
+  <div id="view-stream" hidden></div>
+  <div id="overlay-reader"></div>
+  <div id="overlay-sheet"></div>
+  <div id="sr-announcer" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+`;
+
+const onboardingMount = document.getElementById('view-onboarding');
+const streamMount = document.getElementById('view-stream');
+const readerMount = document.getElementById('overlay-reader');
+const sheetMount = document.getElementById('overlay-sheet');
+const srAnnouncer = document.getElementById('sr-announcer');
+
+const DEFAULT_TOPICS = [
+  { id: 'indie-tech', label: 'Indie Tech' },
+  { id: 'urbanism', label: 'Urbanism' },
+  { id: 'personal-essays', label: 'Personal Essays' },
+  { id: 'cooking', label: 'Cooking' },
+  { id: 'film-music', label: 'Film & Music' },
+  { id: 'weird-history', label: 'Weird History' },
+  { id: 'design-type', label: 'Design & Type' },
+  { id: 'science-nature', label: 'Science & Nature' },
+  { id: 'books-lit', label: 'Books & Lit' },
+  { id: 'indie-games', label: 'Indie Games' },
+  { id: 'photography', label: 'Photography' },
+  { id: 'philosophy', label: 'Philosophy' }
+];
+
+const LOCAL_STATE_KEY = 'riffle_web_taste_v1';
+
+function createDefaultTaste() {
+  return {
+    onboardingComplete: false,
+    theme: 'light',
+    readerPrefs: {
+      fontFamily: 'serif',
+      fontSize: 'md'
+    },
+    selectedTopics: ['indie-tech', 'urbanism', 'personal-essays'],
+    followedFeedIds: [],
+    mutedFeedIds: [],
+    likedIds: [],
+    savedIds: [],
+    importedFeeds: [],
+    dials: {
+      explorationRatio: 0.25,
+      lengthPreference: 'balanced'
+    }
+  };
+}
+
+function normalizeTaste(raw) {
+  const base = createDefaultTaste();
+  if (!raw || typeof raw !== 'object') return base;
+  const exp = Number(raw.dials?.explorationRatio);
+  return {
+    onboardingComplete: Boolean(raw.onboardingComplete),
+    theme: raw.theme === 'dark' ? 'dark' : 'light',
+    readerPrefs: {
+      fontFamily: ['serif', 'sans', 'mono'].includes(raw.readerPrefs?.fontFamily)
+        ? raw.readerPrefs.fontFamily
+        : base.readerPrefs.fontFamily,
+      fontSize: ['sm', 'md', 'lg'].includes(raw.readerPrefs?.fontSize)
+        ? raw.readerPrefs.fontSize
+        : base.readerPrefs.fontSize
+    },
+    selectedTopics: Array.isArray(raw.selectedTopics) ? raw.selectedTopics : base.selectedTopics,
+    followedFeedIds: Array.isArray(raw.followedFeedIds) ? raw.followedFeedIds : [],
+    mutedFeedIds: Array.isArray(raw.mutedFeedIds) ? raw.mutedFeedIds : [],
+    likedIds: Array.isArray(raw.likedIds) ? raw.likedIds : [],
+    savedIds: Array.isArray(raw.savedIds) ? raw.savedIds : [],
+    importedFeeds: Array.isArray(raw.importedFeeds) ? raw.importedFeeds : [],
+    dials: {
+      explorationRatio: Number.isFinite(exp) ? Math.max(0.1, Math.min(0.5, exp)) : base.dials.explorationRatio,
+      lengthPreference: ['quick', 'balanced', 'deep'].includes(raw.dials?.lengthPreference)
+        ? raw.dials.lengthPreference
+        : base.dials.lengthPreference
+    }
+  };
+}
+
+function loadLocalTaste() {
+  try {
+    const raw = localStorage.getItem(LOCAL_STATE_KEY);
+    if (raw) return normalizeTaste(JSON.parse(raw));
+  } catch {}
+  return normalizeTaste(getCachedTasteFallback());
+}
+
+function saveLocalTaste(next) {
+  try {
+    localStorage.setItem(LOCAL_STATE_KEY, JSON.stringify(next));
+  } catch {}
+}
+
+// Application State
+let state = loadLocalTaste();
+let topics = [...DEFAULT_TOPICS];
+const blogById = new Map();
+const articleById = new Map();
+const slideCache = new Map();
+const failedImageIds = new Set();
+
+let streamMode = 'for-you'; // 'for-you' | 'following'
+let scopedBlogId = null;
+const blogHistoryStack = [];
+const streamCache = {
+  'for-you': null,
+  following: null
+};
+
+let deck = [];
+let blogRelatedBlogs = [];
+let starterBlogs = [];
+let deckLoading = false;
+let isOffline = false;
+let postIndex = 0;
+let slideIndex = 0;
+let followingPickerOpen = false;
+
+let heroEnteredAt = performance.now();
+let heroDwellPausedAt = null;
+const sessionEmitted = new Map(); // articleId -> Set(signal)
+const dismissedSessionIds = new Set();
+const pendingSeenRequests = new Set();
+let endOfDeckFetchInFlight = false;
+
+// Overlays
+let readerState = null; // { articleId, resumeAnchorId, openedAt, loading }
+let aaPopoverOpen = false;
+let savedShelfOpen = false;
+let savedFilter = 'all';
+let savedItemsList = [];
+let savedLoading = false;
+let tuneDrawerOpen = false;
+let moreSheetArticleId = null;
+let searchOpen = false;
+let searchQuery = '';
+let searchResults = [];
+let searchLoading = false;
+let searchError = '';
+let searchDebounceTimer = null;
+let searchRequestToken = 0;
+let readerHeadings = [];
+
+// Status & Refresh Polling
+let syncStatus = {
+  status: 'idle',
+  cachedDeckCount: 0,
+  lastCompletedAt: null,
+  activeJob: null
+};
+let statusPollTimer = null;
+let firstBootPollTimer = null;
+let firstBootStartedAt = performance.now();
+let firstBootLastCheckedCompleted = -1;
+let firstBootPollCount = 0;
+let refreshInProgress = false;
+let refreshStartedAt = 0;
+let pollObservedSyncing = false;
+let pendingRefreshDeckReload = false;
+let tuneOpenToken = 0;
+
+const GESTURE_CUE_KEY = 'riffle_gesture_cue_dismissed_v1';
+let gestureCueDismissed = (() => {
+  try {
+    return localStorage.getItem(GESTURE_CUE_KEY) === '1';
+  } catch {
+    return false;
+  }
+})();
+
+let toastTimer = null;
+let undoHandler = null;
+let lastFocusedEl = null;
+let lastFocusedDescriptor = null;
+let pendingAnim = null;
+let ignoreNextHistoryPopstate = false;
+let suppressHistoryBackOnClose = false;
+
+function esc(str = '') {
+  return String(str == null ? '' : str)
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+function safeHttpUrl(raw) {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.href;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
+function safeMediaUrl(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('data:image/')) return trimmed;
+  if (trimmed.startsWith('/')) return trimmed;
+  return safeHttpUrl(trimmed) || '';
+}
+
+function decodeHtmlEntities(str = '') {
+  return String(str)
+    .replace(/&amp;/g, '&')
+    .replace(/&quot;/g, '"')
+    .replace(/&#39;|&apos;/g, "'")
+    .replace(/&lt;/g, '<')
+    .replace(/&gt;/g, '>')
+    .replace(/&#x([0-9a-f]+);/gi, (_, hex) => {
+      try {
+        return String.fromCodePoint(parseInt(hex, 16));
+      } catch {
+        return '';
+      }
+    })
+    .replace(/&#(\d+);/g, (_, dec) => {
+      try {
+        return String.fromCodePoint(Number(dec));
+      } catch {
+        return '';
+      }
+    });
+}
+
+function htmlContainsImageUrl(html, url) {
+  if (!html || !url) return false;
+  const target = decodeHtmlEntities(String(url).trim());
+  if (!target) return false;
+  let targetNorm = target;
+  try {
+    targetNorm = new URL(target, location.href).href;
+  } catch {}
+  const imgRegex = /<img\b[^>]*\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/gi;
+  let match;
+  while ((match = imgRegex.exec(html))) {
+    const rawSrc = match[1] ?? match[2] ?? match[3] ?? '';
+    const decoded = decodeHtmlEntities(rawSrc).trim();
+    if (!decoded) continue;
+    if (decoded === target || decoded === targetNorm) return true;
+    try {
+      if (new URL(decoded, location.href).href === targetNorm) return true;
+    } catch {}
+  }
+  return false;
+}
+
+function safeAccentHex(raw, fallback = 'var(--accent)') {
+  if (typeof raw !== 'string') return fallback;
+  return /^#[0-9a-fA-F]{3,8}$/.test(raw.trim()) ? raw.trim() : fallback;
+}
+
+function moreDotsIcon(size = 17) {
+  return `<svg class="ui-icon" width="${size}" height="${size}" viewBox="0 0 24 24" fill="currentColor" stroke="none" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>`;
+}
+
+function announce(msg) {
+  if (!srAnnouncer) return;
+  srAnnouncer.textContent = '';
+  requestAnimationFrame(() => {
+    srAnnouncer.textContent = msg;
+  });
+}
+
+function showToast(msg, { undoLabel = null, onUndo = null } = {}) {
+  clearTimeout(toastTimer);
+  undoHandler = onUndo;
+  toastRegion.setAttribute('role', 'status');
+  toastRegion.innerHTML = `
+    <div class="toast-pill">
+      <span>${esc(msg)}</span>
+      ${undoLabel ? `<button type="button" class="toast-undo-btn" data-action="toast-undo">${esc(undoLabel)}</button>` : ''}
+    </div>
+  `;
+  toastTimer = setTimeout(() => {
+    toastRegion.innerHTML = '';
+    undoHandler = null;
+  }, undoLabel ? 4200 : 2400);
+}
+
+function registerBlog(blog) {
+  if (!blog || !blog.id) return;
+  const existing = blogById.get(blog.id);
+  blogById.set(blog.id, existing ? { ...existing, ...blog } : blog);
+}
+
+function registerArticle(article) {
+  if (!article || !article.id) return;
+  if (article.blog) registerBlog(article.blog);
+  const existing = articleById.get(article.id);
+  const merged = existing ? { ...existing, ...article } : article;
+  articleById.set(article.id, merged);
+}
+
+function resolveBlogForArticle(article) {
+  if (!article) return null;
+  const fromMap = blogById.get(article.feedId);
+  if (fromMap) return fromMap;
+  if (article.blog) {
+    registerBlog(article.blog);
+    return article.blog;
+  }
+  return {
+    id: article.feedId || 'unknown',
+    title: article.feedTitle || article.domain || 'Independent Blog',
+    domain: article.feedDomain || article.domain || 'blog',
+    author: article.author || '',
+    bio: '',
+    accentLight: '#A33E1E',
+    accentDark: '#E68A65',
+    typographyStyle: 'editorial',
+    blogrollIds: []
+  };
+}
+
+function getSlidesForCard(card) {
+  if (!card) return [];
+  const vh = typeof window !== 'undefined' ? window.innerHeight || 800 : 800;
+  const vw = typeof window !== 'undefined' ? window.innerWidth || 420 : 420;
+  const fontSize = state.readerPrefs?.fontSize || 'md';
+  const key = `${card.id}:${Math.round(vh / 16)}:${Math.round(vw / 24)}:${fontSize}:${card.carouselMode || 'complete'}:${card.blocks?.length || 0}`;
+  if (slideCache.has(key)) return slideCache.get(key);
+  const slides = paginateArticle(card, { viewportHeight: vh, viewportWidth: vw, fontSize });
+  slideCache.set(key, slides);
+  return slides;
+}
+
+function totalSlidesFor(card) {
+  return 1 + getSlidesForCard(card).length;
+}
+
+function isStarterFollowVisible() {
+  if (scopedBlogId || streamMode !== 'following') return false;
+  return followingPickerOpen || state.followedFeedIds.length === 0;
+}
+
+function hasBlogrollCard() {
+  return Boolean(scopedBlogId && deck.length > 0 && blogRelatedBlogs.length > 0);
+}
+
+function isOnBlogrollCard() {
+  return Boolean(scopedBlogId && hasBlogrollCard() && postIndex >= deck.length);
+}
+
+function maxPostIndex() {
+  if (scopedBlogId) {
+    return hasBlogrollCard() ? deck.length : Math.max(0, deck.length - 1);
+  }
+  return Math.max(0, deck.length - 1);
+}
+
+function currentCard() {
+  if (isStarterFollowVisible() || isOnBlogrollCard()) return null;
+  return deck[postIndex] || null;
+}
+
+function formatAge(publishedAt) {
+  const ts = Date.parse(publishedAt || '');
+  if (!Number.isFinite(ts)) return 'recently';
+  const days = Math.max(0, Math.floor((Date.now() - ts) / 86400000));
+  if (days === 0) return 'today';
+  if (days === 1) return '1 day ago';
+  if (days < 14) return `${days} days ago`;
+  if (days < 45) return `${Math.round(days / 7)} weeks ago`;
+  return `${Math.round(days / 30)} months ago`;
+}
+
+function formatRelativeTime(iso) {
+  const ts = Date.parse(iso || '');
+  if (!Number.isFinite(ts)) return 'just now';
+  const diffMin = Math.max(0, Math.round((Date.now() - ts) / 60000));
+  if (diffMin < 1) return 'just now';
+  if (diffMin === 1) return '1 min ago';
+  if (diffMin < 60) return `${diffMin} min ago`;
+  return `${Math.round(diffMin / 60)}h ago`;
+}
+
+function formatCompactRelativeTime(iso) {
+  const ts = Date.parse(iso || '');
+  if (!Number.isFinite(ts)) return 'just now';
+  const diffMin = Math.max(0, Math.round((Date.now() - ts) / 60000));
+  if (diffMin < 1) return 'just now';
+  if (diffMin < 60) return `${diffMin}m ago`;
+  if (diffMin < 1440) return `${Math.round(diffMin / 60)}h ago`;
+  return `${Math.round(diffMin / 1440)}d ago`;
+}
+
+function formatTopSyncText() {
+  if (refreshInProgress || isStatusSyncing(syncStatus)) return 'Syncing…';
+  if (syncStatus?.status === 'offline' || syncStatus?.offline || isOffline) return 'Offline';
+  const lastAt = syncStatus?.lastCompletedAt || syncStatus?.lastRefreshedAt;
+  return lastAt ? `Synced ${formatCompactRelativeTime(lastAt)}` : 'Synced';
+}
+
+function topicLabelFor(card, blog) {
+  const candidateIds = [
+    ...(Array.isArray(card?.topics) ? card.topics : []),
+    ...(Array.isArray(blog?.topics) ? blog.topics : [])
+  ];
+  if (candidateIds.length === 0) return '';
+  const topicMap = new Map((topics || []).map((t) => [t.id, t.label]));
+  for (const id of candidateIds) {
+    if (topicMap.has(id)) return topicMap.get(id);
+  }
+  return '';
+}
+
+function heroKickerText(card, blog) {
+  const mins = Number(card?.estimatedReadMinutes) || 1;
+  const topic = topicLabelFor(card, blog);
+  return topic ? `${topic} · ${mins} min read` : `${mins} min read`;
+}
+
+function patchTopSyncPill() {
+  const pill = document.querySelector('.top-sync-pill');
+  if (!pill) return;
+  const dot = pill.querySelector('.status-dot');
+  const textEl = pill.querySelector('[data-top-sync-text]');
+  const syncing = refreshInProgress || isStatusSyncing(syncStatus);
+  const offline = Boolean(syncStatus?.offline || syncStatus?.status === 'offline' || isOffline);
+  if (dot) {
+    dot.classList.toggle('is-syncing', syncing);
+    dot.classList.toggle('is-offline', !syncing && offline);
+  }
+  if (textEl) textEl.textContent = formatTopSyncText();
+}
+
+function applyThemeAndReaderVars() {
+  const html = document.documentElement;
+  html.setAttribute('data-theme', state.theme === 'dark' ? 'dark' : 'light');
+
+  const metaTheme = document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) {
+    metaTheme.setAttribute('content', state.theme === 'dark' ? '#17130F' : '#F4EEE3');
+  }
+
+  const fontMap = {
+    serif: 'var(--font-serif)',
+    sans: 'var(--font-sans)',
+    mono: 'var(--font-mono)'
+  };
+  const sizeMap = { sm: '0.96rem', md: '1.0625rem', lg: '1.18rem' };
+  html.style.setProperty('--reader-font', fontMap[state.readerPrefs.fontFamily] || 'var(--font-serif)');
+  html.style.setProperty('--reader-size', sizeMap[state.readerPrefs.fontSize] || '1.0625rem');
+}
+
+function persistTastePatch(patch, { localOnly = false } = {}) {
+  state = normalizeTaste({ ...state, ...patch });
+  saveLocalTaste(state);
+  applyThemeAndReaderVars();
+  if (!localOnly) {
+    putTaste(patch).catch(() => {});
+  }
+}
+
+function emitSignalOnce(article, signal, meta = null) {
+  if (!article) return;
+  let set = sessionEmitted.get(article.id);
+  if (!set) {
+    set = new Set();
+    sessionEmitted.set(article.id, set);
+  }
+  if (set.has(signal)) return;
+  set.add(signal);
+  postEvent({ articleId: article.id, feedId: article.feedId, signal, meta }).catch(() => {});
+}
+
+function isModalOpen() {
+  return Boolean(readerState || savedShelfOpen || tuneDrawerOpen || moreSheetArticleId || searchOpen);
+}
+
+function pauseDwell() {
+  if (!heroDwellPausedAt) heroDwellPausedAt = performance.now();
+}
+
+function resumeDwell() {
+  if (heroDwellPausedAt) {
+    heroEnteredAt += performance.now() - heroDwellPausedAt;
+    heroDwellPausedAt = null;
+  }
+}
+
+function syncBackgroundInert() {
+  const modalActive = isModalOpen();
+  if (streamMount) {
+    streamMount.inert = modalActive;
+    streamMount.setAttribute('aria-hidden', modalActive ? 'true' : 'false');
+  }
+  if (modalActive) pauseDwell();
+  else resumeDwell();
+}
+
+const FOCUS_CONTAINER_SELECTORS = [
+  '.sheet-panel',
+  '.reader-header',
+  '.reader-article',
+  '.aa-popover',
+  '.top-chrome',
+  '.starter-follow-card',
+  '.blogroll-card',
+  '.outtro-box',
+  '.handoff-box',
+  '.slide-panel',
+  '.hero-body',
+  '.card-blog-row',
+  '.card-dock',
+  '.tune-box',
+  '.list-row',
+  '.discovery-card-footer',
+  '.onboarding-card'
+];
+
+const FOCUS_ID_ATTRS = [
+  'data-action',
+  'data-value',
+  'data-topic-id',
+  'data-blog-id',
+  'data-article-id',
+  'data-mode',
+  'id',
+  'aria-label'
+];
+
+const OVERLAY_HISTORY_LAYERS = new Set(['reader', 'saved', 'tune', 'more', 'search']);
+
+function describeFocusContainer(el) {
+  for (const selector of FOCUS_CONTAINER_SELECTORS) {
+    const container = el.closest(selector);
+    if (!container) continue;
+    if (selector === '.slide-panel' && container.getAttribute('data-slide-index') != null) {
+      return `.slide-panel[data-slide-index="${container.getAttribute('data-slide-index')}"]`;
+    }
+    return selector;
+  }
+  return null;
+}
+
+function captureFocusDescriptor() {
+  const el = document.activeElement;
+  if (!(el instanceof HTMLElement) || el === document.body) return null;
+  const rootEl = el.closest('#overlay-reader, #overlay-sheet, #view-onboarding, #view-stream');
+  if (!rootEl || !rootEl.id) return null;
+  const attrs = {};
+  for (const attr of FOCUS_ID_ATTRS) {
+    const value = el.getAttribute(attr);
+    if (value != null && value !== '') attrs[attr] = value;
+  }
+  if (Object.keys(attrs).length === 0) return null;
+  return { rootId: rootEl.id, container: describeFocusContainer(el), attrs };
+}
+
+function focusAttrSelector(attrs) {
+  return Object.entries(attrs)
+    .map(([key, value]) => {
+      const escaped =
+        typeof CSS !== 'undefined' && CSS.escape
+          ? CSS.escape(value)
+          : String(value).replace(/["\\]/g, '\\$&');
+      return `[${key}="${escaped}"]`;
+    })
+    .join('');
+}
+
+function restoreFocusDescriptor(desc) {
+  if (!desc) return false;
+  const root = document.getElementById(desc.rootId);
+  if (!root) return false;
+  const selector = focusAttrSelector(desc.attrs);
+  let target = null;
+  if (desc.container) {
+    try {
+      target = root.querySelector(`${desc.container} ${selector}`);
+    } catch {
+      target = null;
+    }
+  }
+  if (!target) {
+    try {
+      target = root.querySelector(selector);
+    } catch {
+      target = null;
+    }
+  }
+  if (
+    target instanceof HTMLElement &&
+    !target.disabled &&
+    (target.offsetParent !== null ||
+      target.getClientRects().length > 0 ||
+      target === document.activeElement)
+  ) {
+    target.focus({ preventScroll: true });
+    return true;
+  }
+  return false;
+}
+
+function layerForOpenModal() {
+  if (searchOpen) return 'search';
+  if (moreSheetArticleId) return 'more';
+  if (savedShelfOpen) return 'saved';
+  if (tuneDrawerOpen) return 'tune';
+  if (readerState) return 'reader';
+  return null;
+}
+
+function currentHistoryLayer() {
+  const st = history.state;
+  return st && typeof st.riffleLayer === 'string' ? st.riffleLayer : 'base';
+}
+
+function pushOrReplaceUiLayer(layer) {
+  try {
+    const cur = currentHistoryLayer();
+    const payload = { riffleLayer: layer };
+    if (OVERLAY_HISTORY_LAYERS.has(layer)) {
+      if (OVERLAY_HISTORY_LAYERS.has(cur)) history.replaceState(payload, '');
+      else if (cur === layer) history.replaceState(payload, '');
+      else history.pushState(payload, '');
+    } else if (layer === 'blog') {
+      if (OVERLAY_HISTORY_LAYERS.has(cur)) history.replaceState(payload, '');
+      else history.pushState(payload, '');
+    }
+  } catch {}
+}
+
+function popOverlayHistoryLayer() {
+  if (suppressHistoryBackOnClose || ignoreNextHistoryPopstate) return;
+  if (!OVERLAY_HISTORY_LAYERS.has(currentHistoryLayer())) return;
+  ignoreNextHistoryPopstate = true;
+  try {
+    history.back();
+  } catch {
+    ignoreNextHistoryPopstate = false;
+  }
+}
+
+function popBlogHistoryLayers(count = 1) {
+  if (suppressHistoryBackOnClose || ignoreNextHistoryPopstate) return;
+  if (currentHistoryLayer() !== 'blog') return;
+  const steps = Math.max(1, Math.min(20, Number(count) || 1));
+  ignoreNextHistoryPopstate = true;
+  try {
+    history.go(-steps);
+  } catch {
+    ignoreNextHistoryPopstate = false;
+  }
+}
+
+function captureFocusForModal() {
+  if (
+    !isModalOpen() &&
+    document.activeElement instanceof HTMLElement &&
+    document.activeElement !== document.body
+  ) {
+    lastFocusedEl = document.activeElement;
+    lastFocusedDescriptor = captureFocusDescriptor();
+  }
+}
+
+function focusInsideModal(containerEl) {
+  requestAnimationFrame(() => {
+    const dialog = containerEl?.querySelector('[role="dialog"]');
+    if (!dialog) return;
+    const focusable = dialog.querySelector(
+      'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    );
+    if (focusable instanceof HTMLElement) {
+      focusable.focus({ preventScroll: true });
+    } else {
+      dialog.setAttribute('tabindex', '-1');
+      dialog.focus({ preventScroll: true });
+    }
+  });
+}
+
+function restoreFocusAfterModal() {
+  if (isModalOpen()) return;
+  const targetEl = lastFocusedEl;
+  const targetDesc = lastFocusedDescriptor;
+  lastFocusedEl = null;
+  lastFocusedDescriptor = null;
+  requestAnimationFrame(() => {
+    if (isModalOpen()) return;
+    if (targetEl && targetEl !== document.body && document.contains(targetEl)) {
+      targetEl.focus({ preventScroll: true });
+      return;
+    }
+    if (targetDesc && restoreFocusDescriptor(targetDesc)) return;
+    const fallback = document.querySelector(
+      '#view-stream .stream-mode-tab.is-active, #view-stream [data-action="open-tune"], #view-stream button'
+    );
+    if (fallback instanceof HTMLElement) fallback.focus({ preventScroll: true });
+  });
+}
+
+/* ============================================================
+   STREAM CACHE & BACKEND HYDRATION
+   ============================================================ */
+function tasteFingerprint() {
+  return {
+    followedKey: state.followedFeedIds.join(','),
+    mutedKey: state.mutedFeedIds.join(','),
+    topicsKey: state.selectedTopics.join(','),
+    dialsKey: `${state.dials.explorationRatio}:${state.dials.lengthPreference}`,
+    importedKey: state.importedFeeds.length
+  };
+}
+
+function saveCurrentStreamToCache() {
+  if (scopedBlogId || (streamMode !== 'for-you' && streamMode !== 'following')) return;
+  streamCache[streamMode] = {
+    deck: [...deck],
+    postIndex,
+    slideIndex,
+    blogRelatedBlogs: [...blogRelatedBlogs],
+    starterBlogs: [...starterBlogs],
+    ...tasteFingerprint()
+  };
+}
+
+function invalidateStreamCaches(modes = ['for-you', 'following']) {
+  for (const m of modes) {
+    streamCache[m] = null;
+  }
+}
+
+function isStreamCacheValid(cached) {
+  if (!cached) return false;
+  const fp = tasteFingerprint();
+  return (
+    cached.followedKey === fp.followedKey &&
+    cached.mutedKey === fp.mutedKey &&
+    cached.topicsKey === fp.topicsKey &&
+    cached.dialsKey === fp.dialsKey &&
+    cached.importedKey === fp.importedKey
+  );
+}
+
+function extractStatusObject(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  if (raw.syncStatus && typeof raw.syncStatus === 'object') return raw.syncStatus;
+  if (raw.status && typeof raw.status === 'object') return raw.status;
+  if ('status' in raw || 'activeJob' in raw || 'completedCount' in raw) return raw;
+  return null;
+}
+
+function hasStoredLocalTaste() {
+  try {
+    return Boolean(localStorage.getItem(LOCAL_STATE_KEY));
+  } catch {
+    return false;
+  }
+}
+
+function ingestBootstrapPayload(data) {
+  if (!data || typeof data !== 'object') return;
+  const offlineBoot = Boolean(data.offline);
+  isOffline = offlineBoot;
+
+  if (Array.isArray(data.topics) && data.topics.length > 0) {
+    topics = data.topics;
+  }
+  if (Array.isArray(data.blogs)) {
+    data.blogs.forEach(registerBlog);
+  }
+  if (Array.isArray(data.starterBlogs)) {
+    data.starterBlogs.forEach(registerBlog);
+    starterBlogs = data.starterBlogs;
+  }
+  const serverTaste = data.taste || data.profile;
+  const pendingChanges = hasPendingOfflineChanges();
+  const storedLocalTaste = hasStoredLocalTaste() ? loadLocalTaste() : null;
+
+  if (pendingChanges) {
+    // Merge unsynced local fields over cached/stale server taste.
+    const serverNorm = normalizeTaste(serverTaste || {});
+    const local = storedLocalTaste || state;
+    state = normalizeTaste({
+      ...serverNorm,
+      onboardingComplete: Boolean(local.onboardingComplete || serverNorm.onboardingComplete),
+      selectedTopics: local.selectedTopics,
+      dials: local.dials,
+      readerPrefs: local.readerPrefs,
+      theme: local.theme,
+      mutedFeedIds: local.mutedFeedIds,
+      followedFeedIds: local.followedFeedIds,
+      importedFeeds: local.importedFeeds,
+      savedIds: local.savedIds,
+      likedIds: local.likedIds
+    });
+    saveLocalTaste(state);
+    applyThemeAndReaderVars();
+  } else if (offlineBoot) {
+    // Offline reload: preserve newer local onboarding/taste state.
+    if (storedLocalTaste) {
+      state = normalizeTaste(storedLocalTaste);
+    }
+    saveLocalTaste(state);
+    applyThemeAndReaderVars();
+  } else if (serverTaste) {
+    state = normalizeTaste(serverTaste);
+    saveLocalTaste(state);
+    applyThemeAndReaderVars();
+  }
+  const incomingStatus = extractStatusObject(data.syncStatus || data.status);
+  if (incomingStatus) {
+    syncStatus = { ...syncStatus, ...incomingStatus };
+  }
+}
+
+function extractDeckCards(data) {
+  if (Array.isArray(data)) return data;
+  return data?.cards || data?.articles || data?.items || [];
+}
+
+function ingestDeckPayload(data, { avoidArticleId = null, restorePostId = null, restoreSlide = 0 } = {}) {
+  isOffline = Boolean(data?.offline);
+  if (Array.isArray(data?.blogs)) data.blogs.forEach(registerBlog);
+  if (data?.blog) registerBlog(data.blog);
+  if (Array.isArray(data?.relatedBlogs)) {
+    data.relatedBlogs.forEach(registerBlog);
+    blogRelatedBlogs = data.relatedBlogs;
+  } else if (scopedBlogId) {
+    const scoped = blogById.get(scopedBlogId);
+    blogRelatedBlogs = (scoped?.blogrollIds || []).map((id) => blogById.get(id)).filter(Boolean);
+  } else {
+    blogRelatedBlogs = [];
+  }
+
+  if (Array.isArray(data?.starterBlogs)) {
+    data.starterBlogs.forEach(registerBlog);
+    starterBlogs = data.starterBlogs;
+  }
+
+  const rawCards = extractDeckCards(data);
+  const previousDeck = Array.isArray(deck) ? deck : [];
+
+  rawCards.forEach(registerArticle);
+
+  const muted = new Set(state.mutedFeedIds || []);
+  deck = rawCards.filter((card) => {
+    if (!card || !card.id) return false;
+    if (dismissedSessionIds.has(card.id)) return false;
+    if (!scopedBlogId && muted.has(card.feedId)) return false;
+    return true;
+  });
+
+  if (restorePostId) {
+    let idx = deck.findIndex((c) => c.id === restorePostId);
+    if (idx < 0) {
+      const retained =
+        previousDeck.find((c) => c && c.id === restorePostId) ||
+        articleById.get(restorePostId) ||
+        null;
+      const canRetain =
+        retained &&
+        !dismissedSessionIds.has(retained.id) &&
+        (scopedBlogId || !muted.has(retained.feedId));
+      if (canRetain) {
+        registerArticle(retained);
+        const freshCount = deck.length;
+        deck = [retained, ...deck];
+        if (freshCount > 0) deck = deck.slice(0, freshCount);
+        idx = 0;
+      }
+    }
+    postIndex = idx >= 0 ? idx : 0;
+    slideIndex = idx >= 0 ? restoreSlide : 0;
+  } else if (avoidArticleId && deck.length > 1 && deck[0]?.id === avoidArticleId) {
+    postIndex = 1;
+    slideIndex = 0;
+  } else {
+    postIndex = 0;
+    slideIndex = 0;
+  }
+
+  heroEnteredAt = performance.now();
+  heroDwellPausedAt = null;
+}
+
+async function loadActiveDeck({ avoidArticleId = null, restorePostId = null, restoreSlide = 0 } = {}) {
+  if (!state.onboardingComplete) return;
+  const targetMode = scopedBlogId ? 'blog' : streamMode;
+  const targetBlogId = scopedBlogId;
+  deckLoading = true;
+  renderStream();
+
+  try {
+    const data = await getDeck({ mode: targetMode, blogId: targetBlogId });
+    // Ignore stale response if user switched tabs/blogs while request was in flight
+    if ((scopedBlogId || null) !== (targetBlogId || null)) return;
+    if (!targetBlogId && streamMode !== targetMode) return;
+
+    ingestDeckPayload(data, { avoidArticleId, restorePostId, restoreSlide });
+    saveCurrentStreamToCache();
+  } catch {
+    showToast('Could not load deck — check server connection');
+  } finally {
+    deckLoading = false;
+    renderStream();
+  }
+}
+
+async function initApp() {
+  try {
+    history.replaceState({ riffleLayer: 'base' }, '');
+  } catch {}
+  applyThemeAndReaderVars();
+  renderOnboarding();
+  if (state.onboardingComplete) {
+    renderStream();
+  }
+
+  // Best-effort replay of queued offline events/taste before fresh bootstrap/deck.
+  if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+    try {
+      await flushPendingEvents();
+    } catch {}
+    try {
+      await flushOfflineTaste();
+    } catch {}
+  }
+
+  try {
+    const boot = await getBootstrap();
+    ingestBootstrapPayload(boot);
+    renderOnboarding();
+    if (state.onboardingComplete) {
+      await loadActiveDeck();
+    }
+  } catch {
+    if (state.onboardingComplete) {
+      await loadActiveDeck();
+    }
+  }
+}
+
+/* ============================================================
+   FIRST-BOOT LIVE SYNC POLLING
+   ============================================================ */
+function stopFirstBootPolling() {
+  if (firstBootPollTimer) {
+    clearTimeout(firstBootPollTimer);
+    firstBootPollTimer = null;
+  }
+}
+
+function patchFirstBootSyncCard() {
+  const card = document.getElementById('first-boot-sync-card');
+  if (!card) return;
+  const msgEl = card.querySelector('[data-first-boot-status]');
+  const fillEl = card.querySelector('.live-sync-progress-fill');
+  const active = syncStatus?.activeJob;
+  const completed = Number(active?.completedCount ?? syncStatus?.completedCount ?? 0);
+  const total = Number(active?.totalCount ?? syncStatus?.totalCount ?? 0);
+  const elapsed = ((performance.now() - firstBootStartedAt) / 1000).toFixed(0);
+
+  if (msgEl) {
+    msgEl.textContent = total > 0
+      ? `Fetching initial feeds… ${completed} of ${total} (${elapsed}s)`
+      : `Fetching initial feeds… (${elapsed}s)`;
+  }
+  if (fillEl) {
+    if (total > 0) {
+      fillEl.classList.remove('is-indeterminate');
+      fillEl.style.width = `${Math.min(100, Math.round((completed / total) * 100))}%`;
+    } else {
+      fillEl.classList.add('is-indeterminate');
+      fillEl.style.width = '';
+    }
+  }
+}
+
+async function pollFirstBootSync() {
+  stopFirstBootPolling();
+  if (!state.onboardingComplete || scopedBlogId || isStarterFollowVisible() || deck.length > 0) {
+    return;
+  }
+  if (!isStatusSyncing(syncStatus)) return;
+
+  firstBootPollCount += 1;
+  try {
+    const statusData = await getStatus();
+    if (statusData && typeof statusData === 'object') {
+      syncStatus = { ...syncStatus, ...statusData };
+      isOffline = Boolean(statusData.offline || statusData.status === 'offline');
+    }
+    patchFirstBootSyncCard();
+
+    const completed = Number(syncStatus?.activeJob?.completedCount ?? syncStatus?.completedCount ?? 0);
+    const stillSyncing = isStatusSyncing(syncStatus);
+
+    if (!stillSyncing) {
+      await loadActiveDeck();
+      return;
+    }
+
+    // Auto-load stream as soon as real articles land, even before all feeds complete
+    if (completed > 0 && (completed !== firstBootLastCheckedCompleted || firstBootPollCount % 2 === 0)) {
+      firstBootLastCheckedCompleted = completed;
+      const modeAtCheck = streamMode;
+      const probe = await getDeck({ mode: modeAtCheck }).catch(() => null);
+      const cards = Array.isArray(probe) ? probe : probe?.cards || probe?.articles || probe?.items || [];
+      if (cards.length > 0 && !scopedBlogId && streamMode === modeAtCheck) {
+        ingestDeckPayload(probe);
+        saveCurrentStreamToCache();
+        renderStream();
+        return;
+      }
+    }
+  } catch {
+    // Keep trying on next tick unless offline
+  }
+
+  if (isStatusSyncing(syncStatus) && deck.length === 0 && !scopedBlogId) {
+    firstBootPollTimer = setTimeout(pollFirstBootSync, 800);
+  }
+}
+
+function ensureFirstBootSyncPolling() {
+  if (firstBootPollTimer) return;
+  if (!state.onboardingComplete || scopedBlogId || isStarterFollowVisible() || deck.length > 0) return;
+  if (!isStatusSyncing(syncStatus)) return;
+  firstBootStartedAt = firstBootStartedAt || performance.now();
+  firstBootPollTimer = setTimeout(pollFirstBootSync, 800);
+}
+
+/* ============================================================
+   NAVIGATION ACTIONS & SLIDE SCROLL-SNAP SYNC
+   ============================================================ */
+function syncSlidePanelA11y(activeIdx) {
+  const panels = document.querySelectorAll('#card-slides-track .slide-panel');
+  panels.forEach((panel, idx) => {
+    const active = idx === activeIdx;
+    panel.inert = !active;
+    panel.setAttribute('aria-hidden', active ? 'false' : 'true');
+  });
+}
+
+function syncCarouselChrome(newIdx, card, slides) {
+  const maxIdx = slides.length;
+  const clamped = Math.max(0, Math.min(maxIdx, newIdx));
+  slideIndex = clamped;
+  syncSlidePanelA11y(clamped);
+
+  const stageEl = document.getElementById('card-stage');
+  if (stageEl) {
+    stageEl.setAttribute('data-slide', String(clamped));
+  }
+
+  const bars = document.querySelectorAll('#card-stage .slide-bar');
+  bars.forEach((bar, idx) => {
+    bar.classList.toggle('is-done', idx < clamped);
+    bar.classList.toggle('is-active', idx === clamped);
+  });
+
+  const contentTotal = slides.filter((s) => s.kind === 'content').length;
+  const activeSlide = clamped === 0 ? null : slides[clamped - 1];
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const totalSlides = maxIdx + 1;
+  const counterLabel =
+    clamped === 0
+      ? `COVER · 01/${pad2(totalSlides)}`
+      : activeSlide?.kind === 'outtro'
+      ? 'FINISHED'
+      : activeSlide?.kind === 'reader-handoff'
+      ? 'CONTINUE'
+      : `PAGE ${clamped} OF ${Math.max(1, contentTotal)}`;
+
+  const counterEl = document.querySelector('#card-stage .card-folio-counter');
+  if (counterEl) counterEl.textContent = counterLabel;
+
+  const sourceEl = document.querySelector('#card-stage .card-folio-source');
+  if (sourceEl) {
+    const cardBlog = card ? resolveBlogForArticle(card) : null;
+    sourceEl.textContent = clamped === 0 ? '' : cardBlog?.title || '';
+  }
+
+  const prevBtn = document.querySelector('.desktop-side-controls [data-action="prev-slide"]');
+  if (prevBtn) prevBtn.disabled = clamped === 0;
+
+  const nextBtn = document.querySelector('.desktop-side-controls [data-action="next-slide"]');
+  if (nextBtn) {
+    nextBtn.setAttribute(
+      'aria-label',
+      clamped >= maxIdx ? (scopedBlogId ? 'Next post' : 'End of post') : 'Next slide'
+    );
+  }
+
+  if (clamped > 0) {
+    if (clamped === maxIdx) {
+      emitSignalOnce(card, 'carousel-complete');
+    } else if (clamped >= 2) {
+      emitSignalOnce(card, 'carousel-progress');
+    }
+  }
+}
+
+function attachCarouselTrackSync(card, slides) {
+  const track = document.getElementById('card-slides-track');
+  if (!track) return;
+
+  if (slideIndex > 0) {
+    requestAnimationFrame(() => {
+      if (!track.isConnected) return;
+      const width = track.clientWidth;
+      if (width <= 0) return;
+      const prevBehavior = track.style.scrollBehavior;
+      track.style.scrollBehavior = 'auto';
+      track.scrollLeft = slideIndex * width;
+      track.style.scrollBehavior = prevBehavior;
+    });
+  }
+
+  let rafPending = false;
+  let fallbackTimer = null;
+
+  const syncFromScroll = () => {
+    rafPending = false;
+    // Ignore detached/zero-width tracks from a previous render.
+    if (!track.isConnected || track.clientWidth <= 0) return;
+    const width = track.clientWidth;
+    const idx = Math.round(track.scrollLeft / width);
+    if (idx !== slideIndex) {
+      syncCarouselChrome(idx, card, slides);
+    }
+  };
+
+  track.addEventListener(
+    'scroll',
+    () => {
+      if (!track.isConnected) return;
+      if (!rafPending) {
+        rafPending = true;
+        requestAnimationFrame(syncFromScroll);
+      }
+      clearTimeout(fallbackTimer);
+      fallbackTimer = setTimeout(syncFromScroll, 120);
+    },
+    { passive: true }
+  );
+
+  track.addEventListener('scrollend', () => {
+    clearTimeout(fallbackTimer);
+    syncFromScroll();
+  });
+}
+
+function scrollToSlide(targetIdx) {
+  const card = currentCard();
+  if (!card) return;
+  const slides = getSlidesForCard(card);
+  const clamped = Math.max(0, Math.min(slides.length, targetIdx));
+  const track = document.getElementById('card-slides-track');
+  if (track && track.clientWidth > 0) {
+    track.scrollTo({ left: clamped * track.clientWidth, behavior: 'smooth' });
+  }
+  syncCarouselChrome(clamped, card, slides);
+}
+
+function sendSeenEvent(card) {
+  if (!card || !card.id) return Promise.resolve(null);
+  const request = postEvent({
+    articleId: card.id,
+    feedId: card.feedId,
+    signal: 'seen'
+  }).catch(() => null);
+  pendingSeenRequests.add(request);
+  request.finally(() => pendingSeenRequests.delete(request));
+  return request;
+}
+
+async function goNextPost({ skipDwellSignal = false } = {}) {
+  if (isStarterFollowVisible()) return;
+  const maxIdx = maxPostIndex();
+  if (deck.length === 0 && !hasBlogrollCard()) return;
+
+  const card = currentCard();
+  if (card && !skipDwellSignal && slideIndex === 0) {
+    const dwell = performance.now() - heroEnteredAt;
+    if (dwell < 2500) emitSignalOnce(card, 'quick-skip', { dwellMs: Math.round(dwell) });
+    else if (dwell <= 15000) emitSignalOnce(card, 'hero-linger', { dwellMs: Math.round(dwell) });
+  }
+
+  const isMainDeckEnd = Boolean(
+    !scopedBlogId && !isOnBlogrollCard() && card && postIndex >= maxIdx
+  );
+
+  if (isMainDeckEnd) {
+    if (endOfDeckFetchInFlight) return;
+    endOfDeckFetchInFlight = true;
+    const startedMode = streamMode;
+    const startedPostIndex = postIndex;
+    const deckSnapshot = deck;
+    const oldIds = new Set(deckSnapshot.map((c) => c && c.id).filter(Boolean));
+    try {
+      // Always record the card being left as seen, including when changing slides.
+      await sendSeenEvent(card);
+      await Promise.allSettled([...pendingSeenRequests]);
+      if (
+        scopedBlogId ||
+        streamMode !== startedMode ||
+        deck !== deckSnapshot ||
+        postIndex !== startedPostIndex ||
+        isModalOpen()
+      ) {
+        return;
+      }
+
+      let data = null;
+      try {
+        data = await getDeck({ mode: startedMode });
+        if (data?.offline) data = null;
+      } catch {
+        data = null;
+      }
+      if (
+        scopedBlogId ||
+        streamMode !== startedMode ||
+        deck !== deckSnapshot ||
+        postIndex !== startedPostIndex ||
+        isModalOpen()
+      ) {
+        return;
+      }
+
+      if (data) {
+        const freshCards = extractDeckCards(data);
+        const muted = new Set(state.mutedFeedIds || []);
+        const freshIds = freshCards
+          .filter(
+            (freshCard) =>
+              freshCard &&
+              freshCard.id &&
+              !dismissedSessionIds.has(freshCard.id) &&
+              !muted.has(freshCard.feedId)
+          )
+          .map((freshCard) => freshCard.id);
+        const hasNewCards = freshIds.some((id) => !oldIds.has(id));
+        if (freshIds.length > 0) {
+          ingestDeckPayload(data);
+          if (hasNewCards) {
+            const firstNewIdx = deck.findIndex((c) => c && !oldIds.has(c.id));
+            postIndex = firstNewIdx >= 0 ? firstNewIdx : 0;
+          }
+          slideIndex = 0;
+          heroEnteredAt = performance.now();
+          heroDwellPausedAt = null;
+          pendingAnim = 'post-next';
+          saveCurrentStreamToCache();
+          renderStream();
+          if (hasNewCards) {
+            showToast('Fresh posts loaded');
+            const next = currentCard();
+            announce(next ? `Fresh posts loaded. ${next.title}` : 'Fresh posts loaded');
+          } else {
+            showToast('Wrapped to top of your stream');
+            const next = currentCard();
+            if (next) announce(`Post ${postIndex + 1} of ${deck.length}: ${next.title}`);
+          }
+          return;
+        }
+      }
+
+      // Network/empty/offline fallback: wrap to the top of the existing deck.
+      postIndex = 0;
+      slideIndex = 0;
+      heroEnteredAt = performance.now();
+      heroDwellPausedAt = null;
+      pendingAnim = 'post-next';
+      saveCurrentStreamToCache();
+      renderStream();
+      showToast('Wrapped to top of your stream');
+      const next = currentCard();
+      if (next) announce(`Post 1 of ${deck.length}: ${next.title}`);
+      return;
+    } finally {
+      endOfDeckFetchInFlight = false;
+    }
+  }
+
+  if (card) sendSeenEvent(card);
+
+  if (postIndex < maxIdx) {
+    postIndex += 1;
+  } else {
+    postIndex = 0;
+    showToast(scopedBlogId ? 'Wrapped to newest post from this blog' : 'Wrapped to top of your stream');
+  }
+  slideIndex = 0;
+  heroEnteredAt = performance.now();
+  heroDwellPausedAt = null;
+  pendingAnim = 'post-next';
+  saveCurrentStreamToCache();
+  renderStream();
+
+  if (isOnBlogrollCard()) {
+    const blog = blogById.get(scopedBlogId);
+    announce(`Blogs linked by ${blog?.title || 'this blog'}`);
+  } else {
+    const next = currentCard();
+    if (next) announce(`Post ${postIndex + 1} of ${deck.length}: ${next.title}`);
+  }
+}
+
+function goPrevPost() {
+  if (isStarterFollowVisible()) return;
+  if (postIndex === 0) return;
+  postIndex -= 1;
+  slideIndex = 0;
+  heroEnteredAt = performance.now();
+  heroDwellPausedAt = null;
+  pendingAnim = 'post-prev';
+  saveCurrentStreamToCache();
+  renderStream();
+
+  const prev = currentCard();
+  if (prev) announce(`Post ${postIndex + 1} of ${deck.length}: ${prev.title}`);
+}
+
+function announceEndOfCarouselHint(card) {
+  const blog = resolveBlogForArticle(card);
+  const blogTitle = blog?.title || 'this blog';
+  const msg = `End of post. Use More from ${blogTitle} or swipe past the end for more.`;
+  announce(msg);
+  showToast(`Use "More from ${blogTitle}" or swipe past the end`);
+}
+
+function goNextSlide() {
+  const card = currentCard();
+  if (!card) return;
+  const maxIdx = totalSlidesFor(card) - 1;
+  if (slideIndex < maxIdx) {
+    const nextIdx = slideIndex + 1;
+    scrollToSlide(nextIdx);
+    announce(`Slide ${nextIdx} of ${maxIdx}`);
+    return;
+  }
+  if (scopedBlogId) {
+    goNextPost();
+    return;
+  }
+  // Main stream: never silently jump into a blog stream from generic Next.
+  announceEndOfCarouselHint(card);
+}
+
+function goPrevSlide() {
+  if (slideIndex > 0) {
+    const prevIdx = slideIndex - 1;
+    scrollToSlide(prevIdx);
+    announce(prevIdx === 0 ? 'Cover' : `Slide ${prevIdx}`);
+  }
+}
+
+async function enterBlogStream(blogId, { avoidArticleId = null } = {}) {
+  if (!blogId) return;
+
+  // Close Full Reader or sheet if triggered from inside an overlay
+  if (readerState || savedShelfOpen || tuneDrawerOpen || moreSheetArticleId) {
+    readerState = null;
+    aaPopoverOpen = false;
+    savedShelfOpen = false;
+    tuneDrawerOpen = false;
+    moreSheetArticleId = null;
+    renderReader();
+    renderSheet();
+    syncBackgroundInert();
+  }
+
+  if (!scopedBlogId) {
+    saveCurrentStreamToCache();
+    blogHistoryStack.push({
+      scopedBlogId: null,
+      mode: streamMode,
+      postIndex,
+      slideIndex,
+      postId: currentCard()?.id || null
+    });
+  } else {
+    blogHistoryStack.push({
+      scopedBlogId,
+      postIndex,
+      slideIndex,
+      deck: [...deck],
+      blogRelatedBlogs: [...blogRelatedBlogs],
+      postId: currentCard()?.id || null
+    });
+  }
+
+  pushOrReplaceUiLayer('blog');
+  scopedBlogId = blogId;
+  deck = [];
+  postIndex = 0;
+  slideIndex = 0;
+  pendingAnim = 'post-next';
+  await loadActiveDeck({ avoidArticleId });
+  const blog = blogById.get(blogId);
+  if (blog?.title) {
+    announce(`Entered ${blog.title} stream`);
+  }
+}
+
+async function exitBlogStream({ targetMode = null } = {}) {
+  if (!scopedBlogId && !targetMode) return;
+  const hadScopedBlog = Boolean(scopedBlogId);
+  const historyDepth = blogHistoryStack.length;
+
+  if (targetMode) {
+    blogHistoryStack.length = 0;
+    scopedBlogId = null;
+    streamMode = targetMode;
+    followingPickerOpen = targetMode === 'following' && state.followedFeedIds.length === 0;
+    if (hadScopedBlog) popBlogHistoryLayers(Math.max(1, historyDepth));
+    pendingAnim = 'post-prev';
+    const cached = streamCache[targetMode];
+    if (isStreamCacheValid(cached)) {
+      deck = [...cached.deck];
+      postIndex = Math.min(cached.postIndex || 0, Math.max(0, deck.length - 1));
+      slideIndex = cached.slideIndex || 0;
+      blogRelatedBlogs = [...(cached.blogRelatedBlogs || [])];
+      starterBlogs = [...(cached.starterBlogs || [])];
+      renderStream();
+    } else {
+      deck = [];
+      postIndex = 0;
+      slideIndex = 0;
+      await loadActiveDeck();
+    }
+    announce(`Switched to ${targetMode === 'following' ? 'Following' : 'For You'}`);
+    return;
+  }
+
+  const prev = blogHistoryStack.pop();
+  if (prev && prev.scopedBlogId) {
+    scopedBlogId = prev.scopedBlogId;
+    deck = [...(prev.deck || [])];
+    postIndex = Math.min(prev.postIndex || 0, Math.max(0, deck.length - 1));
+    slideIndex = prev.slideIndex || 0;
+    blogRelatedBlogs = [...(prev.blogRelatedBlogs || [])];
+    popBlogHistoryLayers(1);
+    pendingAnim = 'post-prev';
+    renderStream();
+    const blog = blogById.get(scopedBlogId);
+    announce(`Returned to ${blog?.title || 'blog'} stream`);
+    return;
+  }
+
+  scopedBlogId = null;
+  streamMode = prev?.mode || streamMode;
+  if (streamMode === 'following' && state.followedFeedIds.length === 0) followingPickerOpen = true;
+  else if (streamMode !== 'following') followingPickerOpen = false;
+  popBlogHistoryLayers(1);
+  pendingAnim = 'post-prev';
+  const cached = streamCache[streamMode];
+  if (isStreamCacheValid(cached) && cached.deck.length > 0) {
+    deck = [...cached.deck];
+    const foundIdx = prev?.postId ? deck.findIndex((c) => c.id === prev.postId) : -1;
+    postIndex = foundIdx >= 0 ? foundIdx : Math.min(prev?.postIndex || 0, Math.max(0, deck.length - 1));
+    slideIndex = prev?.slideIndex || 0;
+    blogRelatedBlogs = [...(cached.blogRelatedBlogs || [])];
+    starterBlogs = [...(cached.starterBlogs || [])];
+    renderStream();
+  } else {
+    deck = [];
+    postIndex = 0;
+    slideIndex = 0;
+    await loadActiveDeck({
+      restorePostId: prev?.postId || null,
+      restoreSlide: prev?.slideIndex || 0
+    });
+  }
+  announce(`Returned to ${streamMode === 'following' ? 'Following' : 'For You'} stream`);
+}
+
+async function switchStreamMode(nextMode) {
+  if (nextMode !== 'for-you' && nextMode !== 'following') return;
+  if (scopedBlogId) {
+    await exitBlogStream({ targetMode: nextMode });
+    return;
+  }
+  if (streamMode === nextMode) return;
+
+  saveCurrentStreamToCache();
+  streamMode = nextMode;
+  followingPickerOpen = nextMode === 'following' && state.followedFeedIds.length === 0;
+  pendingAnim = 'post-next';
+
+  const cached = streamCache[nextMode];
+  if (isStreamCacheValid(cached)) {
+    deck = [...cached.deck];
+    postIndex = Math.min(cached.postIndex || 0, Math.max(0, deck.length - 1));
+    slideIndex = cached.slideIndex || 0;
+    blogRelatedBlogs = [...(cached.blogRelatedBlogs || [])];
+    starterBlogs = [...(cached.starterBlogs || [])];
+    heroEnteredAt = performance.now();
+    heroDwellPausedAt = null;
+    renderStream();
+  } else {
+    deck = [];
+    postIndex = 0;
+    slideIndex = 0;
+    blogRelatedBlogs = [];
+    await loadActiveDeck();
+  }
+  announce(`Switched to ${nextMode === 'following' ? 'Following' : 'For You'}`);
+}
+
+async function openReaderFor(article, resumeAnchorId = null) {
+  if (!article) return;
+  registerArticle(article);
+  captureFocusForModal();
+  const needsFetch = !article.readerHtml;
+  readerState = {
+    articleId: article.id,
+    resumeAnchorId,
+    openedAt: performance.now(),
+    loading: needsFetch
+  };
+  pushOrReplaceUiLayer('reader');
+  aaPopoverOpen = false;
+  renderReader();
+  syncBackgroundInert();
+  focusInsideModal(readerMount);
+  emitSignalOnce(article, 'reader-open');
+
+  if (needsFetch) {
+    try {
+      const full = await getArticle(article.id);
+      if (full && typeof full === 'object') {
+        registerArticle(full);
+      }
+    } catch {
+      // Keep fallback hook/blocks rendering if offline
+    } finally {
+      if (readerState?.articleId === article.id) {
+        readerState.loading = false;
+        renderReader();
+      }
+    }
+  }
+
+  requestAnimationFrame(() => {
+    if (readerState?.articleId !== article.id) return;
+    const scroller = document.getElementById('reader-scroll');
+    if (!scroller) return;
+    if (resumeAnchorId) {
+      const anchor = scroller.querySelector('[data-resume-anchor="true"]');
+      if (anchor) {
+        anchor.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return;
+      }
+    }
+    scroller.scrollTop = 0;
+  });
+}
+
+function closeActiveModal() {
+  if (aaPopoverOpen) {
+    aaPopoverOpen = false;
+    patchAaPopoverInPlace();
+    const aaBtn = readerMount.querySelector('[data-action="toggle-aa"]');
+    if (aaBtn instanceof HTMLElement) aaBtn.focus({ preventScroll: true });
+    return;
+  }
+  if (moreSheetArticleId) {
+    moreSheetArticleId = null;
+    renderSheet();
+  } else if (savedShelfOpen) {
+    savedShelfOpen = false;
+    renderSheet();
+  } else if (tuneDrawerOpen) {
+    tuneDrawerOpen = false;
+    tuneOpenToken += 1;
+    stopStatusPolling();
+    if (refreshInProgress || pollObservedSyncing || isStatusSyncing(syncStatus)) {
+      pendingRefreshDeckReload = true;
+    }
+    refreshInProgress = false;
+    refreshStartedAt = 0;
+    pollObservedSyncing = false;
+    renderSheet();
+  } else if (searchOpen) {
+    searchOpen = false;
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+    searchRequestToken += 1;
+    searchLoading = false;
+    renderSheet();
+  } else if (readerState) {
+    readerState = null;
+    readerHeadings = [];
+    renderReader();
+  }
+  syncBackgroundInert();
+  restoreFocusAfterModal();
+  popOverlayHistoryLayer();
+}
+
+function openTuneDrawer() {
+  captureFocusForModal();
+  pushOrReplaceUiLayer('tune');
+  tuneDrawerOpen = true;
+  renderSheet();
+  syncBackgroundInert();
+  focusInsideModal(sheetMount);
+  const token = ++tuneOpenToken;
+  getStatus()
+    .then(async (data) => {
+      if (!tuneDrawerOpen || token !== tuneOpenToken) return;
+      const offlineNow = Boolean(data?.offline || data?.status === 'offline');
+      if (data && typeof data === 'object') {
+        syncStatus = { ...syncStatus, ...data };
+        isOffline = offlineNow;
+      }
+      patchSyncStatusBox();
+      const syncing = isStatusSyncing(syncStatus);
+      if (pendingRefreshDeckReload && offlineNow) {
+        pendingRefreshDeckReload = false;
+        patchSyncStatusBox();
+        return;
+      }
+      if (pendingRefreshDeckReload && !syncing) {
+        pendingRefreshDeckReload = false;
+        invalidateStreamCaches();
+        const card = currentCard();
+        await loadActiveDeck({
+          restorePostId: card?.id || null,
+          restoreSlide: slideIndex
+        });
+        showToast('Feeds refreshed');
+        if (tuneDrawerOpen) {
+          patchSyncStatusBox();
+          renderSheet();
+        }
+        return;
+      }
+      if (refreshInProgress || syncing) {
+        pollObservedSyncing = Boolean(syncing);
+        stopStatusPolling();
+        statusPollTimer = setTimeout(pollStatusLoop, 800);
+      }
+    })
+    .catch(() => {});
+}
+
+function renderSearchResultsHtml() {
+  const q = searchQuery.trim();
+  if (!q) {
+    return `<p class="search-state">Search by title, blog, or topic.</p>`;
+  }
+  if (searchLoading) {
+    return `<p class="search-state" role="status">Searching…</p>`;
+  }
+  if (searchError) {
+    return `<p class="search-state" role="status">${esc(searchError)}</p>`;
+  }
+  if (searchResults.length === 0) {
+    return `<p class="search-state">No articles matched “${esc(q)}”.</p>`;
+  }
+  return searchResults
+    .map((item) => {
+      const blog = item?.blog || resolveBlogForArticle(item);
+      const mins = Number(item?.estimatedReadMinutes) || 1;
+      return `
+        <button
+          type="button"
+          class="list-row search-result-row"
+          data-action="open-search-result"
+          data-article-id="${esc(item.id)}"
+        >
+          <span class="search-result-body">
+            <span class="list-row-title">${esc(item.title || 'Untitled')}</span>
+            <span class="list-row-sub">${esc(blog?.title || item.feedTitle || '')} · ${mins} min read</span>
+          </span>
+          ${icon('chevRight', { size: 16 })}
+        </button>
+      `;
+    })
+    .join('');
+}
+
+function patchSearchResults() {
+  const container = document.getElementById('search-results');
+  if (!container) return;
+  container.innerHTML = renderSearchResultsHtml();
+}
+
+async function runSearch(query) {
+  const q = String(query || '').trim();
+  const token = ++searchRequestToken;
+  if (!q) {
+    searchLoading = false;
+    searchError = '';
+    searchResults = [];
+    patchSearchResults();
+    return;
+  }
+  searchLoading = true;
+  searchError = '';
+  patchSearchResults();
+  try {
+    const data = await searchArticles(q);
+    if (token !== searchRequestToken || !searchOpen) return;
+    const results = Array.isArray(data) ? data : data?.results || [];
+    results.forEach((item) => {
+      if (item && item.id) registerArticle(item);
+    });
+    searchResults = results.filter((item) => item && item.id);
+    searchError = '';
+  } catch {
+    if (token !== searchRequestToken || !searchOpen) return;
+    searchResults = [];
+    searchError = 'Search is unavailable right now. Please try again.';
+  } finally {
+    if (token === searchRequestToken && searchOpen) {
+      searchLoading = false;
+      patchSearchResults();
+    }
+  }
+}
+
+function scheduleSearch() {
+  clearTimeout(searchDebounceTimer);
+  searchDebounceTimer = null;
+  const q = searchQuery.trim();
+  searchRequestToken += 1;
+  searchLoading = Boolean(q);
+  searchError = '';
+  if (!q) {
+    searchResults = [];
+    patchSearchResults();
+    return;
+  }
+  patchSearchResults();
+  const token = searchRequestToken;
+  searchDebounceTimer = setTimeout(() => {
+    if (!searchOpen || token !== searchRequestToken) return;
+    runSearch(q);
+  }, 250);
+}
+
+function openSearchSheet() {
+  if (!state.onboardingComplete) return;
+  captureFocusForModal();
+  pushOrReplaceUiLayer('search');
+  searchOpen = true;
+  searchQuery = '';
+  searchResults = [];
+  searchLoading = false;
+  searchError = '';
+  searchRequestToken += 1;
+  clearTimeout(searchDebounceTimer);
+  searchDebounceTimer = null;
+  renderSheet();
+  syncBackgroundInert();
+  focusInsideModal(sheetMount);
+  requestAnimationFrame(() => {
+    const input = document.getElementById('search-input');
+    if (input instanceof HTMLInputElement) input.focus({ preventScroll: true });
+  });
+}
+
+function openSearchResult(articleId) {
+  const article = articleById.get(articleId);
+  if (!article) return;
+  clearTimeout(searchDebounceTimer);
+  searchDebounceTimer = null;
+  searchRequestToken += 1;
+  searchOpen = false;
+  searchLoading = false;
+  renderSheet();
+  openReaderFor(article, null);
+}
+
+function toggleLike(articleId, { withBurst = false } = {}) {
+  const article = articleById.get(articleId);
+  if (!article) return;
+  const exists = state.likedIds.includes(articleId);
+  const nextLiked = exists
+    ? state.likedIds.filter((id) => id !== articleId)
+    : [articleId, ...state.likedIds];
+
+  persistTastePatch({ likedIds: nextLiked });
+  postEvent({
+    articleId: article.id,
+    feedId: article.feedId,
+    signal: exists ? 'unlike' : 'like'
+  }).catch(() => {});
+
+  if (withBurst && !exists) {
+    const stage = document.getElementById('card-stage');
+    if (stage) {
+      const burst = document.createElement('div');
+      burst.className = 'heart-burst';
+      burst.innerHTML = icon('heartFilled', { size: 74 });
+      stage.appendChild(burst);
+      setTimeout(() => burst.remove(), 700);
+    }
+  } else {
+    showToast(exists ? 'Removed Like' : 'Liked post');
+  }
+  updateDockStates();
+}
+
+function triggerDoubleTapLike() {
+  const card = currentCard();
+  if (!card) return;
+  const already = state.likedIds.includes(card.id);
+  if (already) {
+    const stage = document.getElementById('card-stage');
+    if (stage) {
+      const burst = document.createElement('div');
+      burst.className = 'heart-burst';
+      burst.innerHTML = icon('heartFilled', { size: 74 });
+      stage.appendChild(burst);
+      setTimeout(() => burst.remove(), 700);
+    }
+    return;
+  }
+  toggleLike(card.id, { withBurst: true });
+}
+
+function toggleSave(articleId) {
+  const article = articleById.get(articleId);
+  const exists = state.savedIds.includes(articleId);
+  const nextSaved = exists
+    ? state.savedIds.filter((id) => id !== articleId)
+    : [articleId, ...state.savedIds];
+
+  persistTastePatch({ savedIds: nextSaved });
+  if (article) {
+    postEvent({
+      articleId: article.id,
+      feedId: article.feedId,
+      signal: exists ? 'unsave' : 'save'
+    }).catch(() => {});
+  }
+
+  showToast(exists ? 'Removed from Saved' : 'Saved to your shelf');
+  updateDockStates();
+
+  if (readerState && readerState.articleId === articleId) {
+    const saveBtn = document.getElementById('reader-save-btn');
+    if (saveBtn) {
+      const nowSaved = !exists;
+      saveBtn.classList.toggle('is-saved', nowSaved);
+      saveBtn.setAttribute('aria-pressed', nowSaved ? 'true' : 'false');
+      saveBtn.setAttribute('aria-label', nowSaved ? 'Remove from Saved' : 'Save article');
+      saveBtn.innerHTML = icon(nowSaved ? 'bookmarkFilled' : 'bookmark', { size: 17 });
+    }
+  }
+  if (savedShelfOpen) {
+    if (exists) {
+      const focusBefore = captureFocusDescriptor();
+      savedItemsList = savedItemsList.filter((item) => (item.articleId || item.id) !== articleId);
+      renderSheet();
+      if (focusBefore && focusBefore.rootId === 'overlay-sheet' && !restoreFocusDescriptor(focusBefore)) {
+        const fallback = sheetMount.querySelector('.sheet-panel button:not([disabled]), .sheet-panel [href]');
+        if (fallback instanceof HTMLElement) fallback.focus({ preventScroll: true });
+      }
+    } else {
+      refreshSavedShelf();
+    }
+  }
+}
+
+async function toggleFollowBlog(feedId) {
+  if (!feedId) return;
+  const blog = blogById.get(feedId);
+  const exists = state.followedFeedIds.includes(feedId);
+  const nextFollowed = exists
+    ? state.followedFeedIds.filter((id) => id !== feedId)
+    : [...state.followedFeedIds, feedId];
+
+  const wasPickerVisible = isStarterFollowVisible();
+  if (wasPickerVisible) followingPickerOpen = true;
+  const focusDesc = captureFocusDescriptor();
+
+  persistTastePatch({ followedFeedIds: nextFollowed }, { localOnly: true });
+  invalidateStreamCaches(['following']);
+
+  showToast(
+    exists
+      ? `Unfollowed ${blog?.title || 'blog'}`
+      : `Following ${blog?.title || 'blog'}`
+  );
+
+  if (wasPickerVisible) {
+    // Keep the starter picker open while following multiple blogs; update in place.
+    const count = state.followedFeedIds.length;
+    document.querySelectorAll('[data-starter-follow-count]').forEach((el) => {
+      el.textContent = `Following ${count}`;
+    });
+    document.querySelectorAll('.starter-follow-card [data-action="follow-blog"]').forEach((btn) => {
+      const id = btn.getAttribute('data-blog-id');
+      const nowFollowing = state.followedFeedIds.includes(id);
+      btn.classList.toggle('is-following', nowFollowing);
+      btn.setAttribute('aria-pressed', nowFollowing ? 'true' : 'false');
+      const label = btn.querySelector('span');
+      if (label) label.textContent = nowFollowing ? 'Following' : 'Follow';
+      const svg = btn.querySelector('svg');
+      if (svg) svg.outerHTML = icon(nowFollowing ? 'following' : 'follow', { size: 14 });
+    });
+    const finishBtn = document.querySelector(
+      '.starter-follow-card [data-action="finish-following-setup"]'
+    );
+    if (finishBtn) finishBtn.disabled = count === 0;
+    if (tuneDrawerOpen) renderSheet();
+    try {
+      await postEvent({
+        articleId: null,
+        feedId,
+        signal: exists ? 'unfollow-blog' : 'follow-blog'
+      });
+    } catch {
+      // Offline queue handles retry
+    }
+    return;
+  }
+
+  if (streamMode === 'following' || scopedBlogId) {
+    renderStream();
+    restoreFocusDescriptor(focusDesc);
+  } else {
+    // Update inline follow buttons on short post footers / outtro slides without losing scroll
+    document.querySelectorAll(`[data-action="follow-blog"][data-blog-id="${CSS.escape(feedId)}"]`).forEach((btn) => {
+      const nowFollowing = !exists;
+      btn.classList.toggle('is-following', nowFollowing);
+      btn.setAttribute('aria-pressed', nowFollowing ? 'true' : 'false');
+      const label = btn.querySelector('span');
+      if (label) label.textContent = nowFollowing ? 'Following' : 'Follow';
+    });
+  }
+  if (tuneDrawerOpen) renderSheet();
+
+  try {
+    await postEvent({
+      articleId: null,
+      feedId,
+      signal: exists ? 'unfollow-blog' : 'follow-blog'
+    });
+    if (streamMode === 'following' && !scopedBlogId && !isStarterFollowVisible()) {
+      const card = currentCard();
+      await loadActiveDeck({
+        restorePostId: card?.id || null,
+        restoreSlide: slideIndex
+      });
+    }
+  } catch {
+    // Offline queue handles retry
+  }
+}
+
+function lessLikeThis(article) {
+  if (!article) return;
+  const removedId = article.id;
+  dismissedSessionIds.add(removedId);
+  postEvent({ articleId: removedId, feedId: article.feedId, signal: 'less-like-this' }).catch(() => {});
+
+  const prevDeck = [...deck];
+  const prevIdx = postIndex;
+  deck = deck.filter((c) => c.id !== removedId);
+  if (postIndex >= deck.length && !hasBlogrollCard()) {
+    postIndex = Math.max(0, deck.length - 1);
+  }
+  slideIndex = 0;
+  saveCurrentStreamToCache();
+  renderStream();
+
+  showToast('Showing fewer like this', {
+    undoLabel: 'Undo',
+    onUndo: () => {
+      dismissedSessionIds.delete(removedId);
+      postEvent({ articleId: removedId, feedId: article.feedId, signal: 'undo-less' }).catch(() => {});
+      deck = prevDeck;
+      postIndex = Math.min(prevIdx, Math.max(0, deck.length - 1));
+      slideIndex = 0;
+      saveCurrentStreamToCache();
+      renderStream();
+    }
+  });
+}
+
+async function toggleMuteBlog(feedId) {
+  if (!feedId) return;
+  const blog = blogById.get(feedId);
+  const exists = state.mutedFeedIds.includes(feedId);
+  const prevMuted = [...state.mutedFeedIds];
+  const prevFollowed = [...state.followedFeedIds];
+  const wasFollowing = prevFollowed.includes(feedId);
+  const nextMuted = exists
+    ? prevMuted.filter((id) => id !== feedId)
+    : [...prevMuted, feedId];
+  const nextFollowed = !exists
+    ? prevFollowed.filter((id) => id !== feedId)
+    : prevFollowed;
+
+  persistTastePatch({ mutedFeedIds: nextMuted, followedFeedIds: nextFollowed });
+  invalidateStreamCaches();
+
+  const signalPromise = (async () => {
+    try {
+      await postEvent({
+        articleId: null,
+        feedId,
+        signal: exists ? 'unmute-blog' : 'mute-blog'
+      });
+      if (!exists && wasFollowing) {
+        // Backend mute-blog also drops the follow; emit explicitly for clarity.
+        await postEvent({ articleId: null, feedId, signal: 'unfollow-blog' });
+      }
+    } catch {}
+  })();
+
+  if (!exists && readerState && articleById.get(readerState.articleId)?.feedId === feedId) {
+    readerState = null;
+    renderReader();
+  }
+  if (!exists && scopedBlogId === feedId) {
+    await exitBlogStream();
+  } else if (!exists) {
+    deck = deck.filter((c) => c.feedId !== feedId);
+    postIndex = Math.min(postIndex, Math.max(0, deck.length - 1));
+    slideIndex = 0;
+    saveCurrentStreamToCache();
+    renderStream();
+  } else {
+    // Unmuted: sync the server signal, then refresh the active deck if visible.
+    await signalPromise;
+    if (state.onboardingComplete) {
+      if (isStarterFollowVisible()) {
+        renderStream();
+      } else {
+        const card = currentCard();
+        await loadActiveDeck({
+          restorePostId: card?.id || null,
+          restoreSlide: slideIndex
+        });
+      }
+    }
+  }
+
+  if (tuneDrawerOpen) renderSheet();
+  syncBackgroundInert();
+
+  if (!exists) {
+    showToast(`Muted ${blog?.title || 'blog'}`, {
+      undoLabel: 'Undo',
+      onUndo: async () => {
+        const followedBeforeUndo = state.followedFeedIds.includes(feedId);
+        persistTastePatch(
+          { mutedFeedIds: prevMuted, followedFeedIds: prevFollowed },
+          { localOnly: true }
+        );
+        invalidateStreamCaches();
+        try {
+          await putTaste({ mutedFeedIds: prevMuted, followedFeedIds: prevFollowed });
+        } catch {}
+        try {
+          await postEvent({ articleId: null, feedId, signal: 'unmute-blog' });
+          const shouldFollow = prevFollowed.includes(feedId);
+          if (shouldFollow && !followedBeforeUndo) {
+            await postEvent({ articleId: null, feedId, signal: 'follow-blog' });
+          } else if (!shouldFollow && followedBeforeUndo) {
+            await postEvent({ articleId: null, feedId, signal: 'unfollow-blog' });
+          }
+        } catch {}
+        if (tuneDrawerOpen) renderSheet();
+        syncBackgroundInert();
+        if (!state.onboardingComplete) {
+          renderOnboarding();
+          return;
+        }
+        if (isStarterFollowVisible()) {
+          renderStream();
+          return;
+        }
+        const restoreCard = currentCard();
+        await loadActiveDeck({
+          restorePostId: restoreCard?.id || null,
+          restoreSlide: slideIndex
+        });
+        if (tuneDrawerOpen) renderSheet();
+      }
+    });
+  } else {
+    showToast(`Unmuted ${blog?.title || 'blog'}`);
+  }
+}
+
+function updateDockStates() {
+  const card = currentCard();
+  if (!card) return;
+  const dock = document.querySelector('.card-dock');
+  if (!dock) return;
+  const isLiked = state.likedIds.includes(card.id);
+  const isSaved = state.savedIds.includes(card.id);
+  const likeBtn = dock.querySelector('[data-action="toggle-like"]');
+  const saveBtn = dock.querySelector('[data-action="toggle-save"]');
+  if (likeBtn) {
+    likeBtn.classList.toggle('is-liked', isLiked);
+    likeBtn.setAttribute('aria-pressed', isLiked ? 'true' : 'false');
+    const lbl = likeBtn.querySelector('span');
+    if (lbl) lbl.textContent = isLiked ? 'Liked' : 'Like';
+    const svg = likeBtn.querySelector('svg');
+    if (svg) svg.outerHTML = icon(isLiked ? 'heartFilled' : 'heart', { size: 17 });
+  }
+  if (saveBtn) {
+    saveBtn.classList.toggle('is-saved', isSaved);
+    saveBtn.setAttribute('aria-pressed', isSaved ? 'true' : 'false');
+    const lbl = saveBtn.querySelector('span');
+    if (lbl) lbl.textContent = isSaved ? 'Saved' : 'Save';
+    const svg = saveBtn.querySelector('svg');
+    if (svg) svg.outerHTML = icon(isSaved ? 'bookmarkFilled' : 'bookmark', { size: 17 });
+  }
+}
+
+/* ============================================================
+   SYNC STATUS & MANUAL REFRESH POLLING
+   ============================================================ */
+function stopStatusPolling() {
+  if (statusPollTimer) {
+    clearTimeout(statusPollTimer);
+    statusPollTimer = null;
+  }
+}
+
+function isStatusSyncing(statusObj) {
+  return Boolean(
+    statusObj &&
+      (statusObj.status === 'syncing' ||
+        statusObj.syncing === true ||
+        statusObj.activeJob)
+  );
+}
+
+function getCachedCardCount() {
+  const raw = syncStatus?.cachedArticleCount ?? syncStatus?.cachedDeckCount;
+  if (raw !== undefined && raw !== null && Number.isFinite(Number(raw))) return Number(raw);
+  return deck.length;
+}
+
+function formatSyncSummary() {
+  const active = syncStatus?.activeJob;
+  if (refreshInProgress || isStatusSyncing(syncStatus)) {
+    const elapsed = refreshStartedAt
+      ? `${((performance.now() - refreshStartedAt) / 1000).toFixed(1)}s`
+      : '';
+    if (active && Number.isFinite(active.totalCount) && active.totalCount > 0) {
+      return `Refreshing feeds… ${active.completedCount || 0}/${active.totalCount}${elapsed ? ` (${elapsed})` : ''}`;
+    }
+    if (Number.isFinite(syncStatus?.totalCount) && syncStatus.totalCount > 0) {
+      return `Refreshing feeds… ${syncStatus.completedCount || 0}/${syncStatus.totalCount}${elapsed ? ` (${elapsed})` : ''}`;
+    }
+    return `Refreshing feeds…${elapsed ? ` (${elapsed})` : ''}`;
+  }
+
+  if (syncStatus?.status === 'offline' || syncStatus?.offline || isOffline) {
+    const cachedCount = getCachedCardCount();
+    return `Offline — ${cachedCount} cards cached locally`;
+  }
+
+  const count = getCachedCardCount();
+  const lastAt = syncStatus?.lastCompletedAt || syncStatus?.lastRefreshedAt;
+  const timeText = lastAt ? `Last sync ${formatRelativeTime(lastAt)}` : 'Ready';
+  const degraded = Number(syncStatus?.degradedFeedCount || 0);
+  const degradedNote = degraded > 0 ? ` · ${degraded} quiet` : '';
+  return `${count} cards ready · ${timeText}${degradedNote}`;
+}
+
+function patchSyncStatusBox() {
+  patchTopSyncPill();
+  const box = document.getElementById('sync-status-box');
+  if (!box) return;
+  const dot = box.querySelector('.status-dot');
+  const textEl = box.querySelector('[data-sync-text]');
+  const btn = box.querySelector('[data-action="refresh-feeds"]');
+  const syncing = refreshInProgress || isStatusSyncing(syncStatus);
+  const offline = Boolean(syncStatus?.offline || syncStatus?.status === 'offline' || isOffline);
+
+  if (dot) {
+    dot.classList.toggle('is-syncing', syncing);
+    dot.classList.toggle('is-offline', !syncing && offline);
+  }
+  if (textEl) {
+    textEl.textContent = formatSyncSummary();
+  }
+  if (btn) {
+    btn.disabled = syncing;
+    btn.textContent = syncing ? 'Syncing…' : 'Refresh feeds now';
+  }
+}
+
+async function pollStatusLoop() {
+  stopStatusPolling();
+  if (!tuneDrawerOpen) return;
+  if (!refreshInProgress && !isStatusSyncing(syncStatus) && !pendingRefreshDeckReload) return;
+
+  try {
+    const data = await getStatus();
+    if (!tuneDrawerOpen) return;
+    if (data && typeof data === 'object') {
+      syncStatus = { ...syncStatus, ...data };
+      isOffline = Boolean(data.offline || data.status === 'offline');
+    }
+    const offlineNow = Boolean(data?.offline || data?.status === 'offline');
+    const stillSyncing = isStatusSyncing(syncStatus);
+    if (stillSyncing) pollObservedSyncing = true;
+    patchSyncStatusBox();
+
+    if (stillSyncing) {
+      statusPollTimer = setTimeout(pollStatusLoop, 800);
+      return;
+    }
+
+    if (offlineNow) {
+      const wasRefreshing = refreshInProgress;
+      refreshInProgress = false;
+      refreshStartedAt = 0;
+      pollObservedSyncing = false;
+      pendingRefreshDeckReload = false;
+      patchSyncStatusBox();
+      if (wasRefreshing) showToast('Could not reach server to refresh feeds');
+      return;
+    }
+
+    const wasRefreshing = refreshInProgress || pollObservedSyncing || pendingRefreshDeckReload;
+    const elapsedSec = refreshStartedAt
+      ? ((performance.now() - refreshStartedAt) / 1000).toFixed(1)
+      : null;
+    refreshInProgress = false;
+    refreshStartedAt = 0;
+    pollObservedSyncing = false;
+    pendingRefreshDeckReload = false;
+    patchSyncStatusBox();
+    if (wasRefreshing) {
+      invalidateStreamCaches();
+      const card = currentCard();
+      await loadActiveDeck({
+        restorePostId: card?.id || null,
+        restoreSlide: slideIndex
+      });
+      showToast(elapsedSec ? `Feeds refreshed (${elapsedSec}s)` : 'Feeds refreshed');
+      if (tuneDrawerOpen) renderSheet();
+    }
+  } catch {
+    if (!tuneDrawerOpen) return;
+    if (refreshInProgress) {
+      refreshInProgress = false;
+      refreshStartedAt = 0;
+      patchSyncStatusBox();
+    }
+  }
+}
+
+async function startManualRefresh() {
+  if (refreshInProgress) return;
+  refreshInProgress = true;
+  refreshStartedAt = performance.now();
+  pollObservedSyncing = false;
+  pendingRefreshDeckReload = false;
+  patchSyncStatusBox();
+
+  try {
+    const res = await triggerRefresh();
+    if (!tuneDrawerOpen) {
+      // Closed mid-request: reset local state; reopening Tune will resume from server status.
+      refreshInProgress = false;
+      refreshStartedAt = 0;
+      pendingRefreshDeckReload = true;
+      patchSyncStatusBox();
+      return;
+    }
+    const nextStatus = extractStatusObject(res);
+    if (nextStatus) {
+      syncStatus = { ...syncStatus, ...nextStatus };
+    }
+    if (isStatusSyncing(syncStatus)) pollObservedSyncing = true;
+    patchSyncStatusBox();
+    stopStatusPolling();
+    statusPollTimer = setTimeout(pollStatusLoop, 600);
+  } catch {
+    refreshInProgress = false;
+    refreshStartedAt = 0;
+    patchSyncStatusBox();
+    showToast('Could not reach server to refresh feeds');
+  }
+}
+
+async function refreshSavedShelf() {
+  savedLoading = true;
+  if (savedShelfOpen) renderSheet();
+  try {
+    const data = await getSaved(savedFilter);
+    const items = Array.isArray(data) ? data : data?.items || data?.articles || [];
+    savedItemsList = items.map((item) => {
+      if (item.snapshot) {
+        const flat = {
+          id: item.articleId || item.id,
+          feedId: item.feedId || item.snapshot.feedId,
+          feedTitle: item.snapshot.feedTitle,
+          feedDomain: item.snapshot.feedDomain,
+          title: item.snapshot.title,
+          canonicalUrl: item.snapshot.canonicalUrl,
+          estimatedReadMinutes: item.snapshot.estimatedReadMinutes,
+          hookExcerpt: item.snapshot.hookExcerpt,
+          heroImage: item.snapshot.heroImage,
+          readerHtml: item.snapshot.readerHtml,
+          slides: item.snapshot.slides,
+          blocks: item.snapshot.blocks
+        };
+        registerArticle(flat);
+        return flat;
+      }
+      registerArticle(item);
+      return item;
+    });
+  } catch {
+    savedItemsList = state.savedIds.map((id) => articleById.get(id)).filter(Boolean);
+  } finally {
+    savedLoading = false;
+    if (savedShelfOpen) {
+      renderSheet();
+      if (document.activeElement === document.body) focusInsideModal(sheetMount);
+    }
+  }
+}
+
+/* ============================================================
+   RENDERERS (TARGETED MOUNTS)
+   ============================================================ */
+function renderOnboarding() {
+  if (state.onboardingComplete) {
+    onboardingMount.hidden = true;
+    onboardingMount.innerHTML = '';
+    streamMount.hidden = false;
+    return;
+  }
+  streamMount.hidden = true;
+  onboardingMount.hidden = false;
+
+  const topicCount = state.selectedTopics.length;
+  const importedCount = state.importedFeeds.length;
+  const canStart = topicCount >= 3 || importedCount > 0;
+
+  onboardingMount.innerHTML = `
+    <main class="onboarding-shell">
+      <section class="onboarding-card" aria-labelledby="onboarding-title">
+        <div class="brand-wordmark">Riffle</div>
+        <div>
+          <h1 id="onboarding-title" class="onboarding-title">What are you curious about right now?</h1>
+          <p class="onboarding-sub">Pick 3 or more genres to shape your stream. Zero login, zero unread counters.</p>
+        </div>
+
+        <div class="topic-grid" role="group" aria-label="Interest topics">
+          ${topics
+            .map((t) => {
+              const active = state.selectedTopics.includes(t.id);
+              return `
+                <button
+                  type="button"
+                  class="topic-chip"
+                  data-action="toggle-topic"
+                  data-topic-id="${esc(t.id)}"
+                  aria-pressed="${active ? 'true' : 'false'}"
+                >
+                  ${icon(t.id, { size: 16 })}
+                  <span>${esc(t.label)}</span>
+                </button>
+              `;
+            })
+            .join('')}
+        </div>
+
+        <div class="onboarding-footer">
+          <div class="onboarding-opml-row">
+            <span>${importedCount > 0 ? `${importedCount} OPML feeds ready` : 'Already have RSS feeds?'}</span>
+            <button type="button" class="btn-link" data-action="import-opml">Import OPML file</button>
+          </div>
+          <button
+            type="button"
+            class="btn-primary"
+            data-action="finish-onboarding"
+            ${canStart ? '' : 'disabled'}
+          >
+            ${canStart ? `Start Reading (${importedCount > 0 && topicCount < 3 ? `${importedCount} feeds` : topicCount}) →` : `Pick ${3 - topicCount} more to start`}
+          </button>
+        </div>
+      </section>
+    </main>
+  `;
+}
+
+const HERO_META_OPENER_RE = /^\s*(?:(?:hi|hello|hey)\s+(?:everyone|folks|friends|all|there)\b|sorry\s+(?:i\s+haven['’]?t\s+posted|for\s+the\s+(?:long\s+)?(?:delay|silence|absence))|it['’]?s\s+been\s+(?:a\s+while|a\s+long\s+time|months)\s+since|welcome\s+back\b|(?:quick|brief)\s+(?:housekeeping|update|announcement|note)\b|(?:author['’]?s?|editor['’]?s?)\s+note\b\s*(?:[:—–-]|\s+-)?|note\s+from\s+(?:the\s+)?author\b\s*(?:[:—–-])?|(?:update|updated|disclosure|correction)\s*[:—–-]|in\s+this\s+(?:post|article|essay)\s+i(?:'ll|\s+will|\s+want\s+to)\s+(?:discuss|talk|share|cover)|before\s+we\s+(?:begin|start|dive\s+in)|(?:cross[- ]?posted|originally\s+published)\s+(?:from|at|on)\b|(?:subscribe|support\s+me)\s+(?:to|on)\s+(?:my\s+)?(?:newsletter|patreon|substack))/i;
+
+function getHeroExcerptMax() {
+  if (typeof window === 'undefined') return 640;
+  const vw = window.innerWidth || 420;
+  const vh = window.innerHeight || 800;
+  let max = vw >= 1100 ? 720 : vw >= 600 ? 640 : vw <= 380 ? 520 : 580;
+  if (vh <= 700) max = Math.round(max * 0.82);
+  return max;
+}
+
+function trimHeroExcerpt(raw, maxLength = 360) {
+  const max = Math.max(80, Math.round(Number(maxLength) || 360));
+  const text = String(raw || '').replace(/\s+/g, ' ').trim();
+  if (text.length <= max) return text;
+
+  const windowText = text.slice(0, max + 1);
+  const sentenceRe = /[.!?]["'”’)\]]*(?=\s|$)/g;
+  const minEnd = Math.max(48, Math.floor(max * 0.55));
+  let end = -1;
+  let match;
+  while ((match = sentenceRe.exec(windowText))) {
+    const pos = match.index + match[0].length;
+    if (pos >= minEnd && pos <= max) end = pos;
+  }
+  if (end > 0) return text.slice(0, end).trim();
+
+  let cut = text.slice(0, max + 1);
+  const lastSpace = cut.lastIndexOf(' ');
+  if (lastSpace > 0) {
+    cut = cut.slice(0, lastSpace);
+  } else {
+    const lastHyphen = Math.max(cut.lastIndexOf('-'), cut.lastIndexOf('–'), cut.lastIndexOf('—'));
+    if (lastHyphen > 0) cut = cut.slice(0, lastHyphen);
+    else cut = text.slice(0, max);
+  }
+  cut = cut.replace(/[\s,;:–—-]+$/g, '').replace(/…+$/g, '').trim();
+  return cut ? `${cut}…` : '';
+}
+
+function heroExcerptFor(card) {
+  if (!card) return [];
+  const maxTotal = getHeroExcerptMax();
+  const title = String(card.title || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const blocks = Array.isArray(card.blocks) ? card.blocks : [];
+  const paragraphs = [];
+  for (const block of blocks) {
+    if (paragraphs.length >= 2) break;
+    if (!block || (block.type !== 'paragraph' && block.type !== 'blockquote')) continue;
+    const raw = String(block.text || '').replace(/\s+/g, ' ').trim();
+    if (!raw) continue;
+    if (raw.toLowerCase() === title) continue;
+    if (HERO_META_OPENER_RE.test(raw)) continue;
+    if (raw.split(' ').length < 4) continue;
+    if (paragraphs.includes(raw)) continue;
+    paragraphs.push(raw);
+  }
+
+  const hook = String(card.hookExcerpt || card.summary || '').replace(/\s+/g, ' ').trim();
+  if (paragraphs.length === 0) {
+    if (!hook || HERO_META_OPENER_RE.test(hook)) return [];
+    return [trimHeroExcerpt(hook, Math.min(maxTotal, 560))].filter(Boolean);
+  }
+
+  const firstBudget = Math.max(220, Math.min(360, Math.ceil(maxTotal / 2)));
+  const first = trimHeroExcerpt(paragraphs[0], firstBudget);
+  const result = [first].filter(Boolean);
+  if (paragraphs[1]) {
+    const secondBudget = Math.max(220, maxTotal - first.length);
+    const second = trimHeroExcerpt(paragraphs[1], secondBudget);
+    if (second) result.push(second);
+  }
+  return result;
+}
+
+function renderHeroExcerptHtml(card) {
+  const paragraphs = heroExcerptFor(card);
+  if (paragraphs.length === 0) return '';
+  return `
+    <div class="hero-excerpt">
+      ${paragraphs.map((p) => `<p class="hero-excerpt-p">${esc(p)}</p>`).join('')}
+    </div>
+  `;
+}
+
+function renderHeroSlide(card, blog) {
+  const accent = safeAccentHex(state.theme === 'dark' ? blog.accentDark : blog.accentLight);
+  const isTech = blog.typographyStyle === 'technical';
+  const heroImgUrl = failedImageIds.has(card.id)
+    ? ''
+    : safeMediaUrl(card.heroImage?.proxiedUrl || card.heroImage?.url);
+  const author = String(card.author || blog.author || '').trim();
+  const kickerText = heroKickerText(card, blog);
+
+  const coverHtml = heroImgUrl
+    ? `
+      <div class="hero-cover-frame is-loading" data-hero-loading="true" aria-busy="true">
+        <img
+          src="${esc(heroImgUrl)}"
+          alt="${esc(card.heroImage?.alt || card.title)}"
+          data-hero-card-id="${esc(card.id)}"
+        />
+      </div>
+    `
+    : '';
+
+  const codeHtml =
+    card.heroArchetype === 'code-card' && card.codePreviewSnippet?.code
+      ? `
+        <div class="code-preview-box">
+          <div class="code-preview-lang">${esc(card.codePreviewSnippet?.language || 'code')}</div>
+          <pre>${esc(card.codePreviewSnippet.code)}</pre>
+        </div>
+      `
+      : '';
+
+  return `
+    <div class="hero-layout is-f-card">
+      <div class="hero-body">
+        ${coverHtml}
+        <div class="hero-text-stack">
+          <div class="hero-kicker">${esc(kickerText)}</div>
+          <h1 class="hero-headline ${isTech ? 'is-technical' : 'is-editorial'}">${esc(card.title)}</h1>
+          ${author ? `<div class="hero-author">${esc(author)}</div>` : ''}
+          <div class="hero-accent-rule" style="background: ${accent};" aria-hidden="true"></div>
+          ${renderHeroExcerptHtml(card)}
+          ${codeHtml}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderSlideBlocks(blocks, isTechnical) {
+  return blocks
+    .map((block) => {
+      if (block.type === 'heading') {
+        return `<h2 class="slide-heading">${esc(block.text)}</h2>`;
+      }
+      if (block.type === 'paragraph') {
+        return `<p class="slide-paragraph ${isTechnical ? 'is-technical' : ''}">${esc(block.text)}</p>`;
+      }
+      if (block.type === 'blockquote') {
+        return `<blockquote class="slide-blockquote">${esc(block.text)}</blockquote>`;
+      }
+      if (block.type === 'code') {
+        return `
+          <div class="code-preview-box">
+            <div class="code-preview-lang">${esc(block.language || 'code')}</div>
+            <pre>${esc(block.code)}</pre>
+          </div>
+        `;
+      }
+      if (block.type === 'list') {
+        const tag = block.ordered ? 'ol' : 'ul';
+        const itemsHtml = (block.items || []).map((item) => `<li>${esc(item)}</li>`).join('');
+        return `<${tag} class="slide-list ${isTechnical ? 'is-technical' : ''}">${itemsHtml}</${tag}>`;
+      }
+      if (block.type === 'image') {
+        const imgSrc = safeMediaUrl(block.proxiedUrl || block.url);
+        if (!imgSrc) return '';
+        return `
+          <figure class="slide-figure">
+            <img src="${esc(imgSrc)}" alt="${esc(block.alt || block.caption || '')}" />
+            ${block.caption ? `<figcaption>${esc(block.caption)}</figcaption>` : ''}
+          </figure>
+        `;
+      }
+      return '';
+    })
+    .join('');
+}
+
+function renderCarouselSlide(card, blog, slide, slideNum) {
+  const isTechnical = blog.typographyStyle === 'technical';
+  const isFollowing = state.followedFeedIds.includes(blog.id);
+
+  if (slide.kind === 'reader-handoff') {
+    return `
+      <div class="carousel-slide">
+        <div class="carousel-content">
+          <div class="carousel-inner">
+            <div class="handoff-box">
+              <div class="slide-eyebrow">Continue reading · ~${Number(slide.remainingMinutes) || 4} min left</div>
+              <h2 class="handoff-title">Continue reading &ldquo;${esc(card.title)}&rdquo;</h2>
+              <p class="handoff-copy">
+                You've skimmed the opening highlights. Open Full Reader to pick up right where you left off (~${Number(slide.remainingMinutes) || 4} min left).
+              </p>
+              <button
+                type="button"
+                class="btn-primary"
+                data-action="open-reader"
+                data-resume-anchor="true"
+              >
+                Continue in Full Reader →
+              </button>
+              ${
+                scopedBlogId
+                  ? `<button type="button" class="btn-secondary" data-action="next-post">
+                       Next from ${esc(blog.title)} ${icon('arrowDown', { size: 15 })}
+                     </button>`
+                  : `<button type="button" class="btn-secondary" data-action="enter-blog-stream" data-blog-id="${esc(blog.id)}">
+                       More from ${esc(blog.title)} ›
+                     </button>`
+              }
+              ${
+                !scopedBlogId
+                  ? `<p class="swipe-end-hint">Swipe past the end for more from ${esc(blog.title)}</p>`
+                  : ''
+              }
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  if (slide.kind === 'outtro') {
+    const nextIdx =
+      postIndex + 1 < deck.length ? postIndex + 1 : !scopedBlogId && deck.length > 1 ? 0 : -1;
+    const nextCard = nextIdx >= 0 ? deck[nextIdx] : null;
+    const nextBlog = nextCard ? resolveBlogForArticle(nextCard) : null;
+    const mins = Number(card.estimatedReadMinutes) || 1;
+    return `
+      <div class="carousel-slide">
+        <div class="carousel-content">
+          <div class="carousel-inner">
+            <div class="outtro-box">
+              <div class="slide-eyebrow">Finished · ${mins} min read</div>
+              <h2 class="outtro-title">Enjoyed this blog?</h2>
+              ${blog.bio ? `<p class="outtro-copy">${esc(blog.bio)}</p>` : ''}
+              ${
+                !scopedBlogId
+                  ? `<div class="outtro-actions">
+                       <button type="button" class="btn-secondary outtro-more-btn" data-action="enter-blog-stream" data-blog-id="${esc(blog.id)}">
+                         More from ${esc(blog.title)} ›
+                       </button>
+                     </div>`
+                  : ''
+              }
+              ${
+                nextCard
+                  ? `<button type="button" class="up-next-card" data-action="next-post">
+                       <span class="up-next-label">Up Next · ${String(nextIdx + 1).padStart(2, '0')}</span>
+                       <span class="up-next-title">${esc(nextCard.title)}</span>
+                       <span class="up-next-meta">${esc(nextBlog?.title || '')} · ${Number(nextCard.estimatedReadMinutes) || 1} min read</span>
+                     </button>`
+                  : ''
+              }
+              <p class="swipe-end-hint">Swipe up to read next ↑</p>
+              <p class="outtro-note">${scopedBlogId ? `More posts are in ${esc(blog.title)}.` : 'More posts are in your stream.'}</p>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+  }
+
+  const isPageOne = slideNum === 1 && !isTechnical;
+  const shortFooterHtml = slide.isShortFinalPage
+    ? `
+      <div class="short-post-inline-footer">
+        <span class="short-post-inline-label">Enjoyed ${esc(blog.title)}?</span>
+        <div style="display: flex; align-items: center; gap: 8px;">
+          <button
+            type="button"
+            class="btn-secondary ${isFollowing ? 'is-following' : ''}"
+            data-action="follow-blog"
+            data-blog-id="${esc(blog.id)}"
+            aria-pressed="${isFollowing ? 'true' : 'false'}"
+          >
+            ${icon(isFollowing ? 'following' : 'follow', { size: 14 })}
+            <span>${isFollowing ? 'Following' : `Follow ${esc(blog.title)}`}</span>
+          </button>
+        </div>
+      </div>
+    `
+    : '';
+
+  return `
+    <div class="carousel-slide ${isPageOne ? 'is-page-one' : ''}" data-page="${slideNum}">
+      <div class="carousel-content">
+        <div class="carousel-inner">
+          ${renderSlideBlocks(slide.blocks || [], isTechnical)}
+          ${shortFooterHtml}
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function renderStarterFollowCard() {
+  const suggestions =
+    starterBlogs.length > 0
+      ? starterBlogs
+      : Array.from(blogById.values()).slice(0, 8);
+
+  return `
+    <article id="card-stage" class="post-card starter-follow-card" aria-label="Follow starter blogs">
+      <div class="discovery-card-header">
+        <div class="slide-eyebrow">Following Stream · <span data-starter-follow-count>Following ${state.followedFeedIds.length}</span></div>
+        <h1 class="discovery-card-title">Follow blogs you want to read</h1>
+        <p class="discovery-card-sub">
+          ${
+            state.followedFeedIds.length === 0
+              ? 'You aren’t following any blogs yet. Tap Follow on writers you want to hear from—zero unread badges.'
+              : `You’re following ${state.followedFeedIds.length} ${state.followedFeedIds.length === 1 ? 'blog' : 'blogs'}. Follow a few more, then tap Start reading when you’re ready.`
+          }
+        </p>
+      </div>
+
+      <div class="starter-follow-list">
+        ${
+          suggestions.length === 0
+            ? `<p class="discovery-card-sub" style="padding-top: 12px;">Browse For You and tap Follow on any blog you enjoy.</p>`
+            : suggestions
+                .map((b) => {
+                  const accent = safeAccentHex(state.theme === 'dark' ? b.accentDark : b.accentLight);
+                  const isFollowing = state.followedFeedIds.includes(b.id);
+                  const letter = esc((b.title || '?').trim()[0] || '?');
+                  return `
+                    <div class="starter-follow-item">
+                      <div class="discovery-item-top">
+                        <div class="discovery-item-identity">
+                          <span class="blog-dot" style="background: ${accent};" aria-hidden="true">${letter}</span>
+                          <div style="min-width: 0; flex: 1;">
+                            <div class="discovery-item-title">${esc(b.title)}</div>
+                            <div class="discovery-item-domain">${esc(b.domain || '')}</div>
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          class="follow-pill-btn ${isFollowing ? 'is-following' : ''}"
+                          data-action="follow-blog"
+                          data-blog-id="${esc(b.id)}"
+                          aria-pressed="${isFollowing ? 'true' : 'false'}"
+                        >
+                          ${icon(isFollowing ? 'following' : 'follow', { size: 14 })}
+                          <span>${isFollowing ? 'Following' : 'Follow'}</span>
+                        </button>
+                      </div>
+                      ${b.bio ? `<p class="discovery-item-bio">${esc(b.bio)}</p>` : ''}
+                    </div>
+                  `;
+                })
+                .join('')
+        }
+      </div>
+
+      <div class="discovery-card-footer">
+        <button type="button" class="btn-secondary" data-action="switch-stream-mode" data-mode="for-you">
+          Browse For You
+        </button>
+        <button
+          type="button"
+          class="btn-primary"
+          data-action="finish-following-setup"
+          ${state.followedFeedIds.length === 0 ? 'disabled' : ''}
+        >
+          Start reading →
+        </button>
+      </div>
+    </article>
+  `;
+}
+
+function renderBlogrollDiscoveryCard(scopedBlog) {
+  const peers = blogRelatedBlogs;
+  const prevCtx = blogHistoryStack[blogHistoryStack.length - 1];
+  const returnLabel = prevCtx?.scopedBlogId
+    ? blogById.get(prevCtx.scopedBlogId)?.title || 'Previous Blog'
+    : (prevCtx?.mode || streamMode) === 'following'
+    ? 'Following'
+    : 'For You';
+  const animClass =
+    pendingAnim === 'post-next' ? 'anim-post-next' : pendingAnim === 'post-prev' ? 'anim-post-prev' : '';
+  pendingAnim = null;
+
+  return `
+    <article id="card-stage" class="post-card blogroll-card ${animClass}" aria-label="Blogs linked by ${esc(scopedBlog.title)}">
+      <div class="discovery-card-header">
+        <div class="slide-eyebrow">${icon('compass', { size: 13 })} Blogroll Discovery</div>
+        <h1 class="discovery-card-title">Blogs Linked by ${esc(scopedBlog.title)}</h1>
+        <p class="discovery-card-sub">
+          ${
+            peers.length > 0
+              ? `Independent sites linked from ${esc(scopedBlog.title)}’s posts and blogroll.`
+              : `You’ve reached the end of ${esc(scopedBlog.title)}’s current archive.`
+          }
+        </p>
+      </div>
+
+      <div class="blogroll-list">
+        ${
+          peers.length === 0
+            ? `<p class="discovery-card-sub" style="padding-top: 12px;">No linked blogs indexed from ${esc(scopedBlog.title)} yet.</p>`
+            : peers
+                .map((peer) => {
+                  const accent = safeAccentHex(state.theme === 'dark' ? peer.accentDark : peer.accentLight);
+                  const isFollowing = state.followedFeedIds.includes(peer.id);
+                  const letter = esc((peer.title || '?').trim()[0] || '?');
+                  return `
+                    <div class="blogroll-item">
+                      <div class="discovery-item-top">
+                        <div class="discovery-item-identity">
+                          <span class="blog-dot" style="background: ${accent};" aria-hidden="true">${letter}</span>
+                          <div style="min-width: 0; flex: 1;">
+                            <div class="discovery-item-title">${esc(peer.title)}</div>
+                            <div class="discovery-item-domain">${esc(peer.domain || '')}</div>
+                          </div>
+                        </div>
+                      </div>
+                      ${peer.bio ? `<p class="discovery-item-bio">${esc(peer.bio)}</p>` : ''}
+                      <div class="blogroll-item-actions">
+                        <button
+                          type="button"
+                          class="btn-secondary ${isFollowing ? 'is-following' : ''}"
+                          data-action="follow-blog"
+                          data-blog-id="${esc(peer.id)}"
+                          aria-pressed="${isFollowing ? 'true' : 'false'}"
+                        >
+                          ${icon(isFollowing ? 'following' : 'follow', { size: 14 })}
+                          <span>${isFollowing ? 'Following' : 'Follow'}</span>
+                        </button>
+                        <button
+                          type="button"
+                          class="btn-primary"
+                          data-action="enter-blog-stream"
+                          data-blog-id="${esc(peer.id)}"
+                        >
+                          Read Stream →
+                        </button>
+                      </div>
+                    </div>
+                  `;
+                })
+                .join('')
+        }
+      </div>
+
+      <div class="discovery-card-footer">
+        <button type="button" class="btn-secondary" data-action="exit-blog-stream">
+          ← Back to ${esc(returnLabel)}
+        </button>
+        <button type="button" class="btn-primary" data-action="next-post">
+          Back to Top ↑
+        </button>
+      </div>
+    </article>
+  `;
+}
+
+function renderTopChromeHtml(scopedBlog) {
+  if (scopedBlog) {
+    const isFollowing = state.followedFeedIds.includes(scopedBlog.id);
+    const countLabel = isOnBlogrollCard()
+      ? 'Blogroll'
+      : deck.length > 0
+      ? `${postIndex + 1} of ${deck.length}`
+      : 'Empty';
+    const prevCtx = blogHistoryStack[blogHistoryStack.length - 1];
+    const isNestedBlog = Boolean(prevCtx?.scopedBlogId);
+    const destLabel = (prevCtx?.mode || streamMode) === 'following' ? 'Following' : 'For You';
+    const backLabel = isNestedBlog ? 'Back to previous blog' : `Back to ${destLabel}`;
+    const backText = isNestedBlog ? 'Back' : `Back to ${destLabel}`;
+
+    return `
+      <header class="top-chrome is-scoped">
+        <button type="button" class="chrome-pill chrome-back-btn" data-action="exit-blog-stream" aria-label="${esc(backLabel)}">
+          ${icon('back', { size: 16 })}
+          <span class="chrome-back-full">${esc(backText)}</span>
+          <span class="chrome-back-short">Back</span>
+        </button>
+        <div class="chrome-scope-meta">
+          <span class="chrome-scope-title">${esc(scopedBlog.title)}</span>
+          <span class="chrome-scope-count">· ${esc(countLabel)}</span>
+        </div>
+        <div class="chrome-scoped-actions">
+          <button
+            type="button"
+            class="chrome-icon-btn"
+            data-action="open-saved"
+            aria-label="Saved shelf"
+          >
+            ${icon('bookmark', { size: 18 })}
+          </button>
+          <button
+            type="button"
+            class="chrome-icon-btn tune-pill"
+            data-action="open-tune"
+            aria-label="Tune stream"
+          >
+            ${icon('tune', { size: 18 })}
+            <span class="tune-dot" aria-hidden="true"></span>
+          </button>
+          <button
+            type="button"
+            class="chrome-pill chrome-follow-btn ${isFollowing ? 'is-following' : ''}"
+            data-action="follow-blog"
+            data-blog-id="${esc(scopedBlog.id)}"
+            aria-pressed="${isFollowing ? 'true' : 'false'}"
+          >
+            ${icon(isFollowing ? 'following' : 'follow', { size: 14 })}
+            <span>${isFollowing ? 'Following' : 'Follow'}</span>
+          </button>
+        </div>
+      </header>
+    `;
+  }
+
+  const isForYouActive = streamMode === 'for-you';
+  const isFollowingActive = streamMode === 'following';
+  const syncing = refreshInProgress || isStatusSyncing(syncStatus);
+  const offline = Boolean(syncStatus?.offline || syncStatus?.status === 'offline' || isOffline);
+
+  return `
+    <header class="top-chrome">
+      <div class="top-brand">
+        <span class="brand-orb" aria-hidden="true"></span>
+        <span class="brand-name">Riffle</span>
+      </div>
+      <nav class="stream-mode-tabs" aria-label="Streams">
+        <button
+          type="button"
+          class="stream-mode-tab ${isForYouActive ? 'is-active' : ''}"
+          data-action="switch-stream-mode"
+          data-mode="for-you"
+          aria-pressed="${isForYouActive ? 'true' : 'false'}"
+        >
+          For You
+        </button>
+        <button
+          type="button"
+          class="stream-mode-tab ${isFollowingActive ? 'is-active' : ''}"
+          data-action="switch-stream-mode"
+          data-mode="following"
+          aria-pressed="${isFollowingActive ? 'true' : 'false'}"
+        >
+          Following
+        </button>
+      </nav>
+      <div class="top-sync-pill" role="status" aria-live="polite">
+        <span class="status-dot ${syncing ? 'is-syncing' : offline ? 'is-offline' : ''}"></span>
+        <span data-top-sync-text>${esc(formatTopSyncText())}</span>
+      </div>
+      <button type="button" class="chrome-pill topic-pill" data-action="open-tune" aria-haspopup="dialog">
+        <span>All topics</span>
+        <span class="topic-caret" aria-hidden="true">▾</span>
+      </button>
+      <button type="button" class="chrome-pill search-trigger" data-action="open-search" aria-label="Search articles">
+        ${icon('search', { size: 15 })}
+        <span class="search-trigger-label">Search...</span>
+        <kbd class="search-kbd">⌘K</kbd>
+      </button>
+      <div class="top-chrome-actions">
+        <button type="button" class="chrome-pill saved-pill" data-action="open-saved" aria-label="Saved shelf">
+          <span class="pill-label">Saved</span>
+        </button>
+        <button type="button" class="chrome-pill tune-pill" data-action="open-tune" aria-label="Tune stream">
+          <span class="pill-label">Tune</span>
+          <span class="tune-dot" aria-hidden="true"></span>
+        </button>
+      </div>
+    </header>
+  `;
+}
+
+function renderRiverPanel() {
+  if (!deck.length) return '';
+  const start = Math.max(0, Math.min(postIndex, deck.length - 1));
+  const items = [];
+  for (let idx = start; idx < Math.min(deck.length, start + 4); idx += 1) {
+    const item = deck[idx];
+    if (!item) continue;
+    const itemBlog = resolveBlogForArticle(item);
+    const isCurrent = idx === postIndex;
+    items.push(`
+      <button
+        type="button"
+        class="river-item ${isCurrent ? 'is-current' : ''}"
+        data-action="jump-post"
+        data-post-index="${idx}"
+        ${isCurrent ? 'aria-current="true"' : ''}
+      >
+        <span class="river-node" aria-hidden="true"></span>
+        <span class="river-item-body">
+          <span class="river-item-kicker">${isCurrent ? 'Now Reading' : 'Up Next'}</span>
+          <span class="river-item-blog">${esc(itemBlog?.title || '')}</span>
+          <span class="river-item-title">${esc(item.title || '')}</span>
+          <span class="river-item-meta">${Number(item.estimatedReadMinutes) || 1} min read</span>
+        </span>
+      </button>
+    `);
+  }
+  return `
+    <aside class="river-panel" aria-label="The River">
+      <div class="river-header">
+        <span class="river-title">The River</span>
+        <span class="river-hint">Click to jump</span>
+      </div>
+      <div class="river-timeline">
+        ${items.join('')}
+      </div>
+      <div class="river-footer">${deck.length} posts cached offline · No unread counts</div>
+    </aside>
+  `;
+}
+
+function renderStream() {
+  if (!state.onboardingComplete) {
+    stopFirstBootPolling();
+    onboardingMount.hidden = true;
+    renderOnboarding();
+    return;
+  }
+  onboardingMount.hidden = true;
+  streamMount.hidden = false;
+
+  const scopedBlog = scopedBlogId ? blogById.get(scopedBlogId) || { id: scopedBlogId, title: 'Blog' } : null;
+  const topChromeHtml = renderTopChromeHtml(scopedBlog);
+
+  // First-Boot Live Sync Card or initial deck loading state
+  if ((deckLoading || isStatusSyncing(syncStatus)) && deck.length === 0 && !isStarterFollowVisible()) {
+    const active = syncStatus?.activeJob;
+    const completed = Number(active?.completedCount ?? syncStatus?.completedCount ?? 0);
+    const total = Number(active?.totalCount ?? syncStatus?.totalCount ?? 0);
+    const isSyncingNow = isStatusSyncing(syncStatus);
+    const pct = total > 0 ? Math.min(100, Math.round((completed / total) * 100)) : 0;
+
+    streamMount.innerHTML = `
+      <div class="stream-shell">
+        ${topChromeHtml}
+        <main class="stage-wrap">
+          <div class="stage-card-column">
+            <article id="first-boot-sync-card" class="post-card live-sync-card" aria-live="polite">
+              <div class="brand-wordmark">Riffle</div>
+              <h1 class="live-sync-title">${isSyncingNow ? 'Curating your first reading stack…' : 'Preparing your stream…'}</h1>
+              <div class="live-sync-progress-track">
+                <div class="live-sync-progress-fill ${total > 0 ? '' : 'is-indeterminate'}" style="${total > 0 ? `width: ${pct}%` : ''}"></div>
+              </div>
+              <p class="hero-hook" data-first-boot-status>
+                ${
+                  isSyncingNow
+                    ? total > 0
+                      ? `Fetching initial feeds… ${completed} of ${total}`
+                      : 'Fetching initial feeds from independent blogs…'
+                    : 'Loading your curated stream…'
+                }
+              </p>
+            </article>
+          </div>
+        </main>
+      </div>
+    `;
+    if (isSyncingNow && !scopedBlogId) {
+      ensureFirstBootSyncPolling();
+    }
+    return;
+  }
+
+  stopFirstBootPolling();
+
+  // Starter follow card in Following mode when 0 blogs are followed
+  if (isStarterFollowVisible()) {
+    streamMount.innerHTML = `
+      <div class="stream-shell">
+        ${topChromeHtml}
+        <main class="stage-wrap">
+          <div class="stage-card-column">
+            ${renderStarterFollowCard()}
+          </div>
+        </main>
+      </div>
+    `;
+    return;
+  }
+
+  // Blogroll Discovery Hero Card at end of Blog Stream
+  if (isOnBlogrollCard()) {
+    streamMount.innerHTML = `
+      <div class="stream-shell">
+        ${topChromeHtml}
+        <main class="stage-wrap">
+          <div class="desktop-side-controls">
+            <button type="button" class="stage-nav-btn" aria-label="Previous slide" disabled>
+              ${icon('chevLeft', { size: 20 })}
+            </button>
+          </div>
+          <div class="stage-card-column">
+            <div class="next-card-peek" aria-hidden="true"></div>
+            ${renderBlogrollDiscoveryCard(scopedBlog)}
+          </div>
+          <div class="desktop-side-controls">
+            <button type="button" class="stage-nav-btn" aria-label="Next slide" disabled>
+              ${icon('chevRight', { size: 20 })}
+            </button>
+            <div class="desktop-vert-pill" role="group" aria-label="Post navigation">
+              <button
+                type="button"
+                class="stage-nav-btn"
+                data-action="prev-post"
+                aria-label="Previous post"
+                ${postIndex === 0 ? 'disabled' : ''}
+              >
+                ${icon('arrowUp', { size: 18 })}
+              </button>
+              <button type="button" class="stage-nav-btn" data-action="next-post" aria-label="Wrap to newest post">
+                ${icon('arrowDown', { size: 18 })}
+              </button>
+            </div>
+          </div>
+        </main>
+      </div>
+    `;
+    return;
+  }
+
+  const card = currentCard();
+  if (!card) {
+    streamMount.innerHTML = `
+      <div class="stream-shell">
+        ${topChromeHtml}
+        <main class="stage-wrap">
+          <div class="stage-card-column">
+            <div class="post-card live-sync-card">
+              <h1 class="live-sync-title">${
+                scopedBlogId
+                  ? `No posts available from ${esc(scopedBlog?.title || 'this blog')}`
+                  : streamMode === 'following'
+                  ? 'No recent posts from blogs you follow yet'
+                  : 'No posts left in your current stream'
+              }</h1>
+              <p class="hero-hook">${
+                scopedBlogId
+                  ? 'Return to your stream or refresh feeds in Tune.'
+                  : streamMode === 'following'
+                  ? 'Switch to For You to discover new writers, or refresh feeds in Tune.'
+                  : 'Open Tune to unmute blogs, pick more topics, or refresh feeds.'
+              }</p>
+              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                ${
+                  scopedBlogId
+                    ? `<button type="button" class="btn-primary" data-action="exit-blog-stream">← Back to Stream</button>`
+                    : streamMode === 'following'
+                    ? `<button type="button" class="btn-primary" data-action="switch-stream-mode" data-mode="for-you">Browse For You</button>`
+                    : ''
+                }
+                <button type="button" class="btn-secondary" data-action="open-tune">Open Tune Drawer</button>
+              </div>
+            </div>
+          </div>
+        </main>
+      </div>
+    `;
+    return;
+  }
+
+  const blog = resolveBlogForArticle(card);
+  const accent = safeAccentHex(state.theme === 'dark' ? blog.accentDark : blog.accentLight);
+  const slides = getSlidesForCard(card);
+  const totalSlides = 1 + slides.length;
+  if (slideIndex >= totalSlides) slideIndex = 0;
+
+  const contentTotal = slides.filter((s) => s.kind === 'content').length;
+  const activeSlide = slideIndex === 0 ? null : slides[slideIndex - 1];
+  const pad2 = (n) => String(n).padStart(2, '0');
+  const counterLabel =
+    slideIndex === 0
+      ? `COVER · 01/${pad2(totalSlides)}`
+      : activeSlide?.kind === 'outtro'
+      ? 'FINISHED'
+      : activeSlide?.kind === 'reader-handoff'
+      ? 'CONTINUE'
+      : `PAGE ${slideIndex} OF ${Math.max(1, contentTotal)}`;
+
+  const isLiked = state.likedIds.includes(card.id);
+  const isSaved = state.savedIds.includes(card.id);
+  const initialLetter = esc((blog.title || '?').trim()[0] || '?');
+
+  const slideBars = Array.from({ length: totalSlides }, (_, idx) => {
+    const cls = idx < slideIndex ? 'is-done' : idx === slideIndex ? 'is-active' : '';
+    return `<span class="slide-bar ${cls}"></span>`;
+  }).join('');
+
+  const postAnimClass =
+    pendingAnim === 'post-next' ? 'anim-post-next' : pendingAnim === 'post-prev' ? 'anim-post-prev' : '';
+  pendingAnim = null;
+
+  const allSlidesHtml = `
+    <section class="slide-panel slide-panel-hero" data-slide-index="0">
+      ${renderHeroSlide(card, blog)}
+    </section>
+    ${slides
+      .map(
+        (s, idx) => `
+      <section class="slide-panel" data-slide-index="${idx + 1}">
+        ${renderCarouselSlide(card, blog, s, idx + 1)}
+      </section>
+    `
+      )
+      .join('')}
+  `;
+
+  streamMount.innerHTML = `
+    <div class="stream-shell">
+      ${topChromeHtml}
+
+      <main class="stage-wrap">
+        <div class="stage-card-column">
+          <div class="next-card-peek" aria-hidden="true"></div>
+          <div class="card-shell">
+            <article id="card-stage" class="post-card ${postAnimClass}" data-slide="${slideIndex}" aria-label="${esc(card.title)}">
+              <div class="card-top">
+                <div class="card-folio-row">
+                  <span class="card-folio-source">${slideIndex === 0 ? '' : esc(blog.title)}</span>
+                  <span class="card-folio-counter">${esc(counterLabel)}</span>
+                </div>
+                <div class="card-blog-row">
+                  <span class="blog-monogram" style="background: ${accent};" aria-hidden="true">${initialLetter}</span>
+                  <div class="card-blog-text">
+                    <span class="card-blog-title">${esc(blog.title)}</span>
+                    <span class="card-blog-meta">${esc(blog.domain || blog.title)} · ${esc(formatAge(card.publishedAt))}</span>
+                  </div>
+                  ${
+                    scopedBlogId
+                      ? `<span class="blog-more-pill is-static">Reading blog</span>`
+                      : `<button
+                           type="button"
+                           class="blog-more-pill"
+                           data-action="enter-blog-stream"
+                           data-blog-id="${esc(blog.id)}"
+                           aria-label="More from ${esc(blog.title)}"
+                         >
+                           <span>More from blog</span>
+                           <span aria-hidden="true">›</span>
+                         </button>`
+                  }
+                </div>
+              </div>
+
+              <div id="card-slides-track" class="slides-track" role="region" aria-label="Article slides">
+                ${allSlidesHtml}
+              </div>
+
+              <div class="card-progress-row" aria-hidden="true">
+                <div class="slide-bars">${slideBars}</div>
+              </div>
+            </article>
+
+            <footer class="card-dock" aria-label="Article actions">
+              <button
+                type="button"
+                class="dock-btn ${isLiked ? 'is-liked' : ''}"
+                data-action="toggle-like"
+                data-article-id="${esc(card.id)}"
+                aria-pressed="${isLiked ? 'true' : 'false'}"
+              >
+                ${icon(isLiked ? 'heartFilled' : 'heart', { size: 17 })}
+                <span>${isLiked ? 'Liked' : 'Like'}</span>
+              </button>
+              <button
+                type="button"
+                class="dock-btn ${isSaved ? 'is-saved' : ''}"
+                data-action="toggle-save"
+                data-article-id="${esc(card.id)}"
+                aria-pressed="${isSaved ? 'true' : 'false'}"
+              >
+                ${icon(isSaved ? 'bookmarkFilled' : 'bookmark', { size: 17 })}
+                <span>${isSaved ? 'Saved' : 'Save'}</span>
+              </button>
+              <button
+                type="button"
+                class="dock-btn"
+                data-action="open-more-sheet"
+                data-article-id="${esc(card.id)}"
+                aria-haspopup="dialog"
+              >
+                ${moreDotsIcon(17)}
+                <span>More</span>
+              </button>
+            </footer>
+          </div>
+        </div>
+
+        ${renderRiverPanel()}
+      </main>
+    </div>
+  `;
+
+  attachCarouselTrackSync(card, slides);
+  syncSlidePanelA11y(slideIndex);
+}
+
+function buildFallbackReaderHtml(article) {
+  if (Array.isArray(article.blocks) && article.blocks.length > 0) {
+    return article.blocks
+      .map((b) => {
+        if (b.isResumeAnchor) {
+          return `<span data-resume-anchor="true"></span>` + renderSlideBlocks([b], false);
+        }
+        return renderSlideBlocks([b], false);
+      })
+      .join('');
+  }
+  return article.hookExcerpt ? `<p>${esc(article.hookExcerpt)}</p>` : '';
+}
+
+function prepareReaderBody(rawHtml) {
+  const html = String(rawHtml || '');
+  if (typeof DOMParser === 'undefined') return { html, headings: [] };
+  try {
+    const doc = new DOMParser().parseFromString(`<div id="__reader_root">${html}</div>`, 'text/html');
+    const root = doc.getElementById('__reader_root');
+    if (!root) return { html, headings: [] };
+    const nodes = Array.from(root.querySelectorAll('h2, h3'));
+    const used = new Set();
+    const headings = [];
+    nodes.forEach((node, idx) => {
+      const text = (node.textContent || '').replace(/\s+/g, ' ').trim();
+      if (!text) return;
+      let id = node.getAttribute('id') || `reader-section-${idx + 1}`;
+      if (used.has(id)) {
+        let suffix = 2;
+        while (used.has(`${id}-${suffix}`)) suffix += 1;
+        id = `${id}-${suffix}`;
+      }
+      used.add(id);
+      node.setAttribute('id', id);
+      headings.push({ id, text, level: node.tagName.toLowerCase() === 'h3' ? 3 : 2 });
+    });
+    return { html: root.innerHTML, headings };
+  } catch {
+    return { html, headings: [] };
+  }
+}
+
+function estimateReaderPageCount(article) {
+  if (!article) return 1;
+  if (Array.isArray(article.slides) && article.slides.length > 0) {
+    const contentSlides = article.slides.filter((s) => !s || !s.kind || s.kind === 'content').length;
+    if (contentSlides > 0) return contentSlides;
+  }
+  if (Array.isArray(article.blocks) && article.blocks.length > 0) {
+    const pages = getSlidesForCard(article).filter((s) => s.kind === 'content').length;
+    if (pages > 0) return pages;
+  }
+  const text = String(article.readerHtml || '')
+    .replace(/<[^>]*>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!text) return Math.max(1, Math.ceil(Number(article.estimatedReadMinutes) || 1));
+  return Math.max(1, Math.ceil(text.length / 1800));
+}
+
+function updateReaderScrollState() {
+  const scroller = document.getElementById('reader-scroll');
+  if (!scroller) return;
+  const maxScroll = Math.max(1, scroller.scrollHeight - scroller.clientHeight);
+  const ratio = Math.min(1, Math.max(0, scroller.scrollTop / maxScroll));
+  const pct = Math.round(ratio * 100);
+  const fill = document.getElementById('reader-progress-fill');
+  if (fill) fill.style.width = `${pct}%`;
+  const pctEl = document.getElementById('reader-percent');
+  if (pctEl) pctEl.textContent = `${pct}%`;
+
+  const buttons = Array.from(readerMount.querySelectorAll('.reader-contents [data-anchor-id]'));
+  if (buttons.length === 0) return;
+  const scrollerTop = scroller.getBoundingClientRect().top;
+  let activeId = buttons[0].getAttribute('data-anchor-id');
+  buttons.forEach((btn) => {
+    const id = btn.getAttribute('data-anchor-id');
+    const target = id ? document.getElementById(id) : null;
+    if (target && target.getBoundingClientRect().top - scrollerTop <= 150) activeId = id;
+  });
+  buttons.forEach((btn) => {
+    const isActive = btn.getAttribute('data-anchor-id') === activeId;
+    btn.classList.toggle('is-active', isActive);
+    if (isActive) btn.setAttribute('aria-current', 'true');
+    else btn.removeAttribute('aria-current');
+  });
+}
+
+function renderReader() {
+  if (!readerState) {
+    readerHeadings = [];
+    readerMount.innerHTML = '';
+    return;
+  }
+  const article = articleById.get(readerState.articleId);
+  if (!article) {
+    readerState = null;
+    readerHeadings = [];
+    readerMount.innerHTML = '';
+    return;
+  }
+  const blog = resolveBlogForArticle(article);
+  const accent = safeAccentHex(state.theme === 'dark' ? blog.accentDark : blog.accentLight);
+  const isSaved = state.savedIds.includes(article.id);
+  const safePostUrl = safeHttpUrl(article.canonicalUrl);
+  const heroImgUrl = failedImageIds.has(article.id)
+    ? ''
+    : safeMediaUrl(article.heroImage?.proxiedUrl || article.heroImage?.url);
+  const mins = Number(article.estimatedReadMinutes) || 1;
+
+  const blogArticles = deck.filter((a) => a.feedId === blog.id);
+  const curBlogIdx = blogArticles.findIndex((a) => a.id === article.id);
+  const nextFromBlog = blogArticles.length > 1 && curBlogIdx >= 0
+    ? blogArticles[(curBlogIdx + 1) % blogArticles.length]
+    : null;
+
+  let bodyHtml = article.readerHtml || buildFallbackReaderHtml(article);
+  if (readerState.resumeAnchorId) {
+    if (bodyHtml.includes('data-resume-anchor="true"')) {
+      bodyHtml = bodyHtml.replace(
+        /<span[^>]*data-resume-anchor="true"[^>]*><\/span>/i,
+        '<div id="resume-anchor" data-resume-anchor="true" class="reader-resume-banner">Resumed right after your highlight slides</div>'
+      );
+    } else if (readerState.resumeAnchorId !== 'resume-anchor') {
+      const targetIdEsc = readerState.resumeAnchorId.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      bodyHtml = bodyHtml.replace(
+        new RegExp(`(<[^>]+id=["']${targetIdEsc}["'][^>]*>)`, 'i'),
+        '<div id="resume-anchor" data-resume-anchor="true" class="reader-resume-banner">Resumed right after your highlight slides</div>$1'
+      );
+    }
+  }
+
+  const prepared = prepareReaderBody(bodyHtml);
+  bodyHtml = prepared.html;
+  const headings = prepared.headings;
+  readerHeadings = headings;
+
+  const showHeroFigure = Boolean(heroImgUrl) && !htmlContainsImageUrl(bodyHtml, heroImgUrl);
+  const readerPages = estimateReaderPageCount(article);
+  const authorName = String(article.author || blog.author || '').trim();
+  const bylineName = authorName || blog.title || 'Independent Blog';
+  const bylineMetaParts = [];
+  if (authorName && blog.title) bylineMetaParts.push(blog.title);
+  else if (!authorName && (blog.domain || blog.title)) bylineMetaParts.push(blog.domain || blog.title);
+  bylineMetaParts.push(formatAge(article.publishedAt));
+  bylineMetaParts.push(`${mins} min read`);
+  const initialLetter = esc((blog.title || '?').trim()[0] || '?');
+
+  const contentsHtml =
+    headings.length >= 3
+      ? `
+        <aside class="reader-contents" aria-label="Contents">
+          <div class="reader-contents-title">Contents</div>
+          <nav class="reader-contents-nav" aria-label="Article sections">
+            ${headings
+              .map(
+                (h) => `
+              <button
+                type="button"
+                class="reader-contents-item level-${h.level}"
+                data-action="jump-reader-heading"
+                data-anchor-id="${esc(h.id)}"
+              >
+                ${esc(h.text)}
+              </button>
+            `
+              )
+              .join('')}
+          </nav>
+        </aside>
+      `
+      : '';
+
+  readerMount.innerHTML = `
+    <div class="reader-overlay" role="dialog" aria-modal="true" aria-labelledby="reader-article-title">
+      <header class="reader-header">
+        <div class="reader-bar">
+          <button type="button" class="chrome-pill reader-back-btn" data-action="close-reader" aria-label="Back to stream">
+            ${icon('back', { size: 15 })}
+            <span class="reader-back-full">Back to stream</span>
+            <span class="reader-back-short">Back</span>
+          </button>
+          <div class="reader-crumb">
+            <span class="reader-crumb-context">
+              <span class="reader-crumb-blog">${esc(blog.title)}</span>
+              <span aria-hidden="true"> · </span>
+              <span class="reader-crumb-title">${esc(article.title)}</span>
+              <span aria-hidden="true"> · </span>
+            </span>
+            <span id="reader-percent">0%</span> read
+          </div>
+          <div class="top-chrome-actions reader-actions">
+            <button
+              type="button"
+              class="chrome-pill"
+              data-action="toggle-aa"
+              aria-label="Typography settings"
+              aria-expanded="${aaPopoverOpen ? 'true' : 'false'}"
+            >
+              Aa
+            </button>
+            <button
+              id="reader-save-btn"
+              type="button"
+              class="chrome-pill ${isSaved ? 'is-saved' : ''}"
+              data-action="toggle-save"
+              data-article-id="${esc(article.id)}"
+              aria-label="${isSaved ? 'Remove from Saved' : 'Save article'}"
+              aria-pressed="${isSaved ? 'true' : 'false'}"
+            >
+              ${icon(isSaved ? 'bookmarkFilled' : 'bookmark', { size: 16 })}
+            </button>
+            ${
+              safePostUrl
+                ? `<a
+                     class="chrome-pill reader-open-original"
+                     href="${esc(safePostUrl)}"
+                     target="_blank"
+                     rel="noopener noreferrer"
+                     data-action="track-original"
+                     aria-label="Open original article (opens in new tab)"
+                   >
+                     ${icon('external', { size: 15 })}
+                     <span class="reader-open-full">Open original</span>
+                     <span class="reader-open-short">Original</span>
+                   </a>`
+                : ''
+            }
+          </div>
+        </div>
+        <div class="reader-progress-track">
+          <div id="reader-progress-fill" class="reader-progress-fill"></div>
+        </div>
+      </header>
+
+      <div id="reader-aa-slot">${renderAaPopoverHtml()}</div>
+
+      <div id="reader-scroll" class="reader-scroll">
+        <div class="reader-layout">
+          <article class="reader-article">
+            <div class="reader-kicker">${esc(heroKickerText(article, blog))}</div>
+            <h1 id="reader-article-title">${esc(article.title)}</h1>
+            <div class="reader-byline-row">
+              <div class="reader-byline">
+                <span class="blog-monogram reader-avatar" style="background: ${accent};" aria-hidden="true">${initialLetter}</span>
+                <div class="reader-byline-text">
+                  <div class="reader-byline-name">${esc(bylineName)}</div>
+                  <div class="reader-byline-meta">${esc(bylineMetaParts.join(' · '))}</div>
+                </div>
+              </div>
+              <span class="reader-page-count">${readerPages} ${readerPages === 1 ? 'PAGE' : 'PAGES'}</span>
+            </div>
+            ${
+              showHeroFigure
+                ? `<figure class="reader-hero-figure"><img src="${esc(heroImgUrl)}" alt="${esc(article.heroImage?.alt || article.title)}" /></figure>`
+                : ''
+            }
+            ${readerState.loading ? `<p class="reader-loading">Loading full article…</p>` : ''}
+            ${bodyHtml}
+
+            <div class="reader-footer-nav">
+              <span class="reader-footer-note">Reading position remembered locally · Esc to return to stream</span>
+              ${
+                nextFromBlog
+                  ? `<button type="button" class="btn-primary reader-next-btn" data-action="open-next-in-reader" data-article-id="${esc(nextFromBlog.id)}">
+                      Next from ${esc(blog.title)} ${icon('arrowRight', { size: 15 })}
+                    </button>`
+                  : ''
+              }
+            </div>
+          </article>
+          ${contentsHtml}
+        </div>
+      </div>
+    </div>
+  `;
+
+  const scroller = document.getElementById('reader-scroll');
+  if (scroller) {
+    scroller.addEventListener(
+      'scroll',
+      () => {
+        updateReaderScrollState();
+        const maxScroll = Math.max(1, scroller.scrollHeight - scroller.clientHeight);
+        const ratio = scroller.scrollTop / maxScroll;
+        if (ratio >= 0.65 && readerState) {
+          emitSignalOnce(article, 'reader-deep-scroll', { scrollDepthRatio: Number(ratio.toFixed(2)) });
+        }
+      },
+      { passive: true }
+    );
+    requestAnimationFrame(updateReaderScrollState);
+  }
+}
+
+function renderAaPopoverHtml() {
+  if (!aaPopoverOpen) return '';
+  return `
+    <div class="aa-popover" role="region" aria-label="Typography settings">
+      <div class="aa-row">
+        <span class="aa-label">Font</span>
+        <div class="segmented-row">
+          ${['serif', 'sans', 'mono']
+            .map(
+              (f) => `
+            <button
+              type="button"
+              class="seg-btn"
+              data-action="set-reader-font"
+              data-value="${f}"
+              aria-pressed="${state.readerPrefs.fontFamily === f ? 'true' : 'false'}"
+            >
+              ${f[0].toUpperCase() + f.slice(1)}
+            </button>
+          `
+            )
+            .join('')}
+        </div>
+      </div>
+      <div class="aa-row">
+        <span class="aa-label">Size</span>
+        <div class="segmented-row">
+          ${['sm', 'md', 'lg']
+            .map(
+              (s) => `
+            <button
+              type="button"
+              class="seg-btn"
+              data-action="set-reader-size"
+              data-value="${s}"
+              aria-pressed="${state.readerPrefs.fontSize === s ? 'true' : 'false'}"
+            >
+              ${s.toUpperCase()}
+            </button>
+          `
+            )
+            .join('')}
+        </div>
+      </div>
+      <div class="aa-row">
+        <span class="aa-label">Theme</span>
+        <div class="segmented-row" style="grid-template-columns: 1fr 1fr;">
+          <button
+            type="button"
+            class="seg-btn"
+            data-action="set-theme"
+            data-value="light"
+            aria-pressed="${state.theme === 'light' ? 'true' : 'false'}"
+          >
+            Archival Paper
+          </button>
+          <button
+            type="button"
+            class="seg-btn"
+            data-action="set-theme"
+            data-value="dark"
+            aria-pressed="${state.theme === 'dark' ? 'true' : 'false'}"
+          >
+            Espresso
+          </button>
+        </div>
+      </div>
+    </div>
+  `;
+}
+
+function patchAaPopoverInPlace() {
+  const focusDesc = captureFocusDescriptor();
+  const slot = document.getElementById('reader-aa-slot');
+  if (slot) slot.innerHTML = renderAaPopoverHtml();
+  const aaBtn = readerMount.querySelector('[data-action="toggle-aa"]');
+  if (aaBtn) aaBtn.setAttribute('aria-expanded', aaPopoverOpen ? 'true' : 'false');
+  if (focusDesc) restoreFocusDescriptor(focusDesc);
+}
+
+function applyReaderTypographyPreservingScroll(patch) {
+  const scroller = document.getElementById('reader-scroll');
+  const prevMax = scroller ? Math.max(1, scroller.scrollHeight - scroller.clientHeight) : 1;
+  const prevRatio = scroller ? scroller.scrollTop / prevMax : 0;
+
+  persistTastePatch({ readerPrefs: { ...state.readerPrefs, ...patch } });
+  patchAaPopoverInPlace();
+  renderStream();
+
+  if (scroller) {
+    requestAnimationFrame(() => {
+      const nextMax = Math.max(1, scroller.scrollHeight - scroller.clientHeight);
+      scroller.scrollTop = Math.round(prevRatio * nextMax);
+      const fill = document.getElementById('reader-progress-fill');
+      if (fill) {
+        fill.style.width = `${Math.min(100, Math.round(prevRatio * 100))}%`;
+      }
+    });
+  }
+}
+
+function renderSheet() {
+  const focusDesc = captureFocusDescriptor();
+  renderSheetInner();
+  if (focusDesc && focusDesc.rootId === 'overlay-sheet' && !restoreFocusDescriptor(focusDesc)) {
+    const fallback = sheetMount.querySelector(
+      '.sheet-panel button:not([disabled]), .sheet-panel [href], .sheet-panel input:not([disabled])'
+    );
+    if (fallback instanceof HTMLElement) fallback.focus({ preventScroll: true });
+  }
+}
+
+function renderSheetInner() {
+  if (searchOpen) {
+    sheetMount.innerHTML = `
+      <div class="sheet-backdrop" data-action="close-backdrop">
+        <section class="sheet-panel search-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-search-title">
+          <header class="sheet-header">
+            <div class="search-header-title">
+              <span class="sheet-title" id="sheet-search-title">Search</span>
+              <span class="search-kbd-hint">Ctrl/⌘ K</span>
+            </div>
+            <button type="button" class="sheet-close-btn" data-action="close-search" aria-label="Close search">
+              ${icon('close', { size: 18 })}
+            </button>
+          </header>
+          <div class="sheet-body search-body">
+            <label class="search-input-wrap">
+              ${icon('search', { size: 17 })}
+              <input
+                id="search-input"
+                class="search-input"
+                type="search"
+                placeholder="Search articles and blogs…"
+                value="${esc(searchQuery)}"
+                autocomplete="off"
+                autocapitalize="off"
+                spellcheck="false"
+                aria-label="Search articles"
+              />
+            </label>
+            <div id="search-results" class="search-results" role="list">
+              ${renderSearchResultsHtml()}
+            </div>
+          </div>
+        </section>
+      </div>
+    `;
+    return;
+  }
+
+  if (moreSheetArticleId) {
+    const article = articleById.get(moreSheetArticleId);
+    if (!article) {
+      moreSheetArticleId = null;
+      sheetMount.innerHTML = '';
+      return;
+    }
+    const blog = resolveBlogForArticle(article);
+    const isFollowing = state.followedFeedIds.includes(blog.id);
+    const safePostUrl = safeHttpUrl(article.canonicalUrl);
+
+    sheetMount.innerHTML = `
+      <div class="sheet-backdrop" data-action="close-backdrop">
+        <section class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-more-title">
+          <header class="sheet-header">
+            <div style="min-width: 0;">
+              <h2 id="sheet-more-title" class="sheet-title" style="font-size: 1.05rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">${esc(article.title)}</h2>
+              <div class="list-row-sub">${esc(blog.title)} · ${esc(blog.domain || '')}</div>
+            </div>
+            <button type="button" class="sheet-close-btn" data-action="close-more-sheet" aria-label="Close">
+              ${icon('close', { size: 18 })}
+            </button>
+          </header>
+
+          <div class="sheet-body" style="padding-top: 8px; gap: 0;">
+            <div class="list-card" style="border-top: none;">
+              <button type="button" class="list-row list-row-action" data-action="open-reader" data-article-id="${esc(article.id)}">
+                ${icon('expand', { size: 18 })}
+                <span>Open full reader</span>
+              </button>
+              <button type="button" class="list-row list-row-action" data-action="more-less-like-this">
+                ${icon('thumbDown', { size: 18 })}
+                <span>Fewer like this</span>
+              </button>
+              <button type="button" class="list-row list-row-action" data-action="more-mute-blog" data-blog-id="${esc(blog.id)}">
+                ${icon('mute', { size: 18 })}
+                <span>Mute ${esc(blog.title)}</span>
+              </button>
+              <button type="button" class="list-row list-row-action" data-action="more-follow-blog" data-blog-id="${esc(blog.id)}">
+                ${icon(isFollowing ? 'following' : 'follow', { size: 18 })}
+                <span>${isFollowing ? `Unfollow ${esc(blog.title)}` : `Follow ${esc(blog.title)}`}</span>
+              </button>
+              ${
+                safePostUrl
+                  ? `<a
+                      class="list-row list-row-action"
+                      href="${esc(safePostUrl)}"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      data-action="more-track-original"
+                    >
+                      ${icon('external', { size: 18 })}
+                      <span>Open original ↗</span>
+                      <span class="sr-only">(opens in new tab)</span>
+                    </a>`
+                  : ''
+              }
+              ${
+                scopedBlogId !== blog.id
+                  ? `<button type="button" class="list-row list-row-action" data-action="enter-blog-stream" data-blog-id="${esc(blog.id)}">
+                       ${icon('grid', { size: 18 })}
+                       <span>Browse ${esc(blog.title)} →</span>
+                     </button>`
+                  : ''
+              }
+            </div>
+          </div>
+        </section>
+      </div>
+    `;
+    return;
+  }
+
+  if (savedShelfOpen) {
+    const savedArticles = savedItemsList.filter((a) => {
+      const mins = Number(a.estimatedReadMinutes || 3);
+      if (savedFilter === 'quick') return mins < 5;
+      if (savedFilter === 'deep') return mins >= 5;
+      return true;
+    });
+
+    sheetMount.innerHTML = `
+      <div class="sheet-backdrop" data-action="close-backdrop">
+        <section class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-saved-title">
+          <header class="sheet-header">
+            <h2 id="sheet-saved-title" class="sheet-title">Saved Shelf</h2>
+            <button type="button" class="sheet-close-btn" data-action="close-saved" aria-label="Close">
+              ${icon('close', { size: 18 })}
+            </button>
+          </header>
+
+          <div class="sheet-body">
+            <div class="segmented-row" role="group" aria-label="Filter saved posts">
+              ${[
+                ['all', 'All'],
+                ['quick', 'Quick (<5m)'],
+                ['deep', 'Deep (5m+)']
+              ]
+                .map(
+                  ([val, label]) => `
+                <button
+                  type="button"
+                  class="seg-btn"
+                  data-action="set-saved-filter"
+                  data-value="${val}"
+                  aria-pressed="${savedFilter === val ? 'true' : 'false'}"
+                >
+                  ${label}
+                </button>
+              `
+                )
+                .join('')}
+            </div>
+
+            ${
+              savedLoading && savedArticles.length === 0
+                ? `<p style="color: var(--ink-secondary); margin: 12px 0;">Loading saved shelf…</p>`
+                : savedArticles.length === 0
+                ? `<p style="color: var(--ink-secondary); margin: 12px 0;">No saved posts match this filter yet. Tap Save on any card to keep it here.</p>`
+                : `
+              <div class="list-card">
+                ${savedArticles
+                  .map((a) => {
+                    const b = resolveBlogForArticle(a);
+                    const artId = a.id || a.articleId;
+                    return `
+                      <div class="list-row">
+                        <button
+                          type="button"
+                          style="text-align: left; flex: 1; min-height: 44px;"
+                          data-action="open-article-from-saved"
+                          data-article-id="${esc(artId)}"
+                        >
+                          <div class="list-row-title">${esc(a.title)}</div>
+                          <div class="list-row-sub">${esc(b?.title || a.feedTitle || '')} · ${Number(a.estimatedReadMinutes) || 1} min</div>
+                        </button>
+                        <button
+                          type="button"
+                          class="chrome-pill"
+                          data-action="toggle-save"
+                          data-article-id="${esc(artId)}"
+                          aria-label="Remove ${esc(a.title)}"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    `;
+                  })
+                  .join('')}
+              </div>
+            `
+            }
+          </div>
+        </section>
+      </div>
+    `;
+    return;
+  }
+
+  if (tuneDrawerOpen) {
+    const explorationPct = Math.round((state.dials.explorationRatio ?? 0.25) * 100);
+    const followed = state.followedFeedIds
+      .map((id) => blogById.get(id) || { id, title: id })
+      .filter(Boolean);
+    const muted = state.mutedFeedIds
+      .map((id) => blogById.get(id) || { id, title: id })
+      .filter(Boolean);
+    const syncing = refreshInProgress || isStatusSyncing(syncStatus);
+    const offline = Boolean(syncStatus?.offline || syncStatus?.status === 'offline' || isOffline);
+
+    sheetMount.innerHTML = `
+      <div class="sheet-backdrop" data-action="close-backdrop">
+        <section class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-tune-title">
+          <header class="sheet-header">
+            <h2 id="sheet-tune-title" class="sheet-title">Tune Your Stream</h2>
+            <button type="button" class="sheet-close-btn" data-action="close-tune" aria-label="Close">
+              ${icon('close', { size: 18 })}
+            </button>
+          </header>
+
+          <div class="sheet-body">
+            <div class="tune-box">
+              <div class="sync-status-row">
+                <strong>Familiar ↔ Surprise Me</strong>
+                <span id="exploration-value">${explorationPct}% exploration</span>
+              </div>
+              <input
+                id="exploration-slider"
+                class="range-input"
+                type="range"
+                min="10"
+                max="50"
+                step="5"
+                value="${explorationPct}"
+                aria-label="Exploration ratio"
+              />
+            </div>
+
+            <div class="tune-box">
+              <strong>Reading Length Preference</strong>
+              <div class="segmented-row" role="group" aria-label="Reading length preference">
+                ${[
+                  ['quick', 'Quick Bites'],
+                  ['balanced', 'Balanced'],
+                  ['deep', 'Deep Dives']
+                ]
+                  .map(
+                    ([val, label]) => `
+                  <button
+                    type="button"
+                    class="seg-btn"
+                    data-action="set-length-pref"
+                    data-value="${val}"
+                    aria-pressed="${state.dials.lengthPreference === val ? 'true' : 'false'}"
+                  >
+                    ${label}
+                  </button>
+                `
+                  )
+                  .join('')}
+              </div>
+            </div>
+
+            <div class="tune-box">
+              <strong>Appearance</strong>
+              <div class="segmented-row" style="grid-template-columns: 1fr 1fr;" role="group" aria-label="Theme">
+                <button
+                  type="button"
+                  class="seg-btn"
+                  data-action="set-theme"
+                  data-value="light"
+                  aria-pressed="${state.theme === 'light' ? 'true' : 'false'}"
+                >
+                  Archival Paper
+                </button>
+                <button
+                  type="button"
+                  class="seg-btn"
+                  data-action="set-theme"
+                  data-value="dark"
+                  aria-pressed="${state.theme === 'dark' ? 'true' : 'false'}"
+                >
+                  Espresso
+                </button>
+              </div>
+            </div>
+
+            <div class="tune-box">
+              <h3 class="sheet-section-label">Active Topics</h3>
+              <div class="topic-grid" role="group" aria-label="Active topics">
+                ${topics
+                  .map((t) => {
+                    const active = state.selectedTopics.includes(t.id);
+                    return `
+                      <button
+                        type="button"
+                        class="topic-chip"
+                        data-action="toggle-topic"
+                        data-topic-id="${esc(t.id)}"
+                        aria-pressed="${active ? 'true' : 'false'}"
+                      >
+                        ${icon(t.id, { size: 15 })}
+                        <span>${esc(t.label)}</span>
+                      </button>
+                    `;
+                  })
+                  .join('')}
+              </div>
+            </div>
+
+            ${
+              followed.length > 0 || muted.length > 0
+                ? `
+              <div class="tune-box">
+                <strong>Followed &amp; Muted Blogs</strong>
+                <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+                  ${followed
+                    .map(
+                      (b) => `
+                    <button type="button" class="chrome-pill" data-action="follow-blog" data-blog-id="${esc(b.id)}">
+                      ${icon('following', { size: 14 })}
+                      <span>${esc(b.title)} (Unfollow)</span>
+                    </button>
+                  `
+                    )
+                    .join('')}
+                  ${muted
+                    .map(
+                      (b) => `
+                    <button type="button" class="chrome-pill" data-action="mute-blog" data-blog-id="${esc(b.id)}">
+                      ${icon('mute', { size: 14 })}
+                      <span>${esc(b.title)} (Unmute)</span>
+                    </button>
+                  `
+                    )
+                    .join('')}
+                </div>
+              </div>
+            `
+                : ''
+            }
+
+            <div class="tune-box">
+              <strong>Your Feeds (OPML)</strong>
+              <div style="display: flex; flex-wrap: wrap; gap: 8px;">
+                <button type="button" class="btn-secondary" data-action="import-opml">Import OPML</button>
+                <a class="btn-secondary" href="${esc(exportOpmlUrl())}" download="riffle-feeds.opml">Export OPML</a>
+              </div>
+              ${
+                state.importedFeeds.length > 0
+                  ? `<div class="list-row-sub">${state.importedFeeds.length} imported OPML feed(s)</div>`
+                  : ''
+              }
+            </div>
+
+            <div id="sync-status-box" class="tune-box">
+              <strong>Feed &amp; Sync Status</strong>
+              <div class="sync-status-row" role="status" aria-live="polite">
+                <span>
+                  <span class="status-dot ${syncing ? 'is-syncing' : offline ? 'is-offline' : ''}"></span>
+                  <span data-sync-text>${esc(formatSyncSummary())}</span>
+                </span>
+              </div>
+              <button
+                type="button"
+                class="btn-secondary"
+                data-action="refresh-feeds"
+                ${syncing ? 'disabled' : ''}
+              >
+                ${syncing ? 'Syncing…' : 'Refresh feeds now'}
+              </button>
+            </div>
+          </div>
+        </section>
+      </div>
+    `;
+
+    const slider = document.getElementById('exploration-slider');
+    if (slider) {
+      slider.addEventListener('input', (e) => {
+        const valEl = document.getElementById('exploration-value');
+        if (valEl) valEl.textContent = `${e.target.value}% exploration`;
+      });
+      slider.addEventListener('change', async (e) => {
+        const ratio = Number(e.target.value) / 100;
+        const nextDials = { ...state.dials, explorationRatio: ratio };
+        const card = currentCard();
+        const restoreSlide = slideIndex;
+        persistTastePatch({ dials: nextDials }, { localOnly: true });
+        invalidateStreamCaches();
+        try {
+          await putTaste({ dials: nextDials });
+        } catch {}
+        await loadActiveDeck({
+          restorePostId: card?.id || null,
+          restoreSlide
+        });
+      });
+    }
+    return;
+  }
+
+  sheetMount.innerHTML = '';
+}
+
+/* ============================================================
+   IMAGE FALLBACK & GLOBAL EVENT DELEGATION
+   ============================================================ */
+streamMount.addEventListener(
+  'load',
+  (e) => {
+    const img = e.target;
+    if (!(img instanceof HTMLImageElement)) return;
+    const cardId = img.dataset.heroCardId;
+    if (!cardId) return;
+    const frame = img.closest('.hero-cover-frame, .hero-media-frame, .hero-photo-essay-stage');
+    const validImage = img.naturalWidth >= 120 && img.naturalHeight >= 80;
+    if (validImage) {
+      if (frame) {
+        frame.classList.remove('is-loading');
+        frame.removeAttribute('data-hero-loading');
+        frame.setAttribute('aria-busy', 'false');
+      }
+      return;
+    }
+    if (failedImageIds.has(cardId)) return;
+    failedImageIds.add(cardId);
+    const card = articleById.get(cardId);
+    const heroPanel = img.closest('.slide-panel-hero');
+    if (card && heroPanel) {
+      heroPanel.innerHTML = renderHeroSlide(card, resolveBlogForArticle(card));
+    }
+  },
+  true
+);
+
+streamMount.addEventListener(
+  'error',
+  (e) => {
+    const img = e.target;
+    if (!(img instanceof HTMLImageElement)) return;
+    const cardId = img.dataset.heroCardId;
+    if (!cardId || failedImageIds.has(cardId)) return;
+    failedImageIds.add(cardId);
+
+    const card = articleById.get(cardId);
+    const heroPanel = img.closest('.slide-panel-hero');
+    if (card && heroPanel) {
+      heroPanel.innerHTML = renderHeroSlide(card, resolveBlogForArticle(card));
+    }
+  },
+  true
+);
+
+window.addEventListener('popstate', async () => {
+  if (ignoreNextHistoryPopstate) {
+    ignoreNextHistoryPopstate = false;
+    return;
+  }
+  if (isModalOpen() || aaPopoverOpen) {
+    const closingAaWhileModalOpen = aaPopoverOpen && isModalOpen();
+    suppressHistoryBackOnClose = true;
+    try {
+      closeActiveModal();
+    } finally {
+      suppressHistoryBackOnClose = false;
+    }
+    if (closingAaWhileModalOpen) {
+      const remainingLayer = layerForOpenModal();
+      if (remainingLayer) {
+        try {
+          history.pushState({ riffleLayer: remainingLayer }, '', location.href);
+        } catch {}
+      }
+    }
+    return;
+  }
+  if (scopedBlogId) {
+    suppressHistoryBackOnClose = true;
+    try {
+      await exitBlogStream();
+    } finally {
+      suppressHistoryBackOnClose = false;
+    }
+  }
+});
+
+window.addEventListener('online', async () => {
+  try {
+    await flushPendingEvents();
+  } catch {}
+  try {
+    await flushOfflineTaste();
+  } catch {}
+  try {
+    const boot = await getBootstrap();
+    ingestBootstrapPayload(boot);
+    renderOnboarding();
+    if (!state.onboardingComplete) return;
+    const statusData = await getStatus().catch(() => null);
+    if (statusData && typeof statusData === 'object') {
+      syncStatus = { ...syncStatus, ...statusData };
+      isOffline = Boolean(statusData.offline || statusData.status === 'offline');
+      patchSyncStatusBox();
+    }
+    const card = currentCard();
+    invalidateStreamCaches();
+    await loadActiveDeck({
+      restorePostId: card?.id || null,
+      restoreSlide: slideIndex
+    });
+  } catch {
+    // Keep cached stream if reconnect refresh fails
+  }
+});
+
+document.addEventListener('keydown', (e) => {
+  if (e.key !== 'Tab' || !isModalOpen()) return;
+  const activeRoot = sheetMount.innerHTML.trim() ? sheetMount : readerMount;
+  const dialog = activeRoot.querySelector('[role="dialog"]');
+  if (!dialog) return;
+
+  const focusables = Array.from(
+    dialog.querySelectorAll(
+      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+    )
+  ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+
+  if (focusables.length === 0) return;
+  const first = focusables[0];
+  const last = focusables[focusables.length - 1];
+
+  if (e.shiftKey && document.activeElement === first) {
+    e.preventDefault();
+    last.focus();
+  } else if (!e.shiftKey && document.activeElement === last) {
+    e.preventDefault();
+    first.focus();
+  }
+});
+
+appEl.addEventListener('click', async (e) => {
+  if (aaPopoverOpen && !e.target.closest('.aa-popover') && !e.target.closest('[data-action="toggle-aa"]')) {
+    aaPopoverOpen = false;
+    patchAaPopoverInPlace();
+  }
+
+  const trigger = e.target.closest('[data-action]');
+  if (!trigger) return;
+  const action = trigger.getAttribute('data-action');
+
+  switch (action) {
+    case 'toggle-topic': {
+      const id = trigger.getAttribute('data-topic-id');
+      const exists = state.selectedTopics.includes(id);
+      if (state.onboardingComplete && exists && state.selectedTopics.length <= 1) {
+        showToast('Keep at least 1 topic selected');
+        return;
+      }
+      const nextTopics = exists
+        ? state.selectedTopics.filter((t) => t !== id)
+        : [...state.selectedTopics, id];
+      const focusDesc = captureFocusDescriptor();
+      persistTastePatch({ selectedTopics: nextTopics });
+      invalidateStreamCaches();
+      if (!state.onboardingComplete) {
+        renderOnboarding();
+        restoreFocusDescriptor(focusDesc);
+      } else {
+        trigger.setAttribute('aria-pressed', exists ? 'false' : 'true');
+        const card = currentCard();
+        await loadActiveDeck({
+          restorePostId: card?.id || null,
+          restoreSlide: slideIndex
+        });
+      }
+      break;
+    }
+    case 'finish-onboarding': {
+      if (state.selectedTopics.length < 3 && state.importedFeeds.length === 0) return;
+      persistTastePatch({ onboardingComplete: true });
+      heroEnteredAt = performance.now();
+      renderOnboarding();
+      await loadActiveDeck();
+      break;
+    }
+    case 'finish-following-setup': {
+      if (state.followedFeedIds.length === 0) {
+        renderStream();
+        break;
+      }
+      followingPickerOpen = false;
+      invalidateStreamCaches(['following']);
+      await loadActiveDeck();
+      break;
+    }
+    case 'dismiss-gesture-cue': {
+      gestureCueDismissed = true;
+      try {
+        localStorage.setItem(GESTURE_CUE_KEY, '1');
+      } catch {}
+      document.querySelectorAll('.gesture-cue').forEach((cue) => cue.remove());
+      announce('Gesture tips dismissed');
+      break;
+    }
+    case 'switch-stream-mode': {
+      const mode = trigger.getAttribute('data-mode');
+      await switchStreamMode(mode);
+      break;
+    }
+    case 'load-following-stream':
+      await loadActiveDeck();
+      break;
+    case 'next-post':
+      goNextPost();
+      break;
+    case 'prev-post':
+      goPrevPost();
+      break;
+    case 'next-slide': {
+      goNextSlide();
+      break;
+    }
+    case 'prev-slide':
+      goPrevSlide();
+      break;
+    case 'open-reader': {
+      const triggerId = trigger.getAttribute('data-article-id');
+      const target = triggerId ? articleById.get(triggerId) : currentCard();
+      if (!target) break;
+      if (moreSheetArticleId) {
+        moreSheetArticleId = null;
+        renderSheet();
+      }
+      const hasResume = trigger.hasAttribute('data-resume-anchor');
+      const slides = getSlidesForCard(target);
+      const handoff = slides.find((s) => s.kind === 'reader-handoff');
+      openReaderFor(target, hasResume ? (handoff?.resumeAnchorId || 'resume-anchor') : null);
+      break;
+    }
+    case 'close-reader':
+      if (aaPopoverOpen) aaPopoverOpen = false;
+      closeActiveModal();
+      break;
+    case 'toggle-aa':
+      aaPopoverOpen = !aaPopoverOpen;
+      patchAaPopoverInPlace();
+      break;
+    case 'set-reader-font': {
+      const val = trigger.getAttribute('data-value');
+      applyReaderTypographyPreservingScroll({ fontFamily: val });
+      break;
+    }
+    case 'set-reader-size': {
+      const val = trigger.getAttribute('data-value');
+      applyReaderTypographyPreservingScroll({ fontSize: val });
+      break;
+    }
+    case 'set-theme': {
+      const val = trigger.getAttribute('data-value');
+      persistTastePatch({ theme: val });
+      if (aaPopoverOpen) patchAaPopoverInPlace();
+      if (tuneDrawerOpen) {
+        sheetMount.querySelectorAll('[data-action="set-theme"]').forEach((btn) => {
+          btn.setAttribute('aria-pressed', btn.getAttribute('data-value') === val ? 'true' : 'false');
+        });
+      }
+      renderStream();
+      break;
+    }
+    case 'toggle-like':
+      toggleLike(trigger.getAttribute('data-article-id'));
+      break;
+    case 'toggle-save':
+      toggleSave(trigger.getAttribute('data-article-id'));
+      break;
+    case 'follow-blog':
+      await toggleFollowBlog(trigger.getAttribute('data-blog-id'));
+      break;
+    case 'mute-blog':
+      await toggleMuteBlog(trigger.getAttribute('data-blog-id'));
+      break;
+    case 'less-like-this':
+      lessLikeThis(currentCard());
+      break;
+    case 'open-more-sheet': {
+      const articleId = trigger.getAttribute('data-article-id') || currentCard()?.id;
+      if (!articleId) return;
+      captureFocusForModal();
+      pushOrReplaceUiLayer('more');
+      moreSheetArticleId = articleId;
+      renderSheet();
+      syncBackgroundInert();
+      focusInsideModal(sheetMount);
+      break;
+    }
+    case 'close-more-sheet':
+      closeActiveModal();
+      break;
+    case 'more-less-like-this': {
+      const art = articleById.get(moreSheetArticleId) || currentCard();
+      moreSheetArticleId = null;
+      renderSheet();
+      syncBackgroundInert();
+      popOverlayHistoryLayer();
+      lessLikeThis(art);
+      restoreFocusAfterModal();
+      break;
+    }
+    case 'more-mute-blog': {
+      const bId = trigger.getAttribute('data-blog-id');
+      moreSheetArticleId = null;
+      renderSheet();
+      syncBackgroundInert();
+      popOverlayHistoryLayer();
+      await toggleMuteBlog(bId);
+      restoreFocusAfterModal();
+      break;
+    }
+    case 'more-follow-blog': {
+      const bId = trigger.getAttribute('data-blog-id');
+      moreSheetArticleId = null;
+      renderSheet();
+      syncBackgroundInert();
+      popOverlayHistoryLayer();
+      await toggleFollowBlog(bId);
+      restoreFocusAfterModal();
+      break;
+    }
+    case 'more-track-original': {
+      const art = articleById.get(moreSheetArticleId) || currentCard();
+      emitSignalOnce(art, 'open-original');
+      moreSheetArticleId = null;
+      renderSheet();
+      syncBackgroundInert();
+      popOverlayHistoryLayer();
+      restoreFocusAfterModal();
+      break;
+    }
+    case 'track-original': {
+      const card = readerState ? articleById.get(readerState.articleId) : currentCard();
+      emitSignalOnce(card, 'open-original');
+      break;
+    }
+    case 'enter-blog-stream': {
+      const bId = trigger.getAttribute('data-blog-id');
+      const activeArtId = readerState?.articleId || currentCard()?.id || null;
+      await enterBlogStream(bId, { avoidArticleId: activeArtId });
+      break;
+    }
+    case 'exit-blog-stream':
+      await exitBlogStream();
+      break;
+    case 'open-next-in-reader': {
+      const nextArt = articleById.get(trigger.getAttribute('data-article-id'));
+      if (nextArt) openReaderFor(nextArt, null);
+      break;
+    }
+    case 'jump-reader-heading': {
+      const anchorId = trigger.getAttribute('data-anchor-id');
+      const target = anchorId ? document.getElementById(anchorId) : null;
+      if (target) target.scrollIntoView({ behavior: 'smooth', block: 'start' });
+      break;
+    }
+    case 'jump-post': {
+      const idx = Number(trigger.getAttribute('data-post-index'));
+      if (!Number.isInteger(idx) || idx < 0 || idx >= deck.length || idx === postIndex) break;
+      const direction = idx > postIndex ? 'post-next' : 'post-prev';
+      postIndex = idx;
+      slideIndex = 0;
+      heroEnteredAt = performance.now();
+      heroDwellPausedAt = null;
+      pendingAnim = direction;
+      saveCurrentStreamToCache();
+      renderStream();
+      const next = currentCard();
+      if (next) announce(`Post ${postIndex + 1} of ${deck.length}: ${next.title}`);
+      break;
+    }
+    case 'open-search':
+      openSearchSheet();
+      break;
+    case 'close-search':
+      closeActiveModal();
+      break;
+    case 'open-search-result':
+      openSearchResult(trigger.getAttribute('data-article-id'));
+      break;
+    case 'open-saved':
+      captureFocusForModal();
+      pushOrReplaceUiLayer('saved');
+      savedShelfOpen = true;
+      renderSheet();
+      syncBackgroundInert();
+      focusInsideModal(sheetMount);
+      refreshSavedShelf();
+      break;
+    case 'close-saved':
+      closeActiveModal();
+      break;
+    case 'set-saved-filter':
+      savedFilter = trigger.getAttribute('data-value') || 'all';
+      refreshSavedShelf();
+      break;
+    case 'open-article-from-saved': {
+      const art = articleById.get(trigger.getAttribute('data-article-id'));
+      savedShelfOpen = false;
+      renderSheet();
+      openReaderFor(art, null);
+      break;
+    }
+    case 'open-tune':
+      openTuneDrawer();
+      break;
+    case 'close-tune':
+      closeActiveModal();
+      break;
+    case 'set-length-pref': {
+      const val = trigger.getAttribute('data-value');
+      const nextDials = { ...state.dials, lengthPreference: val };
+      const card = currentCard();
+      const restoreSlide = slideIndex;
+      persistTastePatch({ dials: nextDials }, { localOnly: true });
+      invalidateStreamCaches();
+      sheetMount.querySelectorAll('[data-action="set-length-pref"]').forEach((btn) => {
+        btn.setAttribute('aria-pressed', btn.getAttribute('data-value') === val ? 'true' : 'false');
+      });
+      try {
+        await putTaste({ dials: nextDials });
+      } catch {}
+      await loadActiveDeck({
+        restorePostId: card?.id || null,
+        restoreSlide
+      });
+      break;
+    }
+    case 'refresh-feeds':
+      await startManualRefresh();
+      break;
+    case 'import-opml':
+      opmlFileInput.click();
+      break;
+    case 'close-backdrop':
+      if (e.target === trigger) {
+        closeActiveModal();
+      }
+      break;
+    default:
+      break;
+  }
+});
+
+toastRegion.addEventListener('click', (e) => {
+  const undoBtn = e.target.closest('[data-action="toast-undo"]');
+  if (undoBtn && undoHandler) {
+    const fn = undoHandler;
+    undoHandler = null;
+    clearTimeout(toastTimer);
+    toastRegion.innerHTML = '';
+    fn();
+  }
+});
+
+sheetMount.addEventListener('input', (e) => {
+  const target = e.target;
+  if (!(target instanceof HTMLInputElement) || target.id !== 'search-input') return;
+  searchQuery = target.value;
+  scheduleSearch();
+});
+
+window.addEventListener('keydown', (e) => {
+  const isSearchShortcut =
+    (e.metaKey || e.ctrlKey) && !e.altKey && (e.key === 'k' || e.key === 'K');
+  if (!isSearchShortcut) return;
+  if (!state.onboardingComplete) return;
+  if (searchOpen) {
+    e.preventDefault();
+    closeActiveModal();
+    return;
+  }
+  if (isModalOpen()) return;
+  e.preventDefault();
+  openSearchSheet();
+});
+
+opmlFileInput.addEventListener('change', async (e) => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  try {
+    if (file.size > 2 * 1024 * 1024) {
+      showToast('OPML file too large (max 2 MB)');
+      return;
+    }
+    const xml = await file.text();
+    const res = await importOpml(xml);
+    const importedCount = Number(res?.importedCount ?? res?.added ?? res?.feeds?.length ?? 0);
+    if (Array.isArray(res?.blogs)) res.blogs.forEach(registerBlog);
+    if (Array.isArray(res?.feeds)) {
+      persistTastePatch({ importedFeeds: res.feeds }, { localOnly: true });
+    }
+    invalidateStreamCaches();
+    showToast(
+      importedCount > 0
+        ? `Imported ${importedCount} feed(s) from OPML`
+        : 'OPML processed'
+    );
+    if (!state.onboardingComplete) {
+      const boot = await getBootstrap().catch(() => null);
+      if (boot) ingestBootstrapPayload(boot);
+      renderOnboarding();
+    } else {
+      await loadActiveDeck();
+      if (tuneDrawerOpen) renderSheet();
+    }
+  } catch {
+    showToast('Could not import OPML XML file');
+  } finally {
+    e.target.value = '';
+  }
+});
+
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) pauseDwell();
+  else if (!isModalOpen()) resumeDwell();
+});
+
+let resizeTimer = null;
+window.addEventListener('resize', () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    if (state.onboardingComplete && !isModalOpen()) {
+      renderStream();
+    }
+  }, 150);
+});
+
+attachGestures({
+  getStageEl: () => document.getElementById('card-stage'),
+  getSlideBodyEl: () => document.getElementById('card-slides-track'),
+  getSlidesTrackEl: () => document.getElementById('card-slides-track'),
+  isStreamActive: () => state.onboardingComplete,
+  isModalOpen,
+  isAtFirstPost: () => postIndex === 0,
+  isAtFirstSlide: () => slideIndex === 0,
+  isAtLastSlide: () => {
+    if (isStarterFollowVisible() || isOnBlogrollCard()) return true;
+    const card = currentCard();
+    return card ? slideIndex >= totalSlidesFor(card) - 1 : true;
+  },
+  onNextPost: () => goNextPost(),
+  onPrevPost: () => goPrevPost(),
+  onNextSlide: () => goNextSlide(),
+  onPrevSlide: () => goPrevSlide(),
+  onSwipePastEnd: () => {
+    if (isStarterFollowVisible() || isOnBlogrollCard()) return;
+    const card = currentCard();
+    if (scopedBlogId) {
+      goNextPost();
+    } else if (card) {
+      enterBlogStream(card.feedId, { avoidArticleId: card.id });
+    }
+  },
+  onSwipeRightAtStart: () => {
+    if (scopedBlogId) {
+      exitBlogStream();
+    }
+  },
+  onDoubleTapLike: () => triggerDoubleTapLike(),
+  onOpenReader: () => {
+    const card = currentCard();
+    if (card) openReaderFor(card, null);
+  },
+  onCloseModal: () => closeActiveModal(),
+  onToggleSave: () => {
+    const c = currentCard();
+    if (c) toggleSave(c.id);
+  },
+  onToggleLike: () => {
+    const c = currentCard();
+    if (c) toggleLike(c.id);
+  },
+  onMuteBlog: () => {
+    const c = currentCard();
+    if (c) toggleMuteBlog(c.feedId);
+  },
+  onToggleTune: () => {
+    if (tuneDrawerOpen) {
+      closeActiveModal();
+    } else {
+      openTuneDrawer();
+    }
+  },
+  onToggleTheme: () => {
+    persistTastePatch({ theme: state.theme === 'dark' ? 'light' : 'dark' });
+    renderStream();
+  }
+});
+
+if (
+  'serviceWorker' in navigator &&
+  (location.protocol === 'https:' ||
+    location.hostname === 'localhost' ||
+    location.hostname === '127.0.0.1')
+) {
+  navigator.serviceWorker.register('./sw.js').catch(() => {});
+}
+
+initApp();

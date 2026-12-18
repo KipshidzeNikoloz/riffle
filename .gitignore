@@ -1,0 +1,25 @@
+# Runtime data & SQLite databases
+data/
+*.db
+*.db-shm
+*.db-wal
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Tooling & editors
+.playwright-mcp/
+.DS_Store
+.idea/
+.vscode/
+
+# Local environment
+.env
+.env.*

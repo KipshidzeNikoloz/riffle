@@ -1,0 +1,1338 @@
+"""HTML sanitization, normalized Block AST extraction, and hero classification."""
+
+from __future__ import annotations
+
+import base64
+import ipaddress
+import re
+import socket
+from typing import Any
+from urllib.parse import unquote, urljoin, urlparse
+
+from bs4 import BeautifulSoup, Comment, NavigableString, Tag
+import trafilatura
+
+FORBIDDEN_TAGS = frozenset({
+    "script", "style", "iframe", "object", "embed", "form", "svg",
+    "noscript", "template", "audio", "video", "canvas", "link", "meta",
+    "base", "input", "button", "textarea", "select", "option",
+})
+
+ALLOWED_TAGS = frozenset({
+    "p", "div", "section", "article", "main", "header", "footer", "aside",
+    "figure", "figcaption", "blockquote", "pre", "code",
+    "h1", "h2", "h3", "h4", "h5", "h6",
+    "ul", "ol", "li", "dl", "dt", "dd", "hr", "br",
+    "a", "em", "i", "strong", "b", "u", "s", "del", "ins", "mark",
+    "small", "sub", "sup", "q", "cite", "abbr", "time", "kbd", "samp", "var",
+    "span", "img", "picture",
+    "table", "thead", "tbody", "tfoot", "tr", "th", "td",
+})
+
+BLOCK_CONTAINER_TAGS = frozenset({
+    "div", "section", "article", "main", "header", "footer", "aside",
+    "body", "dl", "table", "thead", "tbody", "tfoot",
+})
+
+SOCIAL_GIANT_DOMAINS = frozenset({
+    "x.com", "twitter.com", "mobile.twitter.com",
+    "youtube.com", "youtu.be", "m.youtube.com",
+    "wikipedia.org", "en.wikipedia.org",
+    "amazon.com", "amzn.to",
+    "facebook.com", "fb.com", "instagram.com", "linkedin.com",
+    "reddit.com", "old.reddit.com", "tiktok.com", "threads.net", "pinterest.com",
+})
+
+META_OPENER_RE = re.compile(
+    r"^\s*(?:"
+    r"(?:hi|hello|hey)\s+(?:everyone|folks|friends|all|there)\b|"
+    r"sorry\s+(?:i\s+haven['’]?t\s+posted|for\s+the\s+(?:long\s+)?(?:delay|silence|absence))|"
+    r"it['’]?s\s+been\s+(?:a\s+while|a\s+long\s+time|months)\s+since|"
+    r"welcome\s+back\b|"
+    r"(?:quick|brief)\s+(?:housekeeping|update|announcement|note)\b|"
+    r"(?:author['’]?s?|editor['’]?s?)\s+note\b\s*(?:[:—–-]|\s+-)?|"
+    r"note\s+from\s+(?:the\s+)?author\b\s*(?:[:—–-])?|"
+    r"(?:update|updated|disclosure|correction)\s*[:—–-]|"
+    r"in\s+this\s+(?:post|article|essay)\s+i(?:'ll|\s+will|\s+want\s+to)\s+(?:discuss|talk|share|cover)|"
+    r"before\s+we\s+(?:begin|start|dive\s+in)|"
+    r"(?:cross[- ]?posted|originally\s+published)\s+(?:from|at|on)\b|"
+    r"(?:subscribe|support\s+me)\s+(?:to|on)\s+(?:my\s+)?(?:newsletter|patreon|substack)"
+    r")",
+    re.IGNORECASE,
+)
+
+GENERIC_HEADING_RE = re.compile(
+    r"^\s*(?:conclusion|references|footnotes|notes|links|bibliography|acknowledg?ments?|about|comments)\s*:?\s*$",
+    re.IGNORECASE,
+)
+
+BAD_IMAGE_HINT_RE = re.compile(
+    r"(?:1x1|pixel|spacer|tracking|beacon|favicon|emoji|badge|button|share[-_]?icon|wp\.com/b\.gif|s\.w\.org/images/core/emoji|twemoji|feedburner|doubleclick|analytics)",
+    re.IGNORECASE,
+)
+
+HERO_JUNK_URL_RE = re.compile(
+    r"(?:"
+    r"(?<![a-z0-9])(?:logos?|favicon|sprites?|spritesheet|avatars?|gravatar|icons?|badges?|buttons?|pixels?)(?![a-z0-9])"
+    r"|1x1"
+    r"|placeholder"
+    r"|share[-_]?cards?"
+    r"|default[-_]?share"
+    r"|share[-_]?default"
+    r"|default[-_]?(?:og|open[-_]?graph|social)"
+    r"|/acbj(?:[/_.-]|$)"
+    r")",
+    re.IGNORECASE,
+)
+
+YOAST_FOOTER_RE = re.compile(
+    r"\s*(?:The|This)\s+post\b.{0,260}?\bappeared\s+first\s+on\b.{0,180}$",
+    re.IGNORECASE,
+)
+
+BOILERPLATE_BLOCK_RE = re.compile(
+    r"^\s*(?:"
+    r"(?:thanks?\s+for\s+reading\b.{0,120}\b(?:subscribe|newsletter))|"
+    r"(?:subscribe\s+(?:now|for\s+free|to\s+(?:my|our|this)\s+(?:newsletter|blog|substack|updates)))|"
+    r"(?:sign\s+up\s+(?:for|to)\s+(?:my|our|the)\s+newsletter)|"
+    r"(?:if\s+you\s+enjoyed\s+this.{0,80}\bsubscribe)|"
+    r"(?:(?:share|like)\s+this\s*:?\s*$)|"
+    r"(?:leave\s+a\s+comment\s*:?\s*$)|"
+    r"(?:comments\s+are\s+closed\.?\s*$)|"
+    r"(?:(?:filed\s+under|tagged\s+with)\s*:)"
+    r")",
+    re.IGNORECASE,
+)
+
+BYLINE_BOILERPLATE_RE = re.compile(
+    r"^\s*(?:by|written\s+by|posted\s+by)\s+[A-Z][\w\s.'-]{1,45}(?:\s*(?:\||•|·|—|-|on)\s*.{3,40})?$",
+    re.IGNORECASE,
+)
+
+STYLE_DIM_RE = {
+    "width": re.compile(r"(?:^|;)\s*width\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*(?:px)?\s*(?:;|$)", re.IGNORECASE),
+    "height": re.compile(r"(?:^|;)\s*height\s*:\s*([0-9]+(?:\.[0-9]+)?)\s*(?:px)?\s*(?:;|$)", re.IGNORECASE),
+}
+
+GRAVATAR_SIZE_RE = re.compile(r"[?&](?:s|size)=([0-9]+)\b", re.IGNORECASE)
+
+LANG_CLASS_RE = re.compile(r"^(?:lang|language)-([a-z0-9_+-]+)$", re.IGNORECASE)
+SVG_DANGER_RE = re.compile(r"(?:<script\b|<foreignobject\b|javascript:|vbscript:|\bon[a-z]+\s*=)", re.IGNORECASE)
+WS_RE = re.compile(r"\s+")
+SENTENCE_END_RE = re.compile(r"[.!?][\"'”’)\]]*(?=\s|$)")
+NUMERIC_HOST_PART_RE = re.compile(r"(?:0x[0-9a-f]+|[0-9]+)", re.IGNORECASE)
+
+
+def _normalize_ws(text: str) -> str:
+    return WS_RE.sub(" ", text or "").strip()
+
+
+def _word_count(text: str) -> int:
+    if not text:
+        return 0
+    return len(re.findall(r"\S+", text))
+
+
+def _is_safe_svg_data_uri(uri: str) -> bool:
+    if not uri.lower().startswith("data:image/svg+xml"):
+        return False
+    comma_idx = uri.find(",")
+    if comma_idx < 0:
+        return False
+    header = uri[:comma_idx].lower()
+    payload = uri[comma_idx + 1 :]
+    if ";base64" in header:
+        try:
+            decoded = base64.b64decode(payload, validate=False).decode("utf-8", errors="ignore")
+        except Exception:
+            return False
+    else:
+        decoded = unquote(payload)
+    if SVG_DANGER_RE.search(decoded):
+        return False
+    return "<svg" in decoded.lower()
+
+
+def _looks_numeric_host(host: str) -> bool:
+    parts = host.split(".")
+    return bool(parts) and all(NUMERIC_HOST_PART_RE.fullmatch(part) for part in parts)
+
+
+def _parse_ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
+    try:
+        return ipaddress.ip_address(host)
+    except ValueError:
+        pass
+    if _looks_numeric_host(host):
+        try:
+            return ipaddress.IPv4Address(socket.inet_aton(host))
+        except OSError:
+            return None
+    return None
+
+
+def _is_private_host(hostname: str) -> bool:
+    host = (hostname or "").strip().strip("[]").lower().rstrip(".")
+    if not host:
+        return True
+    if host == "localhost" or host.endswith((".localhost", ".local", ".internal", ".arpa", ".localdomain")):
+        return True
+    ip = _parse_ip_literal(host)
+    if ip is not None:
+        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
+            ip = ip.ipv4_mapped
+        return not ip.is_global
+    if ":" in host or _looks_numeric_host(host):
+        return True
+    return "." not in host
+
+
+def _validate_url(raw_url: str | None, *, allow_svg_data: bool = False) -> str | None:
+    if not isinstance(raw_url, str):
+        return None
+    cleaned = raw_url.strip()
+    if not cleaned or any(ord(ch) < 32 for ch in cleaned):
+        return None
+    lower = cleaned.lower()
+    if allow_svg_data and lower.startswith("data:image/svg+xml"):
+        return cleaned if _is_safe_svg_data_uri(cleaned) else None
+    try:
+        parsed = urlparse(cleaned)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() in ("http", "https") and parsed.netloc:
+        try:
+            hostname = parsed.hostname
+        except ValueError:
+            return None
+        if not hostname or _is_private_host(hostname):
+            return None
+        return cleaned
+    return None
+
+
+def _parse_px_dimension(val: Any) -> int | None:
+    if val is None:
+        return None
+    s = str(val).strip().lower()
+    if not s or "%" in s or "auto" in s or "em" in s or "rem" in s or "vw" in s or "vh" in s:
+        return None
+    m = re.fullmatch(r"([0-9]+(?:\.[0-9]+)?)\s*(?:px)?", s)
+    if not m:
+        return None
+    return int(float(m.group(1)))
+
+
+def _extract_dim_pair(
+    width: Any = None,
+    height: Any = None,
+    style: Any = None,
+) -> tuple[int | None, int | None]:
+    w = _parse_px_dimension(width)
+    h = _parse_px_dimension(height)
+    if isinstance(style, str) and style.strip():
+        if w is None:
+            mw = STYLE_DIM_RE["width"].search(style)
+            if mw:
+                w = int(float(mw.group(1)))
+        if h is None:
+            mh = STYLE_DIM_RE["height"].search(style)
+            if mh:
+                h = int(float(mh.group(1)))
+    return w, h
+
+
+def _is_junk_image(
+    url: str,
+    width: Any = None,
+    height: Any = None,
+    style: Any = None,
+) -> bool:
+    if not isinstance(url, str) or not url.strip():
+        return True
+    lower = url.strip().lower()
+    if lower.startswith("data:image/gif"):
+        return True
+    if lower.startswith("data:") and not lower.startswith("data:image/svg+xml"):
+        return True
+    if BAD_IMAGE_HINT_RE.search(lower):
+        return True
+
+    w, h = _extract_dim_pair(width, height, style)
+    if (w is not None and w < 32) or (h is not None and h < 32):
+        return True
+
+    if "gravatar" in lower:
+        m = GRAVATAR_SIZE_RE.search(lower)
+        g_size = int(m.group(1)) if m else None
+        if g_size is not None and g_size < 100:
+            return True
+        if g_size is None and ((w is None and h is None) or (w is not None and w < 100) or (h is not None and h < 100)):
+            return True
+
+    return False
+
+
+def _first_srcset_url(srcset: Any) -> str | None:
+    if not isinstance(srcset, str) or not srcset.strip():
+        return None
+    first_item = srcset.split(",")[0].strip()
+    if not first_item:
+        return None
+    url_part = first_item.split()[0].strip()
+    return url_part or None
+
+
+def _is_placeholder_src(src: Any, has_lazy_candidate: bool) -> bool:
+    if not isinstance(src, str) or not src.strip():
+        return True
+    low = src.strip().lower()
+    if low.startswith("data:image/gif"):
+        return True
+    if has_lazy_candidate and low.startswith("data:"):
+        return True
+    if has_lazy_candidate and any(tok in low for tok in ("placeholder", "blank.gif", "spacer", "1x1", "loading.gif")):
+        return True
+    return False
+
+
+def _promote_and_resolve_images(soup: BeautifulSoup, base_url: str = "") -> None:
+    can_resolve = bool(_validate_url(base_url))
+
+    for img in soup.find_all("img"):
+        lazy_candidates: list[str] = []
+        for attr in ("data-src", "data-lazy-src", "data-original"):
+            val = img.get(attr)
+            if isinstance(val, str) and val.strip():
+                lazy_candidates.append(val.strip())
+
+        parent = img.parent
+        if isinstance(parent, Tag) and parent.name and parent.name.lower() == "picture":
+            for source in parent.find_all("source"):
+                for s_attr in ("srcset", "data-srcset"):
+                    s_url = _first_srcset_url(source.get(s_attr))
+                    if s_url:
+                        lazy_candidates.append(s_url)
+
+        for s_attr in ("srcset", "data-srcset"):
+            s_url = _first_srcset_url(img.get(s_attr))
+            if s_url:
+                lazy_candidates.append(s_url)
+
+        cur_src = img.get("src")
+        chosen: str | None = None
+        if not _is_placeholder_src(cur_src, bool(lazy_candidates)):
+            chosen = str(cur_src).strip()
+        elif lazy_candidates:
+            chosen = lazy_candidates[0]
+
+        if chosen:
+            low = chosen.lower()
+            if can_resolve and not low.startswith(("http://", "https://", "data:", "javascript:", "vbscript:", "mailto:")):
+                chosen = urljoin(base_url, chosen)
+            img["src"] = chosen
+
+
+def _resolve_relative_urls(raw_html: str, base_url: str) -> str:
+    """Resolve relative href/src URLs and promote lazy-loaded image attributes."""
+    if not raw_html:
+        return raw_html
+    soup = BeautifulSoup(raw_html, "html.parser")
+    _promote_and_resolve_images(soup, base_url)
+    if _validate_url(base_url):
+        for tag in soup.find_all("a"):
+            val = tag.get("href")
+            if not isinstance(val, str):
+                continue
+            stripped = val.strip()
+            if not stripped or stripped.startswith("#"):
+                continue
+            low = stripped.lower()
+            if low.startswith(("http://", "https://", "data:", "javascript:", "vbscript:", "mailto:")):
+                continue
+            tag["href"] = urljoin(base_url, stripped)
+    body = soup.body
+    return body.decode_contents() if body else soup.decode_contents()
+
+
+def _extract_language(tag: Tag) -> str:
+    for candidate in (tag, tag.find("code") if tag.name == "pre" else None):
+        if not isinstance(candidate, Tag):
+            continue
+        data_lang = candidate.get("data-language") or candidate.get("data-lang")
+        if isinstance(data_lang, str) and re.fullmatch(r"[a-zA-Z0-9_+-]{1,24}", data_lang.strip()):
+            return data_lang.strip().lower()
+        classes = candidate.get("class") or []
+        if isinstance(classes, str):
+            classes = classes.split()
+        for cls in classes:
+            m = LANG_CLASS_RE.match(str(cls).strip())
+            if m:
+                return m.group(1).lower()
+    return ""
+
+
+def sanitize_html(raw_html: str) -> str:
+    """Strict allowlist HTML sanitizer preserving semantic reading markup and resume anchors."""
+    if not isinstance(raw_html, str) or not raw_html.strip():
+        return ""
+
+    soup = BeautifulSoup(raw_html, "html.parser")
+
+    for comment in soup.find_all(string=lambda s: isinstance(s, Comment)):
+        comment.extract()
+
+    for tag in list(soup.find_all(list(FORBIDDEN_TAGS))):
+        tag.decompose()
+
+    _promote_and_resolve_images(soup, "")
+
+    # Collapse redundant nested <pre><pre>...</pre></pre> often produced by extractors.
+    for pre in list(soup.find_all("pre")):
+        if pre.parent is None:
+            continue
+        children = [c for c in pre.contents if not (isinstance(c, NavigableString) and not str(c).strip())]
+        if len(children) == 1 and isinstance(children[0], Tag) and children[0].name == "pre":
+            children[0].unwrap()
+
+    # Unwrap structural wrappers (html/body) and disallowed non-dangerous tags.
+    for tag in list(soup.find_all(True)):
+        if tag.parent is None:
+            continue
+        name = tag.name.lower()
+        if name in ("html", "body", "head"):
+            continue
+        if name not in ALLOWED_TAGS:
+            tag.unwrap()
+
+    for tag in list(soup.find_all(True)):
+        if tag.parent is None:
+            continue
+        name = tag.name.lower()
+        if name in ("html", "body", "head"):
+            continue
+
+        orig_attrs = dict(tag.attrs)
+        new_attrs: dict[str, Any] = {}
+
+        if orig_attrs.get("data-resume-anchor") == "true":
+            new_attrs["data-resume-anchor"] = "true"
+
+        if name == "a":
+            safe_href = _validate_url(orig_attrs.get("href"), allow_svg_data=False)
+            if not safe_href:
+                tag.unwrap()
+                continue
+            new_attrs["href"] = safe_href
+            if isinstance(orig_attrs.get("title"), str) and orig_attrs["title"].strip():
+                new_attrs["title"] = orig_attrs["title"].strip()[:200]
+            new_attrs["rel"] = "noopener noreferrer"
+
+        elif name == "img":
+            safe_src = _validate_url(orig_attrs.get("src"), allow_svg_data=True)
+            if not safe_src or _is_junk_image(
+                safe_src,
+                orig_attrs.get("width"),
+                orig_attrs.get("height"),
+                orig_attrs.get("style"),
+            ):
+                tag.decompose()
+                continue
+            new_attrs["src"] = safe_src
+            for attr in ("alt", "title", "width", "height"):
+                val = orig_attrs.get(attr)
+                if isinstance(val, str) and val.strip():
+                    new_attrs[attr] = val.strip()[:300]
+            if orig_attrs.get("loading") in ("lazy", "eager"):
+                new_attrs["loading"] = orig_attrs["loading"]
+
+        elif name in ("pre", "code"):
+            lang = _extract_language(tag)
+            if lang:
+                new_attrs["class"] = [f"language-{lang}"]
+
+        elif name in ("th", "td"):
+            for span_attr in ("colspan", "rowspan"):
+                val = orig_attrs.get(span_attr)
+                if isinstance(val, str) and val.isdigit():
+                    new_attrs[span_attr] = val
+
+        elif name == "ol":
+            val = orig_attrs.get("start")
+            if isinstance(val, str) and val.isdigit():
+                new_attrs["start"] = val
+
+        elif name == "time":
+            val = orig_attrs.get("datetime")
+            if isinstance(val, str) and val.strip():
+                new_attrs["datetime"] = val.strip()[:64]
+
+        tag.attrs = new_attrs
+
+    body = soup.body
+    out = body.decode_contents() if body else soup.decode_contents()
+    return out.strip()
+
+
+def _is_meta_opener(text: str) -> bool:
+    return bool(META_OPENER_RE.search(text or ""))
+
+
+def _score_block(block: dict[str, Any], index: int, total: int, first_substantive_idx: int | None) -> float:
+    btype = block["type"]
+    wc = block.get("wordCount", 0)
+    pos = index / max(1, total - 1)
+
+    if btype in ("paragraph", "blockquote") and _is_meta_opener(block.get("text", "")):
+        return 0.05
+
+    if btype == "blockquote":
+        score = 0.88 if wc >= 6 else 0.55
+        if 0.15 <= pos <= 0.80:
+            score += 0.06
+        return round(max(0.0, min(1.0, score)), 4)
+
+    if btype == "heading":
+        text = block.get("text", "")
+        if GENERIC_HEADING_RE.match(text):
+            return 0.22
+        if block.get("level") == 2:
+            score = 0.76 + (0.06 if 0.20 <= pos <= 0.75 else 0.0)
+            return round(max(0.0, min(1.0, score)), 4)
+        return 0.52
+
+    if btype == "paragraph":
+        text = block.get("text", "")
+        if wc < 10:
+            return 0.18
+        score = 0.44
+        if 22 <= wc <= 85:
+            score += 0.16
+        elif wc > 85:
+            score += 0.08
+        # Bell curve peaking in the central essay body
+        centrality = max(0.0, 1.0 - abs(pos - 0.48) * 1.8)
+        score += 0.20 * centrality
+        if index == first_substantive_idx:
+            score += 0.14
+        if any(ch in text for ch in ("—", "?", ":")):
+            score += 0.05
+        return round(max(0.0, min(1.0, score)), 4)
+
+    if btype == "image":
+        return 0.55 if block.get("caption") else 0.35
+
+    if btype == "code":
+        lines = (block.get("code") or "").splitlines()
+        return 0.52 if 1 < len(lines) <= 10 else 0.32
+
+    if btype == "list":
+        return 0.44 if block.get("items") else 0.15
+
+    return 0.25
+
+
+def _select_deep_dive_anchor_index(blocks: list[dict[str, Any]]) -> int | None:
+    """Pick 3 verbatim highlight beats and return the index right after beat 3."""
+    n = len(blocks)
+    if n < 4:
+        return None
+
+    # Beat 1: earliest substantive opening paragraph or blockquote
+    beat1 = None
+    early_limit = max(2, int(n * 0.45))
+    for i in range(min(early_limit, n - 3)):
+        b = blocks[i]
+        if b["type"] in ("paragraph", "blockquote") and b["highlightScore"] >= 0.30 and not _is_meta_opener(b.get("text", "")):
+            beat1 = i
+            break
+    if beat1 is None:
+        for i in range(n - 3):
+            if (
+                blocks[i]["type"] in ("paragraph", "blockquote")
+                and blocks[i]["wordCount"] >= 8
+                and not _is_meta_opener(blocks[i].get("text", ""))
+            ):
+                beat1 = i
+                break
+    if beat1 is None:
+        beat1 = 0
+
+    # Beat 2: highest-scoring blockquote or substantive paragraph in (beat1, n - 2)
+    beat2_candidates = [
+        i for i in range(beat1 + 1, n - 2)
+        if blocks[i]["type"] in ("blockquote", "paragraph")
+        and blocks[i]["wordCount"] >= 6
+        and not _is_meta_opener(blocks[i].get("text", ""))
+    ]
+    if beat2_candidates:
+        beat2 = max(
+            beat2_candidates,
+            key=lambda i: (blocks[i]["highlightScore"] + (0.12 if blocks[i]["type"] == "blockquote" else 0.0), -i),
+        )
+    else:
+        beat2 = beat1 + 1
+
+    # Beat 3: key <h2> section opener or substantive turning-point block in (beat2, n - 1)
+    beat3_candidates = [
+        i for i in range(beat2 + 1, n - 1)
+        if (blocks[i]["type"] == "heading" and blocks[i].get("level") == 2 and not _is_meta_opener(blocks[i].get("text", "")))
+        or (
+            blocks[i]["type"] in ("paragraph", "blockquote")
+            and blocks[i]["wordCount"] >= 10
+            and not _is_meta_opener(blocks[i].get("text", ""))
+        )
+    ]
+    if beat3_candidates:
+        beat3 = max(
+            beat3_candidates,
+            key=lambda i: (
+                blocks[i]["highlightScore"] + (0.12 if blocks[i]["type"] == "heading" else 0.0),
+                -i,
+            ),
+        )
+    else:
+        beat3 = min(n - 2, beat2 + 1)
+
+    anchor_idx = beat3 + 1
+    return anchor_idx if 0 <= anchor_idx < n else None
+
+
+def _extract_inline_text(node: Tag | NavigableString) -> str:
+    """Extract text preserving inline punctuation spacing while breaking on <br>/<td>/<th>."""
+    if isinstance(node, NavigableString):
+        return _normalize_ws(str(node))
+
+    parts: list[str] = []
+    block_sep_tags = {"p", "div", "li", "tr", "dt", "dd", "blockquote", "figcaption", "h1", "h2", "h3", "h4", "h5", "h6"}
+
+    def _collect(el: Any, is_root: bool = False) -> None:
+        if isinstance(el, Comment):
+            return
+        if isinstance(el, NavigableString):
+            parts.append(str(el))
+            return
+        if not isinstance(el, Tag):
+            return
+        lname = (el.name or "").lower()
+        if lname == "br":
+            parts.append(" ")
+            return
+        if lname in ("td", "th") or (not is_root and lname in block_sep_tags):
+            parts.append(" ")
+            for ch in el.children:
+                _collect(ch)
+            parts.append(" ")
+            return
+        for ch in el.children:
+            _collect(ch)
+
+    _collect(node, is_root=True)
+    return _normalize_ws("".join(parts))
+
+
+def _strip_boilerplate_text(text: str) -> str:
+    cleaned = YOAST_FOOTER_RE.sub("", text or "").strip()
+    if not cleaned:
+        return ""
+    if BOILERPLATE_BLOCK_RE.search(cleaned):
+        return ""
+    if _word_count(cleaned) <= 14 and BYLINE_BOILERPLATE_RE.match(cleaned):
+        return ""
+    return cleaned
+
+
+def _html_to_blocks_with_nodes(clean_html: str) -> tuple[list[dict[str, Any]], int, list[Tag], BeautifulSoup | None]:
+    if not isinstance(clean_html, str) or not clean_html.strip():
+        return [], 0, [], None
+
+    soup = BeautifulSoup(clean_html, "html.parser")
+    _promote_and_resolve_images(soup, "")
+    root = soup.body if soup.body else soup
+
+    blocks: list[dict[str, Any]] = []
+    node_refs: list[Tag] = []
+    pending_anchor = False
+
+    def emit(block: dict[str, Any], node: Tag) -> None:
+        nonlocal pending_anchor
+        has_explicit = node.get("data-resume-anchor") == "true"
+        block["isResumeAnchor"] = bool(pending_anchor or has_explicit)
+        pending_anchor = False
+        blocks.append(block)
+        node_refs.append(node)
+
+    def _emit_img(img_tag: Tag, node_for_ref: Tag, caption_override: str = "", *, from_figure: bool = False) -> bool:
+        url = (img_tag.get("src") or "").strip()
+        if not url or not _validate_url(url, allow_svg_data=True):
+            return False
+        if _is_junk_image(url, img_tag.get("width"), img_tag.get("height"), img_tag.get("style")):
+            return False
+        caption = caption_override or _normalize_ws(img_tag.get("alt") or "")
+        w, h = _extract_dim_pair(img_tag.get("width"), img_tag.get("height"), img_tag.get("style"))
+        blk: dict[str, Any] = {
+            "type": "image",
+            "url": url,
+            "caption": caption,
+            "wordCount": _word_count(caption),
+            "highlightScore": 0.0,
+            "isResumeAnchor": False,
+        }
+        if from_figure:
+            blk["_fromFigure"] = True
+        if w is not None:
+            blk["_width"] = w
+        if h is not None:
+            blk["_height"] = h
+        emit(blk, node_for_ref)
+        return True
+
+    def walk(container: Tag) -> None:
+        nonlocal pending_anchor
+        for child in container.children:
+            if isinstance(child, Comment):
+                continue
+            if isinstance(child, NavigableString):
+                text = _strip_boilerplate_text(_normalize_ws(str(child)))
+                if text and _word_count(text) >= 3:
+                    p_tag = soup.new_tag("p")
+                    p_tag.string = text
+                    emit({
+                        "type": "paragraph",
+                        "text": text,
+                        "wordCount": _word_count(text),
+                        "highlightScore": 0.0,
+                        "isResumeAnchor": False,
+                    }, p_tag)
+                continue
+            if not isinstance(child, Tag):
+                continue
+
+            name = child.name.lower()
+
+            if child.get("data-resume-anchor") == "true" and name == "span" and not _normalize_ws(child.get_text("", strip=False)):
+                pending_anchor = True
+                continue
+
+            if name in ("h1", "h2", "h3", "h4", "h5", "h6"):
+                text = _extract_inline_text(child)
+                if text:
+                    level = 2 if name in ("h1", "h2") else 3
+                    emit({
+                        "type": "heading",
+                        "level": level,
+                        "text": text,
+                        "wordCount": _word_count(text),
+                        "highlightScore": 0.0,
+                        "isResumeAnchor": False,
+                    }, child)
+                continue
+
+            if name == "blockquote":
+                text = _strip_boilerplate_text(_extract_inline_text(child))
+                if text:
+                    emit({
+                        "type": "blockquote",
+                        "text": text,
+                        "wordCount": _word_count(text),
+                        "highlightScore": 0.0,
+                        "isResumeAnchor": False,
+                    }, child)
+                continue
+
+            if name == "pre":
+                raw_code = child.get_text("\n")
+                lines = raw_code.splitlines()
+                while lines and not lines[0].strip():
+                    lines.pop(0)
+                while lines and not lines[-1].strip():
+                    lines.pop()
+                code_text = "\n".join(lines)
+                if code_text.strip():
+                    lang = _extract_language(child)
+                    emit({
+                        "type": "code",
+                        "language": lang,
+                        "code": code_text,
+                        "wordCount": _word_count(code_text),
+                        "highlightScore": 0.0,
+                        "isResumeAnchor": False,
+                    }, child)
+                continue
+
+            if name in ("ul", "ol"):
+                items = [
+                    _extract_inline_text(li)
+                    for li in child.find_all("li", recursive=False)
+                ]
+                items = [it for it in items if it]
+                if not items:
+                    items = [
+                        _extract_inline_text(li)
+                        for li in child.find_all("li")
+                    ]
+                    items = [it for it in items if it]
+                if items:
+                    emit({
+                        "type": "list",
+                        "ordered": name == "ol",
+                        "items": items,
+                        "wordCount": sum(_word_count(it) for it in items),
+                        "highlightScore": 0.0,
+                        "isResumeAnchor": False,
+                    }, child)
+                continue
+
+            if name == "figure":
+                img = child.find("img")
+                figcaption = child.find("figcaption")
+                caption = _extract_inline_text(figcaption) if figcaption else ""
+                if img and img.get("src"):
+                    _emit_img(img, child, caption_override=caption, from_figure=True)
+                else:
+                    walk(child)
+                continue
+
+            if name == "img":
+                _emit_img(child, child)
+                continue
+
+            if name == "p":
+                imgs = child.find_all("img")
+                for img in imgs:
+                    _emit_img(img, child)
+                text = _strip_boilerplate_text(_extract_inline_text(child))
+                if text:
+                    emit({
+                        "type": "paragraph",
+                        "text": text,
+                        "wordCount": _word_count(text),
+                        "highlightScore": 0.0,
+                        "isResumeAnchor": False,
+                    }, child)
+                continue
+
+            if name in BLOCK_CONTAINER_TAGS or name in ("span", "picture", "tr"):
+                if child.get("data-resume-anchor") == "true":
+                    pending_anchor = True
+                walk(child)
+                continue
+
+            # Inline or remaining block-like fallback
+            text = _strip_boilerplate_text(_extract_inline_text(child))
+            if text:
+                emit({
+                    "type": "paragraph",
+                    "text": text,
+                    "wordCount": _word_count(text),
+                    "highlightScore": 0.0,
+                    "isResumeAnchor": False,
+                }, child)
+
+    walk(root)
+
+    total_word_count = sum(b["wordCount"] for b in blocks)
+
+    first_substantive_idx = None
+    for idx, b in enumerate(blocks):
+        if b["type"] == "paragraph" and b["wordCount"] >= 15 and not _is_meta_opener(b.get("text", "")):
+            first_substantive_idx = idx
+            break
+
+    for idx, b in enumerate(blocks):
+        b["highlightScore"] = _score_block(b, idx, len(blocks), first_substantive_idx)
+
+    if total_word_count >= 1400 and not any(b["isResumeAnchor"] for b in blocks):
+        anchor_idx = _select_deep_dive_anchor_index(blocks)
+        if anchor_idx is not None:
+            blocks[anchor_idx]["isResumeAnchor"] = True
+
+    return blocks, total_word_count, node_refs, soup
+
+
+def html_to_blocks(clean_html: str) -> tuple[list[dict[str, Any]], int]:
+    """Convert sanitized HTML into normalized Block AST items and total word count."""
+    blocks, total_word_count, _, _ = _html_to_blocks_with_nodes(clean_html)
+    return blocks, total_word_count
+
+
+def classify_hero(
+    blocks: list[dict[str, Any]],
+    title: str,
+    has_hero_image: bool,
+    code_snippet: dict[str, str] | None,
+) -> str:
+    """Choose the Hero Card archetype: photo-essay | code-card | photo-hero | typographic-poster."""
+    num_images = sum(1 for b in blocks if b.get("type") == "image")
+    total_words = sum(b.get("wordCount", 0) for b in blocks)
+
+    image_density = (num_images / max(1.0, total_words / 200.0)) if total_words > 0 else float(num_images)
+    if (
+        (num_images >= 3 and image_density >= 1.0)
+        or (num_images >= 2 and total_words <= 700)
+        or (has_hero_image and num_images >= 1 and total_words <= 500 and "photo" in (title or "").lower())
+    ):
+        return "photo-essay"
+
+    if code_snippet and not has_hero_image:
+        return "code-card"
+
+    if has_hero_image:
+        return "photo-hero"
+
+    return "typographic-poster"
+
+
+def _last_sentence_end(text: str, max_len: int, min_len: int = 80) -> int | None:
+    last: int | None = None
+    for match in SENTENCE_END_RE.finditer(text[: max_len + 1]):
+        end = match.end()
+        if min_len <= end <= max_len:
+            last = end
+    return last
+
+
+def _extract_hook_excerpt(blocks: list[dict[str, Any]], title: str = "") -> str:
+    norm_title = _normalize_ws(title).lower()
+    candidates: list[str] = []
+    for b in blocks:
+        if b.get("type") not in ("paragraph", "blockquote"):
+            continue
+        text = (b.get("text") or "").strip()
+        if not text:
+            continue
+        if _is_meta_opener(text):
+            continue
+        if _normalize_ws(text).lower() == norm_title:
+            continue
+        if _word_count(text) < 4:
+            continue
+        candidates.append(text)
+    if not candidates:
+        return ""
+
+    max_len = 520
+    min_len = 280
+    text = ""
+    for candidate in candidates:
+        if len(text) >= max_len:
+            break
+        text = f"{text} {candidate}".strip() if text else candidate.strip()
+    text = _normalize_ws(text)
+    if not text:
+        return ""
+
+    if len(text) <= max_len:
+        if re.search(r"[.!?][\"'”’)\]]*$", text):
+            return text
+        cut = _last_sentence_end(text, max_len)
+        if cut is not None:
+            return text[:cut].rstrip()
+        return text.rstrip(" ,;:-")
+
+    cut = _last_sentence_end(text, max_len, min_len)
+    if cut is not None:
+        return text[:cut].rstrip()
+    fallback = text[: max_len - 1]
+    last_space = fallback.rfind(" ")
+    if last_space >= 80:
+        fallback = fallback[:last_space]
+    return fallback.rstrip(" ,;:-") + "…"
+
+
+def _extract_code_preview(blocks: list[dict[str, Any]]) -> dict[str, str] | None:
+    code_blocks = [b for b in blocks if b.get("type") == "code" and b.get("code")]
+    if not code_blocks:
+        return None
+    # Prefer crisp multi-line snippets (2..8 lines)
+    preferred = [b for b in code_blocks if 2 <= len(b["code"].splitlines()) <= 8]
+    chosen = preferred[0] if preferred else code_blocks[0]
+    lines = chosen["code"].splitlines()[:6]
+    snippet = "\n".join(lines).strip()
+    if not snippet:
+        return None
+    return {
+        "language": chosen.get("language") or "text",
+        "code": snippet,
+    }
+
+
+def _is_acceptable_hero_image(
+    img_url: str,
+    width: str | None = None,
+    height: str | None = None,
+    style: str | None = None,
+) -> bool:
+    if not _validate_url(img_url, allow_svg_data=True):
+        return False
+    if _is_junk_image(img_url, width, height, style):
+        return False
+    if HERO_JUNK_URL_RE.search(img_url):
+        return False
+    w, h = _extract_dim_pair(width, height, style)
+    if (w is not None and w < 240) or (h is not None and h < 160):
+        return False
+    if w is not None and h is not None and h > 0:
+        ratio = w / h
+        if ratio > 4.0 or ratio < 0.25:
+            return False
+    return True
+
+
+def _resolve_candidate_url(candidate: str, base_url: str) -> str:
+    cleaned = candidate.strip()
+    if _validate_url(base_url) and not cleaned.lower().startswith(("http://", "https://", "data:")):
+        return urljoin(base_url, cleaned)
+    return cleaned
+
+
+def _extract_hero_image(
+    soup: BeautifulSoup,
+    blocks: list[dict[str, Any]],
+    base_url: str,
+    fallback_hero_image: str | None = None,
+) -> dict[str, str] | None:
+    # 1. OpenGraph / Twitter meta images
+    alt_meta = (
+        soup.find("meta", attrs={"property": "og:image:alt"})
+        or soup.find("meta", attrs={"name": "twitter:image:alt"})
+    )
+    meta_alt = _normalize_ws(alt_meta["content"]) if alt_meta and isinstance(alt_meta.get("content"), str) else ""
+
+    def _meta_dim(prop: str) -> str | None:
+        tag = soup.find("meta", attrs={"property": prop}) or soup.find("meta", attrs={"name": prop})
+        if tag and isinstance(tag.get("content"), str) and tag["content"].strip():
+            return tag["content"].strip()
+        return None
+
+    og_width = _meta_dim("og:image:width")
+    og_height = _meta_dim("og:image:height")
+    meta_dim_map: dict[str, tuple[str | None, str | None]] = {}
+    meta_candidates: list[tuple[str, str | None, str | None]] = []
+    for attr_key, attr_val in (
+        ("property", "og:image"),
+        ("property", "og:image:secure_url"),
+        ("name", "twitter:image"),
+        ("property", "twitter:image"),
+        ("name", "twitter:image:src"),
+        ("property", "twitter:image:src"),
+    ):
+        meta = soup.find("meta", attrs={attr_key: attr_val})
+        if meta and isinstance(meta.get("content"), str) and meta["content"].strip():
+            candidate = _resolve_candidate_url(meta["content"], base_url)
+            is_og = attr_val.startswith("og:image")
+            if is_og:
+                meta_dim_map.setdefault(candidate, (og_width, og_height))
+            meta_candidates.append((candidate, og_width if is_og else None, og_height if is_og else None))
+
+    for candidate, width, height in meta_candidates:
+        if _is_acceptable_hero_image(candidate, width, height):
+            return {"url": candidate, "alt": meta_alt}
+
+    # 2. RSS/Atom/JSON feed-level cover image
+    if isinstance(fallback_hero_image, str) and fallback_hero_image.strip():
+        candidate = _resolve_candidate_url(fallback_hero_image, base_url)
+        meta_w, meta_h = meta_dim_map.get(candidate, (None, None))
+        if _is_acceptable_hero_image(candidate, meta_w, meta_h):
+            return {"url": candidate, "alt": ""}
+
+    # 3. Large <figure> / content image blocks (preferring cover photos over small inline icons)
+    dim_map: dict[str, tuple[str | None, str | None, str | None, bool]] = {}
+    for img in soup.find_all("img"):
+        raw_src = img.get("src") or img.get("data-src") or img.get("data-lazy-src")
+        if isinstance(raw_src, str) and raw_src.strip():
+            resolved = _resolve_candidate_url(raw_src, base_url)
+            in_figure = img.find_parent("figure") is not None
+            dim_map[resolved] = (
+                str(img.get("width")) if img.get("width") is not None else None,
+                str(img.get("height")) if img.get("height") is not None else None,
+                str(img.get("style")) if img.get("style") is not None else None,
+                in_figure,
+            )
+
+    candidates: list[tuple[tuple[int, int, int, int], str, str]] = []
+    for idx, b in enumerate(blocks):
+        if b.get("type") != "image":
+            continue
+        url = b.get("url", "")
+        w_str, h_str, style_str, in_fig = dim_map.get(url, (None, None, None, False))
+        meta_w, meta_h = meta_dim_map.get(url, (None, None))
+        eff_w = w_str if w_str is not None else meta_w
+        eff_h = h_str if h_str is not None else meta_h
+        if not _is_acceptable_hero_image(url, eff_w, eff_h, style_str):
+            continue
+        w_val = b.get("_width") if b.get("_width") is not None else _extract_dim_pair(eff_w, eff_h, style_str)[0]
+        h_val = b.get("_height") if b.get("_height") is not None else _extract_dim_pair(eff_w, eff_h, style_str)[1]
+        is_large = 1 if ((w_val is not None and w_val >= 250) or (h_val is not None and h_val >= 160)) else 0
+        is_known_small = 1 if (w_val is not None and w_val < 120 and (h_val is None or h_val < 120)) else 0
+        is_figure = 1 if (b.get("_fromFigure") or in_fig) else 0
+        has_caption = 1 if b.get("caption") else 0
+        score_key = (is_large, -is_known_small, is_figure, has_caption, -idx)
+        candidates.append((score_key, url, b.get("caption", "")))
+
+    if candidates:
+        candidates.sort(key=lambda item: item[0], reverse=True)
+        _, best_url, best_alt = candidates[0]
+        return {"url": best_url, "alt": best_alt}
+
+    return None
+
+
+def _strip_duplicate_hero_image(
+    reader_html: str,
+    blocks: list[dict[str, Any]],
+    node_refs: list[Tag],
+    ast_soup: BeautifulSoup | None,
+    hero_url: str,
+    base_url: str,
+) -> tuple[str, list[dict[str, Any]], list[Tag]]:
+    target = _resolve_candidate_url(hero_url, base_url)
+    if not target:
+        return reader_html, blocks, node_refs
+
+    if ast_soup is not None:
+        for img in list(ast_soup.find_all("img")):
+            src = img.get("src")
+            if not isinstance(src, str) or _resolve_candidate_url(src, base_url) != target:
+                continue
+            figure = img.find_parent("figure")
+            img.decompose()
+            if isinstance(figure, Tag) and figure.parent is not None:
+                if not figure.find("img") and not _normalize_ws(figure.get_text()):
+                    figure.decompose()
+        body = ast_soup.body
+        reader_html = (body.decode_contents() if body else ast_soup.decode_contents()).strip()
+
+    kept_blocks: list[dict[str, Any]] = []
+    kept_refs: list[Tag] = []
+    for idx, block in enumerate(blocks):
+        if block.get("type") == "image" and _resolve_candidate_url(block.get("url", ""), base_url) == target:
+            continue
+        kept_blocks.append(block)
+        if idx < len(node_refs):
+            kept_refs.append(node_refs[idx])
+    return reader_html, kept_blocks, kept_refs
+
+
+def _extract_outbound_domains(reader_html: str, article_url: str) -> list[str]:
+    if not reader_html:
+        return []
+    own_host = (urlparse(article_url).hostname or "").lower().removeprefix("www.")
+    soup = BeautifulSoup(reader_html, "html.parser")
+    domains: list[str] = []
+    seen: set[str] = set()
+    for a in soup.find_all("a", href=True):
+        host = (urlparse(a["href"]).hostname or "").lower().removeprefix("www.")
+        if not host or host == own_host:
+            continue
+        if host in SOCIAL_GIANT_DOMAINS or any(host.endswith("." + d) for d in ("wikipedia.org", "amazon.com")):
+            continue
+        if host not in seen:
+            seen.add(host)
+            domains.append(host)
+    return domains
+
+
+def _basic_body_fallback(raw_html: str) -> str:
+    soup = BeautifulSoup(raw_html or "", "html.parser")
+    for tag in soup.find_all(["nav", "header", "footer", "aside"]):
+        # Only strip obvious chrome outside <article>/<main>
+        if not tag.find_parent(["article", "main"]):
+            tag.decompose()
+    container = soup.find("article") or soup.find("main") or soup.body or soup
+    return container.decode_contents() if isinstance(container, Tag) else str(container)
+
+
+def _restore_code_languages(extracted_html: str, raw_soup: BeautifulSoup) -> str:
+    """Preserve language-* classes lost by Trafilatura on matching <pre> blocks."""
+    raw_langs: list[tuple[str, str]] = []
+    for pre in raw_soup.find_all("pre"):
+        lang = _extract_language(pre)
+        if lang:
+            raw_langs.append((_normalize_ws(pre.get_text()), lang))
+    if not raw_langs:
+        return extracted_html
+
+    soup = BeautifulSoup(extracted_html, "html.parser")
+    for pre in soup.find_all("pre"):
+        if _extract_language(pre):
+            continue
+        norm = _normalize_ws(pre.get_text())
+        for raw_text, lang in raw_langs:
+            if norm and norm == raw_text:
+                pre["class"] = [f"language-{lang}"]
+                break
+    body = soup.body
+    return body.decode_contents() if body else soup.decode_contents()
+
+
+def _build_slides(blocks: list[dict[str, Any]], carousel_mode: str, estimated_minutes: int) -> list[dict[str, Any]]:
+    if not blocks:
+        return [{"index": 1, "kind": "outtro", "blocks": []}]
+
+    if carousel_mode == "highlight-trailer":
+        anchor_idx = next((i for i, b in enumerate(blocks) if b.get("isResumeAnchor")), len(blocks))
+        prefix = blocks[:anchor_idx]
+        picked: list[dict[str, Any]] = []
+        used: set[int] = set()
+        # Pick up to 3 high-scoring beats in original order
+        ranked = sorted(
+            [
+                (b["highlightScore"], i)
+                for i, b in enumerate(prefix)
+                if (b["type"] != "heading" or i < len(prefix) - 1)
+                and not _is_meta_opener(b.get("text", ""))
+            ],
+            reverse=True,
+        )
+        for _, idx in ranked:
+            if len(picked) >= 3:
+                break
+            used.add(idx)
+            picked.append((idx, prefix[idx]))
+        picked.sort(key=lambda x: x[0])
+        slides = [
+            {
+                "index": idx + 1,
+                "kind": "content",
+                "eyebrow": f"Highlight {idx + 1} of {len(picked)}",
+                "blocks": [blk],
+            }
+            for idx, (_, blk) in enumerate(picked)
+        ]
+        slides.append({
+            "index": len(slides) + 1,
+            "kind": "reader-handoff",
+            "resumeAnchorId": "resume-anchor",
+            "remainingMinutes": max(1, estimated_minutes - 1),
+            "blocks": [],
+        })
+        return slides
+
+    # Complete mode: group into ~120-word slides
+    slides: list[dict[str, Any]] = []
+    cur_blocks: list[dict[str, Any]] = []
+    cur_words = 0
+    for b in blocks:
+        if cur_blocks and (cur_words + b["wordCount"] > 130 or len(cur_blocks) >= 3):
+            slides.append({"index": len(slides) + 1, "kind": "content", "blocks": cur_blocks})
+            cur_blocks = []
+            cur_words = 0
+        cur_blocks.append(b)
+        cur_words += b["wordCount"]
+    if cur_blocks:
+        slides.append({"index": len(slides) + 1, "kind": "content", "blocks": cur_blocks})
+    for i, s in enumerate(slides):
+        s["eyebrow"] = f"Page {i + 1} of {len(slides)}"
+    slides.append({"index": len(slides) + 1, "kind": "outtro", "blocks": []})
+    return slides
+
+
+def extract_article_from_html(
+    raw_html: str,
+    url: str,
+    fallback_title: str = "",
+    fallback_html: str = "",
+    fallback_hero_image: str | None = None,
+) -> dict[str, Any]:
+    """Extract, sanitize, parse AST, and classify an article from raw HTML."""
+    raw_soup = BeautifulSoup(raw_html or "", "html.parser")
+    _promote_and_resolve_images(raw_soup, url)
+
+    title = (fallback_title or "").strip()
+    if not title:
+        og_title = raw_soup.find("meta", attrs={"property": "og:title"})
+        if og_title and isinstance(og_title.get("content"), str) and og_title["content"].strip():
+            title = og_title["content"].strip()
+        elif raw_soup.title and raw_soup.title.string:
+            title = _normalize_ws(raw_soup.title.string)
+
+    extracted = None
+    if raw_html and raw_html.strip():
+        try:
+            extracted = trafilatura.extract(
+                raw_html,
+                output_format="html",
+                include_links=True,
+                include_images=True,
+                include_formatting=True,
+                url=url or None,
+            )
+        except Exception:
+            extracted = None
+
+    extracted_words = _word_count(BeautifulSoup(extracted, "html.parser").get_text(" ")) if extracted else 0
+    fallback_words = _word_count(BeautifulSoup(fallback_html, "html.parser").get_text(" ")) if fallback_html else 0
+
+    if not extracted or extracted_words < 25:
+        if fallback_html and fallback_words >= extracted_words:
+            chosen_html = fallback_html
+        else:
+            body_fb = _basic_body_fallback(raw_html)
+            body_words = _word_count(BeautifulSoup(body_fb, "html.parser").get_text(" "))
+            chosen_html = body_fb if body_words > extracted_words else (extracted or fallback_html or "")
+    else:
+        chosen_html = _restore_code_languages(extracted, raw_soup)
+
+    resolved_html = _resolve_relative_urls(chosen_html, url)
+    reader_html = sanitize_html(resolved_html)
+
+    blocks, word_count, node_refs, ast_soup = _html_to_blocks_with_nodes(reader_html)
+    carousel_mode = "highlight-trailer" if word_count >= 1400 else "complete"
+
+    hook_excerpt = _extract_hook_excerpt(blocks, title=title)
+    code_preview = _extract_code_preview(blocks)
+    hero_image = _extract_hero_image(raw_soup, blocks, url, fallback_hero_image=fallback_hero_image)
+    hero_archetype = classify_hero(blocks, title, bool(hero_image), code_preview)
+    if hero_image:
+        reader_html, blocks, node_refs = _strip_duplicate_hero_image(
+            reader_html, blocks, node_refs, ast_soup, hero_image["url"], url
+        )
+        word_count = sum(b.get("wordCount", 0) for b in blocks)
+
+    if carousel_mode == "highlight-trailer" and ast_soup is not None and 'data-resume-anchor="true"' not in reader_html:
+        anchor_idx = next((i for i, b in enumerate(blocks) if b.get("isResumeAnchor")), None)
+        if anchor_idx is not None and anchor_idx < len(node_refs):
+            target_node = node_refs[anchor_idx]
+            if target_node.parent is not None:
+                marker = ast_soup.new_tag("span")
+                marker["data-resume-anchor"] = "true"
+                target_node.insert_before(marker)
+                body = ast_soup.body
+                reader_html = (body.decode_contents() if body else ast_soup.decode_contents()).strip()
+
+    outbound_domains = _extract_outbound_domains(reader_html, url)
+    estimated_read_minutes = max(1, round(word_count / 210))
+
+    # Strip internal ranking hints before returning clean Block AST
+    clean_blocks = [
+        {k: v for k, v in b.items() if not k.startswith("_")}
+        for b in blocks
+    ]
+
+    if word_count < 80:
+        quality_score = round(max(0.15, 0.15 + (word_count / 80.0) * 0.25), 2)
+    else:
+        bonus = 0.06 if any(b["type"] == "heading" for b in clean_blocks) else 0.0
+        bonus += 0.05 if hero_image or code_preview else 0.0
+        quality_score = round(min(0.96, 0.78 + min(0.08, word_count / 12000.0) + bonus), 2)
+
+    slides = _build_slides(clean_blocks, carousel_mode, estimated_read_minutes)
+
+    return {
+        "title": title or "Untitled Post",
+        "canonicalUrl": url,
+        "wordCount": word_count,
+        "estimatedReadMinutes": estimated_read_minutes,
+        "heroArchetype": hero_archetype,
+        "heroImage": hero_image,
+        "hookExcerpt": hook_excerpt,
+        "codePreviewSnippet": code_preview,
+        "carouselMode": carousel_mode,
+        "blocks": clean_blocks,
+        "slides": slides,
+        "totalCarouselSlides": len(slides) + 1,
+        "readerHtml": reader_html,
+        "outboundDomains": outbound_domains,
+        "qualityScore": quality_score,
+    }
