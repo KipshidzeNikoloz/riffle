@@ -487,6 +487,10 @@ export async function putTaste(patch) {
   }
 }
 
+export async function getLiked() {
+  return requestJson('/api/liked');
+}
+
 export async function getHighlights(articleId = null) {
   const query = articleId ? `?articleId=${encodeURIComponent(articleId)}` : '';
   const data = await requestJson(`/api/highlights${query}`);

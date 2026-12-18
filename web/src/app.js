@@ -5,6 +5,7 @@ import {
   postEvent,
   putTaste,
   getSaved,
+  getLiked,
   getHighlights,
   createHighlight,
   deleteHighlight,
@@ -187,11 +188,15 @@ let readerLightbox = null; // { src, alt, caption, returnFocus }
 let savedShelfOpen = false;
 let savedFilter = 'all';
 let savedQuery = '';
-let savedView = 'articles'; // 'articles' | 'highlights'
+let savedView = 'articles'; // 'articles' | 'highlights' | 'liked' | 'continue'
 let savedItemsList = [];
 let savedHighlights = [];
 let savedHighlightsLoading = false;
 let savedHighlightsError = '';
+let likedItemsList = [];
+let likedLoading = false;
+let likedError = '';
+let continueLoading = false;
 let savedLoading = false;
 let creatorFeedId = null;
 let creatorProfile = null;
@@ -879,7 +884,7 @@ function syncDocumentTitle() {
   } else if (creatorFeedId) {
     title = creatorProfile?.title ? `${creatorProfile.title} · Riffle` : 'Creator · Riffle';
   } else if (savedShelfOpen) {
-    title = `${savedView === 'highlights' ? 'Highlights' : 'Saved'} · Riffle`;
+    title = `${SAVED_VIEW_LABELS[savedView] || 'Saved'} · Riffle`;
   } else if (scopedBlogId) {
     title = `${blogById.get(scopedBlogId)?.title || 'Blog'} · Riffle`;
   }
@@ -925,7 +930,7 @@ function focusInsideModal(containerEl) {
     const dialog = containerEl?.querySelector('[role="dialog"]');
     if (!dialog) return;
     const focusable = dialog.querySelector(
-      'button:not([disabled]), [href], input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      'button:not([disabled]), a[href]:not(.skip-link), input:not([disabled]), [tabindex]:not([tabindex="-1"]):not(.skip-link)'
     );
     if (focusable instanceof HTMLElement) {
       focusable.focus({ preventScroll: true });
@@ -2715,6 +2720,14 @@ function toggleLike(articleId, { withBurst = false } = {}) {
   } else {
     showToast(exists ? 'Removed Like' : 'Liked post');
   }
+  if (savedShelfOpen && savedView === 'liked') {
+    if (exists) {
+      likedItemsList = likedItemsList.filter((item) => (item.id || item.articleId) !== articleId);
+      patchSavedResultsAndCount();
+    } else {
+      refreshLikedShelf();
+    }
+  }
   updateDockStates();
 }
 
@@ -3209,11 +3222,7 @@ function patchSavedResultsAndCount() {
   if (slot) slot.innerHTML = renderSavedResultsHtml();
   const countEl = sheetMount.querySelector('.saved-page-count');
   if (countEl) {
-    const highlightsView = savedView === 'highlights';
-    const count = highlightsView ? filteredSavedHighlights().length : filteredSavedArticles().length;
-    countEl.textContent = highlightsView
-      ? `${count} ${count === 1 ? 'highlight' : 'highlights'}`
-      : `${count} ${count === 1 ? 'article' : 'articles'}`;
+    countEl.textContent = savedViewCountLabel(savedView, savedViewEntriesCount(savedView));
   }
 }
 
@@ -3231,6 +3240,213 @@ function filteredSavedArticles() {
       .toLowerCase();
     return haystack.includes(q);
   });
+}
+
+const SAVED_VIEW_LABELS = {
+  articles: 'Saved',
+  highlights: 'Highlights',
+  liked: 'Liked',
+  continue: 'Continue'
+};
+
+function savedViewRoute(view) {
+  if (view === 'highlights') return '/saved/highlights';
+  if (view === 'liked') return '/saved/liked';
+  if (view === 'continue') return '/saved/continue';
+  return '/saved';
+}
+
+function savedViewFromPath(path) {
+  if (path === '/saved/highlights') return 'highlights';
+  if (path === '/saved/liked') return 'liked';
+  if (path === '/saved/continue') return 'continue';
+  return 'articles';
+}
+
+function continueEntriesRaw() {
+  const positions = loadReaderPositions();
+  return Object.entries(positions)
+    .map(([articleId, entry]) => ({
+      articleId,
+      ratio: Math.max(0, Math.min(1, Number(entry?.ratio) || 0)),
+      updatedAt: Number(entry?.updatedAt) || 0
+    }))
+    .filter((entry) => entry.articleId)
+    .sort((a, b) => b.updatedAt - a.updatedAt);
+}
+
+function savedViewEntriesCount(view) {
+  if (view === 'highlights') return filteredSavedHighlights().length;
+  if (view === 'liked') return filteredLikedArticles().length;
+  if (view === 'continue') return filteredContinueEntries().length;
+  return filteredSavedArticles().length;
+}
+
+function savedViewCountLabel(view, count) {
+  if (view === 'highlights') return `${count} ${count === 1 ? 'highlight' : 'highlights'}`;
+  if (view === 'liked') return `${count} liked`;
+  if (view === 'continue') return `${count} in progress`;
+  return `${count} ${count === 1 ? 'article' : 'articles'}`;
+}
+
+function filteredLikedArticles() {
+  const q = savedQuery.trim().toLowerCase();
+  return likedItemsList.filter((a) => {
+    if (!q) return true;
+    const b = resolveBlogForArticle(a);
+    return [a.title, a.hookExcerpt, b?.title, b?.domain].filter(Boolean).join(' ').toLowerCase().includes(q);
+  });
+}
+
+function filteredContinueEntries() {
+  const q = savedQuery.trim().toLowerCase();
+  return continueEntriesRaw().filter((entry) => {
+    if (!q) return true;
+    const article = articleById.get(entry.articleId);
+    const b = article ? resolveBlogForArticle(article) : null;
+    return [entry.articleId, article?.title, b?.title, b?.domain]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase()
+      .includes(q);
+  });
+}
+
+function renderLikedPageItemsHtml() {
+  if (likedLoading && likedItemsList.length === 0) {
+    return `<p class="saved-empty" role="status">Loading liked articles…</p>`;
+  }
+  if (likedError) return `<p class="saved-empty" role="alert">${esc(likedError)}</p>`;
+  const items = filteredLikedArticles();
+  if (items.length === 0) {
+    return `<p class="saved-empty">${
+      savedQuery.trim()
+        ? `No liked articles match “${esc(savedQuery.trim())}”.`
+        : 'No liked articles yet. Tap Like on any card or in the reader to keep it here.'
+    }</p>`;
+  }
+  return `<div class="saved-grid">${items
+    .map((a) => {
+      const b = resolveBlogForArticle(a);
+      const artId = a.id || a.articleId;
+      const safeUrl = safeHttpUrl(a.canonicalUrl);
+      const mins = Number(a.estimatedReadMinutes) || 1;
+      const hook = String(a.hookExcerpt || '').replace(/\s+/g, ' ').trim();
+      return `
+        <article class="saved-card">
+          <div class="saved-card-top">
+            <span class="saved-card-blog">${esc(b?.title || a.feedTitle || 'Liked article')}</span>
+            <span class="saved-card-meta">${mins} min read</span>
+          </div>
+          <h3 class="saved-card-title">${esc(a.title || 'Untitled')}</h3>
+          ${hook ? `<p class="saved-card-excerpt">${esc(hook.length > 190 ? `${hook.slice(0, 190).trim()}…` : hook)}</p>` : ''}
+          <div class="saved-card-actions">
+            <button type="button" class="btn-primary saved-open-btn" data-action="open-article-from-saved" data-article-id="${esc(artId)}">
+              Open
+            </button>
+            ${
+              safeUrl
+                ? `<a class="btn-secondary" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">Original</a>`
+                : ''
+            }
+            <button type="button" class="btn-secondary" data-action="toggle-like" data-article-id="${esc(artId)}" aria-label="Remove ${esc(a.title || 'article')} from liked" aria-pressed="true">
+              ${icon('heartFilled', { size: 14 })}
+              <span>Liked</span>
+            </button>
+          </div>
+        </article>
+      `;
+    })
+    .join('')}</div>`;
+}
+
+function renderContinuePageItemsHtml() {
+  const entries = filteredContinueEntries();
+  if (continueLoading && entries.length === 0) {
+    return `<p class="saved-empty" role="status">Loading reading positions…</p>`;
+  }
+  if (entries.length === 0) {
+    return `<p class="saved-empty">${
+      savedQuery.trim()
+        ? `No reading positions match “${esc(savedQuery.trim())}”.`
+        : 'Nothing in progress yet. Open an article in Full Reader and your place will appear here.'
+    }</p>`;
+  }
+  return `<div class="saved-grid">${entries
+    .map((entry) => {
+      const article = articleById.get(entry.articleId);
+      const b = article ? resolveBlogForArticle(article) : null;
+      const pct = Math.round(entry.ratio * 100);
+      const updated = entry.updatedAt ? formatRelativeTime(new Date(entry.updatedAt).toISOString()) : '';
+      const safeUrl = article ? safeHttpUrl(article.canonicalUrl) : null;
+      return `
+        <article class="saved-card continue-card">
+          <div class="saved-card-top">
+            <span class="saved-card-blog">${esc(b?.title || article?.feedTitle || 'Reading position')}</span>
+            <span class="saved-card-meta">${pct}% read${updated ? ` · ${esc(updated)}` : ''}</span>
+          </div>
+          <h3 class="saved-card-title">${esc(article?.title || 'Saved reading position')}</h3>
+          <div class="continue-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Reading progress">
+            <span class="continue-progress-fill" style="width: ${pct}%"></span>
+          </div>
+          <div class="saved-card-actions">
+            <button type="button" class="btn-primary saved-open-btn" data-action="open-continue-article" data-article-id="${esc(entry.articleId)}">
+              Continue
+            </button>
+            ${
+              safeUrl
+                ? `<a class="btn-secondary" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">Original</a>`
+                : ''
+            }
+          </div>
+        </article>
+      `;
+    })
+    .join('')}</div>`;
+}
+
+async function refreshLikedShelf() {
+  likedLoading = true;
+  likedError = '';
+  if (savedShelfOpen && savedView === 'liked') renderSheet();
+  try {
+    const data = await getLiked();
+    const items = Array.isArray(data) ? data : data?.items || [];
+    items.forEach((item) => registerArticle(item));
+    likedItemsList = items;
+  } catch {
+    likedError = 'Could not load liked articles. Try again when online.';
+  } finally {
+    likedLoading = false;
+    if (savedShelfOpen && savedView === 'liked') {
+      renderSheet();
+      if (document.activeElement === document.body) focusInsideModal(sheetMount);
+    }
+  }
+}
+
+async function refreshContinueShelf() {
+  const entries = continueEntriesRaw();
+  const missing = entries
+    .filter((entry) => !articleById.has(entry.articleId))
+    .slice(0, 12);
+  continueLoading = missing.length > 0;
+  if (savedShelfOpen && savedView === 'continue') renderSheet();
+  if (missing.length > 0) {
+    await Promise.allSettled(
+      missing.map(async (entry) => {
+        try {
+          const full = await getArticle(entry.articleId);
+          if (full) registerArticle(full);
+        } catch {}
+      })
+    );
+  }
+  continueLoading = false;
+  if (savedShelfOpen && savedView === 'continue') {
+    renderSheet();
+    if (document.activeElement === document.body) focusInsideModal(sheetMount);
+  }
 }
 
 function renderSavedPageItemsHtml() {
@@ -3379,13 +3595,18 @@ async function refreshHighlightsShelf() {
 }
 
 function renderSavedResultsHtml() {
-  return savedView === 'highlights' ? renderHighlightsPageItemsHtml() : renderSavedPageItemsHtml();
+  if (savedView === 'highlights') return renderHighlightsPageItemsHtml();
+  if (savedView === 'liked') return renderLikedPageItemsHtml();
+  if (savedView === 'continue') return renderContinuePageItemsHtml();
+  return renderSavedPageItemsHtml();
 }
 
 function openSavedPage(view = 'articles', { replaceHistory = false } = {}) {
   captureFocusForModal();
-  const nextView = view === 'highlights' ? 'highlights' : 'articles';
-  pushOrReplaceUiLayer('saved', nextView === 'highlights' ? '/saved/highlights' : '/saved', {
+  const nextView = ['articles', 'highlights', 'liked', 'continue'].includes(view)
+    ? view
+    : 'articles';
+  pushOrReplaceUiLayer('saved', savedViewRoute(nextView), {
     replace: replaceHistory
   });
   savedShelfOpen = true;
@@ -3396,6 +3617,8 @@ function openSavedPage(view = 'articles', { replaceHistory = false } = {}) {
   focusInsideModal(sheetMount);
   refreshSavedShelf();
   refreshHighlightsShelf();
+  refreshLikedShelf();
+  if (nextView === 'continue') refreshContinueShelf();
 }
 
 async function installRouteRestoreAfterBoot() {
@@ -3405,7 +3628,9 @@ async function installRouteRestoreAfterBoot() {
   const articleMatch = path.match(/^\/articles\/([^/]+)$/);
   const feedMatch = !articleMatch ? path.match(/^\/feeds\/([^/]+)$/) : null;
   const savedRoute =
-    !articleMatch && !feedMatch && (path === '/saved' || path === '/saved/highlights');
+    !articleMatch &&
+    !feedMatch &&
+    ['/saved', '/saved/highlights', '/saved/liked', '/saved/continue'].includes(path);
   if (!articleMatch && !feedMatch && !savedRoute) return;
 
   // Turn the deep-linked entry into the base stream entry, then push the target
@@ -3442,7 +3667,7 @@ async function installRouteRestoreAfterBoot() {
     }
     return;
   }
-  openSavedPage(path === '/saved/highlights' ? 'highlights' : 'articles');
+  openSavedPage(savedViewFromPath(path));
 }
 
 async function refreshSavedShelf() {
@@ -5724,13 +5949,24 @@ function renderSheetInner() {
   }
 
   if (savedShelfOpen) {
-    const highlightsView = savedView === 'highlights';
-    const savedCount = highlightsView
-      ? filteredSavedHighlights().length
-      : filteredSavedArticles().length;
-    const countLabel = highlightsView
-      ? `${savedCount} ${savedCount === 1 ? 'highlight' : 'highlights'}`
-      : `${savedCount} ${savedCount === 1 ? 'article' : 'articles'}`;
+    const savedCount = savedViewEntriesCount(savedView);
+    const countLabel = savedViewCountLabel(savedView, savedCount);
+    const searchPlaceholder =
+      savedView === 'highlights'
+        ? 'Search highlights…'
+        : savedView === 'liked'
+        ? 'Search liked articles…'
+        : savedView === 'continue'
+        ? 'Search reading positions…'
+        : 'Search saved articles…';
+    const searchLabel =
+      savedView === 'highlights'
+        ? 'Search highlights'
+        : savedView === 'liked'
+        ? 'Search liked articles'
+        : savedView === 'continue'
+        ? 'Search reading positions'
+        : 'Search saved articles';
     sheetMount.innerHTML = `
       <div class="sheet-backdrop is-saved-page" data-action="close-backdrop">
         <section class="sheet-panel saved-page-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-saved-title">
@@ -5756,16 +5992,18 @@ function renderSheetInner() {
                   id="saved-search"
                   class="search-input"
                   type="search"
-                  placeholder="${highlightsView ? 'Search highlights…' : 'Search saved articles…'}"
+                  placeholder="${searchPlaceholder}"
                   value="${esc(savedQuery)}"
                   autocomplete="off"
-                  aria-label="${highlightsView ? 'Search highlights' : 'Search saved articles'}"
+                  aria-label="${searchLabel}"
                 />
               </label>
-              <div class="segmented-row" role="group" aria-label="Saved view">
+              <div class="segmented-row saved-view-tabs" role="group" aria-label="Saved view">
                 ${[
                   ['articles', 'Articles'],
-                  ['highlights', 'Highlights']
+                  ['highlights', 'Highlights'],
+                  ['liked', 'Liked'],
+                  ['continue', 'Continue']
                 ]
                   .map(
                     ([val, label]) => `
@@ -5783,9 +6021,8 @@ function renderSheetInner() {
                   .join('')}
               </div>
               ${
-                highlightsView
-                  ? ''
-                  : `<div class="segmented-row" role="group" aria-label="Filter saved posts">
+                savedView === 'articles'
+                  ? `<div class="segmented-row" role="group" aria-label="Filter saved posts">
                       ${[
                         ['all', 'All'],
                         ['quick', 'Quick (<5m)'],
@@ -5806,6 +6043,7 @@ function renderSheetInner() {
                         )
                         .join('')}
                     </div>`
+                  : ''
               }
             </div>
             <div id="saved-page-results">
@@ -6589,13 +6827,41 @@ appEl.addEventListener('click', async (e) => {
       savedFilter = trigger.getAttribute('data-value') || 'all';
       refreshSavedShelf();
       break;
-    case 'set-saved-view':
-      savedView = trigger.getAttribute('data-value') === 'highlights' ? 'highlights' : 'articles';
+    case 'set-saved-view': {
+      const next = trigger.getAttribute('data-value');
+      savedView = ['articles', 'highlights', 'liked', 'continue'].includes(next)
+        ? next
+        : 'articles';
       savedQuery = '';
-      updateLayerUrl(savedView === 'highlights' ? '/saved/highlights' : '/saved');
+      updateLayerUrl(savedViewRoute(savedView));
       renderSheet();
       if (savedView === 'highlights') refreshHighlightsShelf();
+      else if (savedView === 'liked') refreshLikedShelf();
+      else if (savedView === 'continue') refreshContinueShelf();
       break;
+    }
+    case 'open-continue-article': {
+      const articleId = trigger.getAttribute('data-article-id');
+      if (!articleId) break;
+      let article = articleById.get(articleId);
+      if (!article || !article.readerHtml) {
+        try {
+          const full = await getArticle(articleId);
+          if (full) {
+            registerArticle(full);
+            article = articleById.get(articleId);
+          }
+        } catch {
+          showToast('Could not open article');
+          break;
+        }
+      }
+      if (!article) break;
+      savedShelfOpen = false;
+      renderSheet();
+      openReaderFor(article, null);
+      break;
+    }
     case 'save-highlight-selection': {
       if (highlightSaving || !pendingHighlightSelection || !readerState) break;
       const selection = pendingHighlightSelection;
