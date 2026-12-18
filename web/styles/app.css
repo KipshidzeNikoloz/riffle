@@ -11,6 +11,7 @@ body {
   width: 100%;
   max-width: 100vw;
   overflow-x: hidden;
+  overscroll-behavior: none;
   background-color: var(--bg-canvas);
   color: var(--ink-primary);
   font-family: var(--font-sans);
@@ -378,6 +379,7 @@ button {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  overscroll-behavior: none;
   position: relative;
 }
 
@@ -777,6 +779,7 @@ button {
   display: flex;
   flex-direction: column;
   gap: 7px;
+  transition: gap 220ms var(--ease-calm);
 }
 
 .card-folio-row {
@@ -785,6 +788,9 @@ button {
   justify-content: space-between;
   gap: 10px;
   min-height: 16px;
+  padding-bottom: 0;
+  border-bottom: 1px solid transparent;
+  transition: padding-bottom 220ms var(--ease-calm), border-color 180ms var(--ease-calm);
 }
 
 .card-folio-source {
@@ -796,6 +802,9 @@ button {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 180ms var(--ease-calm), transform 220ms var(--ease-calm);
 }
 
 .card-folio-counter {
@@ -810,17 +819,17 @@ button {
 }
 
 #card-stage:not([data-slide="0"]) .card-top {
-  padding-bottom: 10px;
   gap: 0;
-}
-
-#card-stage:not([data-slide="0"]) .card-blog-row {
-  display: none;
 }
 
 #card-stage:not([data-slide="0"]) .card-folio-row {
   padding-bottom: 10px;
-  border-bottom: 1px solid var(--border-subtle);
+  border-bottom-color: var(--border-subtle);
+}
+
+#card-stage:not([data-slide="0"]) .card-folio-source {
+  opacity: 1;
+  transform: none;
 }
 
 .card-blog-row {
@@ -829,6 +838,24 @@ button {
   gap: 10px;
   padding-bottom: 10px;
   border-bottom: 1px solid var(--border-subtle);
+  max-height: 58px;
+  opacity: 1;
+  overflow: hidden;
+  transition: max-height 260ms var(--ease-calm), opacity 180ms var(--ease-calm),
+    padding-bottom 220ms var(--ease-calm), border-color 180ms var(--ease-calm);
+}
+
+#card-stage:not([data-slide="0"]) .card-blog-row {
+  max-height: 0;
+  opacity: 0;
+  padding-bottom: 0;
+  border-bottom-color: transparent;
+  pointer-events: none;
+}
+
+#card-stage.is-measuring .card-top,
+#card-stage.is-measuring .card-top * {
+  transition: none !important;
 }
 
 .blog-monogram {
@@ -910,6 +937,7 @@ button {
   overflow-y: hidden;
   scroll-snap-type: x mandatory;
   overscroll-behavior-x: contain;
+  overscroll-behavior-y: none;
   scroll-behavior: smooth;
   touch-action: pan-x;
 }

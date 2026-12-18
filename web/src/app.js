@@ -421,11 +421,13 @@ function measureSlideContentBudget() {
   const content = stageEl?.querySelector('.slide-panel:not(.slide-panel-hero) .carousel-content');
   if (!stageEl || !content) return null;
   const prevSlide = stageEl.getAttribute('data-slide');
+  stageEl.classList.add('is-measuring');
   if (prevSlide === '0') stageEl.setAttribute('data-slide', '1');
   const style = getComputedStyle(content);
   const padding = (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0);
   const height = content.clientHeight;
   if (prevSlide != null) stageEl.setAttribute('data-slide', prevSlide);
+  stageEl.classList.remove('is-measuring');
   if (!height || height < 100) return null;
   // Keep a small safety margin because paginator estimates font metrics before paint.
   return Math.max(140, Math.round((height - padding) * 0.9));
