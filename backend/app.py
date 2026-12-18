@@ -13,7 +13,7 @@ from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.base import BaseHTTPMiddleware
 from starlette.requests import Request
-from starlette.responses import JSONResponse, Response
+from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
@@ -1133,6 +1133,10 @@ async def api_opml_export(request: Request) -> Response:
     )
 
 
+async def spa_index(request: Request) -> Response:
+    return FileResponse(WEB_DIR / "index.html", media_type="text/html")
+
+
 async def api_status(request: Request) -> JSONResponse:
     sync_mgr: worker.SyncManager = request.app.state.sync_manager
     return JSONResponse(sync_mgr.get_status())
@@ -1175,6 +1179,10 @@ routes = [
     Route("/api/status", api_status, methods=["GET"]),
     Route("/api/sync/refresh", api_sync_refresh, methods=["POST"]),
     Route("/api/refresh", api_sync_refresh, methods=["POST"]),
+    Route("/articles/{article_id}", spa_index, methods=["GET"]),
+    Route("/feeds/{feed_id}", spa_index, methods=["GET"]),
+    Route("/saved", spa_index, methods=["GET"]),
+    Route("/saved/highlights", spa_index, methods=["GET"]),
     Mount("/", app=StaticFiles(directory=str(WEB_DIR), html=True), name="web"),
 ]
 

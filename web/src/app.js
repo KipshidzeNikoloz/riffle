@@ -791,19 +791,47 @@ function currentHistoryLayer() {
   return st && typeof st.riffleLayer === 'string' ? st.riffleLayer : 'base';
 }
 
-function pushOrReplaceUiLayer(layer) {
+function pushOrReplaceUiLayer(layer, url = null, { replace = false } = {}) {
   try {
     const cur = currentHistoryLayer();
     const payload = { riffleLayer: layer };
+    const nextUrl = url || '';
+    if (replace) {
+      history.replaceState(payload, '', nextUrl || location.href);
+      return;
+    }
     if (OVERLAY_HISTORY_LAYERS.has(layer)) {
-      if (OVERLAY_HISTORY_LAYERS.has(cur)) history.replaceState(payload, '');
-      else if (cur === layer) history.replaceState(payload, '');
-      else history.pushState(payload, '');
+      if (OVERLAY_HISTORY_LAYERS.has(cur)) history.replaceState(payload, '', nextUrl);
+      else if (cur === layer) history.replaceState(payload, '', nextUrl);
+      else history.pushState(payload, '', nextUrl);
     } else if (layer === 'blog') {
-      if (OVERLAY_HISTORY_LAYERS.has(cur)) history.replaceState(payload, '');
-      else history.pushState(payload, '');
+      if (OVERLAY_HISTORY_LAYERS.has(cur)) history.replaceState(payload, '', nextUrl);
+      else history.pushState(payload, '', nextUrl);
     }
   } catch {}
+}
+
+function updateLayerUrl(url) {
+  try {
+    const st = history.state && typeof history.state === 'object' ? history.state : null;
+    const payload = st || { riffleLayer: currentHistoryLayer() };
+    history.replaceState(payload, '', url);
+  } catch {}
+}
+
+function syncDocumentTitle() {
+  let title = 'Riffle';
+  if (readerState) {
+    const article = articleById.get(readerState.articleId);
+    title = article?.title ? `${article.title} · Riffle` : 'Reader · Riffle';
+  } else if (creatorFeedId) {
+    title = creatorProfile?.title ? `${creatorProfile.title} · Riffle` : 'Creator · Riffle';
+  } else if (savedShelfOpen) {
+    title = `${savedView === 'highlights' ? 'Highlights' : 'Saved'} · Riffle`;
+  } else if (scopedBlogId) {
+    title = `${blogById.get(scopedBlogId)?.title || 'Blog'} · Riffle`;
+  }
+  document.title = title;
 }
 
 function popOverlayHistoryLayer() {
@@ -1120,6 +1148,7 @@ async function initApp() {
       await loadActiveDeck();
     }
   }
+  await installRouteRestoreAfterBoot();
 }
 
 /* ============================================================
@@ -1622,7 +1651,7 @@ function goPrevSlide() {
   }
 }
 
-async function enterBlogStream(blogId, { avoidArticleId = null } = {}) {
+async function enterBlogStream(blogId, { avoidArticleId = null, replaceHistory = false } = {}) {
   if (!blogId) return;
 
   // Close Full Reader or sheet if triggered from inside an overlay
@@ -1663,7 +1692,9 @@ async function enterBlogStream(blogId, { avoidArticleId = null } = {}) {
     });
   }
 
-  pushOrReplaceUiLayer('blog');
+  pushOrReplaceUiLayer('blog', `/feeds/${encodeURIComponent(blogId)}?stream=1`, {
+    replace: replaceHistory
+  });
   scopedBlogId = blogId;
   blogDeckCursor = null;
   blogDeckLoadingMore = false;
@@ -1829,7 +1860,7 @@ function captureCurrentReaderPosition() {
   persistReaderPosition(readerState.articleId, scroller.scrollTop / maxScroll);
 }
 
-async function openReaderFor(article, resumeAnchorId = null) {
+async function openReaderFor(article, resumeAnchorId = null, { replaceHistory = false } = {}) {
   if (!article) return;
   if (readerState && readerState.articleId !== article.id) {
     captureCurrentReaderPosition();
@@ -1851,7 +1882,9 @@ async function openReaderFor(article, resumeAnchorId = null) {
   readerHighlightsError = '';
   pendingHighlightSelection = null;
   hideHighlightSelectionBar();
-  pushOrReplaceUiLayer('reader');
+  pushOrReplaceUiLayer('reader', `/articles/${encodeURIComponent(article.id)}`, {
+    replace: replaceHistory
+  });
   aaPopoverOpen = false;
   renderReader();
   syncBackgroundInert();
@@ -1995,7 +2028,7 @@ function clearCreatorProfileState() {
   creatorProfileToken += 1;
 }
 
-async function openCreatorProfile(feedId) {
+async function openCreatorProfile(feedId, { replaceHistory = false } = {}) {
   if (!feedId) return;
   if (searchOpen) {
     searchOpen = false;
@@ -2012,7 +2045,9 @@ async function openCreatorProfile(feedId) {
     stopStatusPolling();
   }
   if (!creatorFeedId) captureFocusForModal();
-  pushOrReplaceUiLayer('creator');
+  pushOrReplaceUiLayer('creator', `/feeds/${encodeURIComponent(feedId)}`, {
+    replace: replaceHistory
+  });
   creatorFeedId = feedId;
   creatorProfile = blogById.get(feedId) || null;
   creatorRelatedBlogs = [];
@@ -3201,6 +3236,69 @@ function renderSavedResultsHtml() {
   return savedView === 'highlights' ? renderHighlightsPageItemsHtml() : renderSavedPageItemsHtml();
 }
 
+function openSavedPage(view = 'articles', { replaceHistory = false } = {}) {
+  captureFocusForModal();
+  const nextView = view === 'highlights' ? 'highlights' : 'articles';
+  pushOrReplaceUiLayer('saved', nextView === 'highlights' ? '/saved/highlights' : '/saved', {
+    replace: replaceHistory
+  });
+  savedShelfOpen = true;
+  savedQuery = '';
+  savedView = nextView;
+  renderSheet();
+  syncBackgroundInert();
+  focusInsideModal(sheetMount);
+  refreshSavedShelf();
+  refreshHighlightsShelf();
+}
+
+async function installRouteRestoreAfterBoot() {
+  if (!state.onboardingComplete) return;
+  const path = location.pathname.replace(/\/+$/, '') || '/';
+  const params = new URLSearchParams(location.search);
+  const articleMatch = path.match(/^\/articles\/([^/]+)$/);
+  const feedMatch = !articleMatch ? path.match(/^\/feeds\/([^/]+)$/) : null;
+  const savedRoute =
+    !articleMatch && !feedMatch && (path === '/saved' || path === '/saved/highlights');
+  if (!articleMatch && !feedMatch && !savedRoute) return;
+
+  // Turn the deep-linked entry into the base stream entry, then push the target
+  // layer so closing/back returns to the stream instead of leaving the app.
+  try {
+    history.replaceState({ riffleLayer: 'base' }, '', '/');
+  } catch {}
+
+  if (articleMatch) {
+    const articleId = decodeURIComponent(articleMatch[1]);
+    let article = articleById.get(articleId);
+    if (!article || !article.readerHtml) {
+      try {
+        const full = await getArticle(articleId);
+        if (full) {
+          registerArticle(full);
+          article = articleById.get(articleId);
+        }
+      } catch {}
+    }
+    if (article) {
+      openReaderFor(article, null);
+      return;
+    }
+    showToast('Article not found');
+    return;
+  }
+  if (feedMatch) {
+    const feedId = decodeURIComponent(feedMatch[1]);
+    if (params.get('stream') === '1') {
+      await enterBlogStream(feedId);
+    } else {
+      await openCreatorProfile(feedId);
+    }
+    return;
+  }
+  openSavedPage(path === '/saved/highlights' ? 'highlights' : 'articles');
+}
+
 async function refreshSavedShelf() {
   savedLoading = true;
   if (savedShelfOpen) renderSheet();
@@ -4137,6 +4235,7 @@ function renderRiverPanel() {
 }
 
 function renderStream() {
+  syncDocumentTitle();
   if (authView || !authState.user) {
     renderAuthScreen(authView || 'login');
     return;
@@ -4808,6 +4907,7 @@ async function refreshReaderHighlights(articleId) {
 }
 
 function renderReader() {
+  syncDocumentTitle();
   if (!readerState) {
     readerHeadings = [];
     readerMount.innerHTML = '';
@@ -5174,6 +5274,7 @@ function applyReaderTypographyPreservingScroll(patch) {
 }
 
 function renderSheet() {
+  syncDocumentTitle();
   const focusDesc = captureFocusDescriptor();
   renderSheetInner();
   if (focusDesc && focusDesc.rootId === 'overlay-sheet' && !restoreFocusDescriptor(focusDesc)) {
@@ -6053,16 +6154,7 @@ appEl.addEventListener('click', async (e) => {
       break;
     }
     case 'open-saved':
-      captureFocusForModal();
-      pushOrReplaceUiLayer('saved');
-      savedShelfOpen = true;
-      savedQuery = '';
-      savedView = 'articles';
-      renderSheet();
-      syncBackgroundInert();
-      focusInsideModal(sheetMount);
-      refreshSavedShelf();
-      refreshHighlightsShelf();
+      openSavedPage('articles');
       break;
     case 'close-saved':
       closeActiveModal();
@@ -6074,6 +6166,7 @@ appEl.addEventListener('click', async (e) => {
     case 'set-saved-view':
       savedView = trigger.getAttribute('data-value') === 'highlights' ? 'highlights' : 'articles';
       savedQuery = '';
+      updateLayerUrl(savedView === 'highlights' ? '/saved/highlights' : '/saved');
       renderSheet();
       if (savedView === 'highlights') refreshHighlightsShelf();
       break;
