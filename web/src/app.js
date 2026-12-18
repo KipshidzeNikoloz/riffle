@@ -5,6 +5,9 @@ import {
   postEvent,
   putTaste,
   getSaved,
+  getHighlights,
+  createHighlight,
+  deleteHighlight,
   importOpml,
   exportOpmlUrl,
   getStatus,
@@ -175,8 +178,18 @@ let aaPopoverOpen = false;
 let savedShelfOpen = false;
 let savedFilter = 'all';
 let savedQuery = '';
+let savedView = 'articles'; // 'articles' | 'highlights'
 let savedItemsList = [];
+let savedHighlights = [];
+let savedHighlightsLoading = false;
+let savedHighlightsError = '';
 let savedLoading = false;
+let readerHighlights = [];
+let readerHighlightsError = '';
+let readerHighlightsToken = 0;
+let pendingHighlightSelection = null;
+let highlightSaving = false;
+let selectionCheckTimer = null;
 let tuneDrawerOpen = false;
 let moreSheetArticleId = null;
 let searchOpen = false;
@@ -1750,12 +1763,17 @@ async function openReaderFor(article, resumeAnchorId = null) {
     restoreRatio: resumeAnchorId ? null : getReaderPositionRatio(article.id),
     restored: false
   };
+  readerHighlights = [];
+  readerHighlightsError = '';
+  pendingHighlightSelection = null;
+  hideHighlightSelectionBar();
   pushOrReplaceUiLayer('reader');
   aaPopoverOpen = false;
   renderReader();
   syncBackgroundInert();
   focusInsideModal(readerMount);
   emitSignalOnce(article, 'reader-open');
+  refreshReaderHighlights(article.id);
 
   if (needsFetch) {
     try {
@@ -1818,6 +1836,11 @@ function closeActiveModal() {
     readerPositionSaveTimer = null;
     readerState = null;
     readerHeadings = [];
+    readerHighlights = [];
+    readerHighlightsError = '';
+    readerHighlightsToken += 1;
+    pendingHighlightSelection = null;
+    hideHighlightSelectionBar();
     renderReader();
   }
   syncBackgroundInert();
@@ -2524,6 +2547,19 @@ async function startManualRefresh() {
   }
 }
 
+function patchSavedResultsAndCount() {
+  const slot = document.getElementById('saved-page-results');
+  if (slot) slot.innerHTML = renderSavedResultsHtml();
+  const countEl = sheetMount.querySelector('.saved-page-count');
+  if (countEl) {
+    const highlightsView = savedView === 'highlights';
+    const count = highlightsView ? filteredSavedHighlights().length : filteredSavedArticles().length;
+    countEl.textContent = highlightsView
+      ? `${count} ${count === 1 ? 'highlight' : 'highlights'}`
+      : `${count} ${count === 1 ? 'article' : 'articles'}`;
+  }
+}
+
 function filteredSavedArticles() {
   const q = savedQuery.trim().toLowerCase();
   return savedItemsList.filter((a) => {
@@ -2597,6 +2633,96 @@ function renderSavedPageItemsHtml() {
       `;
     })
     .join('')}</div>`;
+}
+
+function normalizeHighlightText(text) {
+  return String(text || '').replace(/\s+/g, ' ').trim();
+}
+
+function filteredSavedHighlights() {
+  const q = savedQuery.trim().toLowerCase();
+  return savedHighlights.filter((h) => {
+    if (!q) return true;
+    const haystack = [h.quote, h.articleTitle, h.feedTitle, h.feedDomain, h.note]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return haystack.includes(q);
+  });
+}
+
+function renderHighlightsPageItemsHtml() {
+  if (savedHighlightsLoading && savedHighlights.length === 0) {
+    return `<p class="saved-empty" role="status">Loading highlights…</p>`;
+  }
+  if (savedHighlightsError) {
+    return `<p class="saved-empty" role="alert">${esc(savedHighlightsError)}</p>`;
+  }
+  const items = filteredSavedHighlights();
+  if (items.length === 0) {
+    return `<p class="saved-empty">${
+      savedQuery.trim()
+        ? `No highlights match “${esc(savedQuery.trim())}”.`
+        : 'No highlights yet. Select a passage while reading to keep it here.'
+    }</p>`;
+  }
+  return `<div class="saved-grid">${items
+    .map((h) => {
+      const quote = normalizeHighlightText(h.quote);
+      const source = h.feedTitle || h.feedDomain || 'Saved article';
+      const created = h.createdAt ? formatRelativeTime(h.createdAt) : '';
+      return `
+        <article class="saved-card highlight-card">
+          <div class="saved-card-top">
+            <span class="saved-card-blog">${esc(source)}</span>
+            <span class="saved-card-meta">${created ? `Highlighted ${esc(created)}` : 'Highlight'}</span>
+          </div>
+          <blockquote class="highlight-card-quote">“${esc(quote.length > 320 ? `${quote.slice(0, 320).trim()}…` : quote)}”</blockquote>
+          ${h.articleTitle ? `<p class="highlight-card-source">From <strong>${esc(h.articleTitle)}</strong></p>` : ''}
+          <div class="saved-card-actions">
+            <button
+              type="button"
+              class="btn-primary saved-open-btn"
+              data-action="open-highlight-article"
+              data-article-id="${esc(h.articleId)}"
+            >
+              Open article
+            </button>
+            <button
+              type="button"
+              class="btn-secondary"
+              data-action="delete-highlight"
+              data-highlight-id="${esc(h.id)}"
+              aria-label="Remove highlight from ${esc(h.articleTitle || 'article')}"
+            >
+              Remove
+            </button>
+          </div>
+        </article>
+      `;
+    })
+    .join('')}</div>`;
+}
+
+async function refreshHighlightsShelf() {
+  savedHighlightsLoading = true;
+  savedHighlightsError = '';
+  try {
+    const items = await getHighlights();
+    savedHighlights = Array.isArray(items) ? items : [];
+  } catch {
+    savedHighlightsError = 'Could not load highlights. Try again when online.';
+  } finally {
+    savedHighlightsLoading = false;
+    if (savedShelfOpen && savedView === 'highlights') {
+      renderSheet();
+      if (document.activeElement === document.body) focusInsideModal(sheetMount);
+    }
+  }
+}
+
+function renderSavedResultsHtml() {
+  return savedView === 'highlights' ? renderHighlightsPageItemsHtml() : renderSavedPageItemsHtml();
 }
 
 async function refreshSavedShelf() {
@@ -4004,6 +4130,7 @@ function attachReaderEdgeGestures(article, blog, scroller) {
     const dy = e.clientY - s.y;
     const ax = Math.abs(dx);
     const ay = Math.abs(dy);
+    if (String(window.getSelection?.() || '').trim()) return;
     if (s.atBottom && ax > 56 && ax > ay * 1.2 && dx < 0) {
       enterBlogStream(blog.id, { avoidArticleId: article.id });
       return;
@@ -4021,6 +4148,180 @@ function attachReaderEdgeGestures(article, blog, scroller) {
   scroller.addEventListener('pointercancel', () => {
     start = null;
   });
+}
+
+function escapeHighlightRegex(text) {
+  return String(text || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function currentReaderSelectionInfo() {
+  if (!readerState) return null;
+  const sel = window.getSelection();
+  if (!sel || sel.rangeCount === 0 || sel.isCollapsed) return null;
+  const range = sel.getRangeAt(0);
+  const articleEl = readerMount.querySelector('.reader-article');
+  if (!articleEl || !articleEl.contains(range.commonAncestorContainer)) return null;
+  const quote = normalizeHighlightText(sel.toString());
+  if (quote.length < 8 || quote.length > 2000) return null;
+  let block = range.commonAncestorContainer;
+  if (block && block.nodeType !== 1) block = block.parentElement;
+  const blockEl =
+    block?.closest?.(
+      '.reader-article p, .reader-article li, .reader-article blockquote, .reader-article figcaption, .reader-article h2, .reader-article h3'
+    ) || articleEl;
+  let prefix = '';
+  let suffix = '';
+  if (blockEl.contains(range.startContainer) && blockEl.contains(range.endContainer)) {
+    try {
+      const pre = document.createRange();
+      pre.selectNodeContents(blockEl);
+      pre.setEnd(range.startContainer, range.startOffset);
+      prefix = normalizeHighlightText(pre.toString()).slice(-120);
+    } catch {}
+    try {
+      const post = document.createRange();
+      post.selectNodeContents(blockEl);
+      post.setStart(range.endContainer, range.endOffset);
+      suffix = normalizeHighlightText(post.toString()).slice(0, 120);
+    } catch {}
+  }
+  return { articleId: readerState.articleId, quote, prefix, suffix };
+}
+
+function hideHighlightSelectionBar() {
+  const bar = document.getElementById('reader-selection-bar');
+  if (bar) bar.hidden = true;
+}
+
+function updateHighlightSelectionBar() {
+  if (!readerState) {
+    pendingHighlightSelection = null;
+    hideHighlightSelectionBar();
+    return;
+  }
+  const info = currentReaderSelectionInfo();
+  pendingHighlightSelection = info;
+  const bar = document.getElementById('reader-selection-bar');
+  if (bar) bar.hidden = !info;
+}
+
+function scheduleHighlightSelectionCheck() {
+  clearTimeout(selectionCheckTimer);
+  selectionCheckTimer = setTimeout(() => {
+    selectionCheckTimer = null;
+    updateHighlightSelectionBar();
+  }, 60);
+}
+
+document.addEventListener('selectionchange', scheduleHighlightSelectionCheck);
+
+document.addEventListener('pointerdown', (e) => {
+  if (e.target?.closest?.('#reader-selection-bar')) e.preventDefault();
+});
+
+function renderReaderHighlightsHtml() {
+  if (readerHighlightsError) {
+    return `<p class="reader-highlights-state" role="alert">${esc(readerHighlightsError)}</p>`;
+  }
+  if (!readerHighlights.length) return '';
+  return `
+    <section class="reader-highlights" aria-label="Your highlights">
+      <div class="reader-highlights-head">
+        <span>Your highlights</span>
+        <span class="reader-highlights-count">${readerHighlights.length}</span>
+      </div>
+      <ul class="reader-highlights-list">
+        ${readerHighlights
+          .map((h) => {
+            const quote = normalizeHighlightText(h.quote);
+            const created = h.createdAt ? formatRelativeTime(h.createdAt) : '';
+            return `
+              <li class="reader-highlight-item">
+                <blockquote class="reader-highlight-quote">“${esc(quote)}”</blockquote>
+                <div class="reader-highlight-meta">
+                  ${created ? `<span class="reader-highlight-date">${esc(created)}</span>` : '<span></span>'}
+                  <button
+                    type="button"
+                    class="btn-secondary reader-highlight-delete"
+                    data-action="delete-reader-highlight"
+                    data-highlight-id="${esc(h.id)}"
+                    aria-label="Remove highlight"
+                  >
+                    Remove
+                  </button>
+                </div>
+              </li>
+            `;
+          })
+          .join('')}
+      </ul>
+    </section>
+  `;
+}
+
+function patchReaderHighlights() {
+  const slot = document.getElementById('reader-highlights-slot');
+  if (slot) slot.innerHTML = renderReaderHighlightsHtml();
+}
+
+function applyReaderHighlights() {
+  const articleEl = readerMount.querySelector('.reader-article');
+  if (!articleEl) return;
+  // shortcut: re-anchors quotes contained within a single text node; multi-node selections stay listed but unmarked.
+  articleEl.querySelectorAll('mark.reader-highlight').forEach((mark) => {
+    const parent = mark.parentNode;
+    mark.replaceWith(document.createTextNode(mark.textContent || ''));
+    parent?.normalize?.();
+  });
+  if (!readerHighlights.length) return;
+  const skipSelector =
+    '.reader-highlights, .reader-highlights-state, .reader-kicker, .reader-byline-row, .reader-footer-nav';
+  for (const highlight of readerHighlights) {
+    const quote = normalizeHighlightText(highlight.quote);
+    if (!quote) continue;
+    const pattern = escapeHighlightRegex(quote).replace(/ /g, '\\s+');
+    const re = new RegExp(pattern);
+    const walker = document.createTreeWalker(articleEl, NodeFilter.SHOW_TEXT, {
+      acceptNode(node) {
+        if (!node.nodeValue || !re.test(node.nodeValue)) return NodeFilter.FILTER_REJECT;
+        const parent = node.parentElement;
+        if (!parent || parent.closest(skipSelector)) return NodeFilter.FILTER_REJECT;
+        return NodeFilter.FILTER_ACCEPT;
+      }
+    });
+    const node = walker.nextNode();
+    if (!node) continue;
+    const text = node.nodeValue || '';
+    const match = text.match(re);
+    if (!match || match.index == null) continue;
+    const frag = document.createDocumentFragment();
+    if (match.index > 0) frag.appendChild(document.createTextNode(text.slice(0, match.index)));
+    const mark = document.createElement('mark');
+    mark.className = 'reader-highlight';
+    mark.setAttribute('data-highlight-id', highlight.id);
+    mark.textContent = match[0];
+    frag.appendChild(mark);
+    const after = text.slice(match.index + match[0].length);
+    if (after) frag.appendChild(document.createTextNode(after));
+    node.parentNode?.replaceChild(frag, node);
+  }
+}
+
+async function refreshReaderHighlights(articleId) {
+  const token = ++readerHighlightsToken;
+  readerHighlights = [];
+  readerHighlightsError = '';
+  try {
+    const items = await getHighlights(articleId);
+    if (token !== readerHighlightsToken || readerState?.articleId !== articleId) return;
+    readerHighlights = Array.isArray(items) ? items : [];
+  } catch {
+    if (token !== readerHighlightsToken || readerState?.articleId !== articleId) return;
+    readerHighlightsError = 'Highlights could not load.';
+  }
+  if (token !== readerHighlightsToken || readerState?.articleId !== articleId) return;
+  patchReaderHighlights();
+  applyReaderHighlights();
 }
 
 function renderReader() {
@@ -4194,6 +4495,7 @@ function renderReader() {
                 ? `<figure class="reader-hero-figure"><img src="${esc(heroImgUrl)}" alt="${esc(article.heroImage?.alt || article.title)}" decoding="async" referrerpolicy="no-referrer" /></figure>`
                 : ''
             }
+            <div id="reader-highlights-slot">${renderReaderHighlightsHtml()}</div>
             ${readerState.loading ? `<p class="reader-loading">Loading full article…</p>` : ''}
             ${bodyHtml}
 
@@ -4230,9 +4532,15 @@ function renderReader() {
           ${contentsHtml}
         </div>
       </div>
+      <div id="reader-selection-bar" class="reader-selection-bar" hidden>
+        <button type="button" class="btn-primary reader-highlight-btn" data-action="save-highlight-selection">
+          Highlight
+        </button>
+      </div>
     </div>
   `;
 
+  applyReaderHighlights();
   const scroller = document.getElementById('reader-scroll');
   if (scroller) {
     attachReaderEdgeGestures(article, blog, scroller);
@@ -4506,7 +4814,13 @@ function renderSheetInner() {
   }
 
   if (savedShelfOpen) {
-    const savedCount = filteredSavedArticles().length;
+    const highlightsView = savedView === 'highlights';
+    const savedCount = highlightsView
+      ? filteredSavedHighlights().length
+      : filteredSavedArticles().length;
+    const countLabel = highlightsView
+      ? `${savedCount} ${savedCount === 1 ? 'highlight' : 'highlights'}`
+      : `${savedCount} ${savedCount === 1 ? 'article' : 'articles'}`;
     sheetMount.innerHTML = `
       <div class="sheet-backdrop is-saved-page" data-action="close-backdrop">
         <section class="sheet-panel saved-page-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-saved-title">
@@ -4517,7 +4831,7 @@ function renderSheetInner() {
             </button>
             <div class="saved-page-heading">
               <h2 id="sheet-saved-title" class="sheet-title">Saved</h2>
-              <span class="saved-page-count">${savedCount} ${savedCount === 1 ? 'article' : 'articles'}</span>
+              <span class="saved-page-count">${countLabel}</span>
             </div>
             <button type="button" class="sheet-close-btn" data-action="close-saved" aria-label="Close saved page">
               ${icon('close', { size: 18 })}
@@ -4532,26 +4846,25 @@ function renderSheetInner() {
                   id="saved-search"
                   class="search-input"
                   type="search"
-                  placeholder="Search saved articles…"
+                  placeholder="${highlightsView ? 'Search highlights…' : 'Search saved articles…'}"
                   value="${esc(savedQuery)}"
                   autocomplete="off"
-                  aria-label="Search saved articles"
+                  aria-label="${highlightsView ? 'Search highlights' : 'Search saved articles'}"
                 />
               </label>
-              <div class="segmented-row" role="group" aria-label="Filter saved posts">
+              <div class="segmented-row" role="group" aria-label="Saved view">
                 ${[
-                  ['all', 'All'],
-                  ['quick', 'Quick (<5m)'],
-                  ['deep', 'Deep (5m+)']
+                  ['articles', 'Articles'],
+                  ['highlights', 'Highlights']
                 ]
                   .map(
                     ([val, label]) => `
                   <button
                     type="button"
                     class="seg-btn"
-                    data-action="set-saved-filter"
+                    data-action="set-saved-view"
                     data-value="${val}"
-                    aria-pressed="${savedFilter === val ? 'true' : 'false'}"
+                    aria-pressed="${savedView === val ? 'true' : 'false'}"
                   >
                     ${label}
                   </button>
@@ -4559,9 +4872,34 @@ function renderSheetInner() {
                   )
                   .join('')}
               </div>
+              ${
+                highlightsView
+                  ? ''
+                  : `<div class="segmented-row" role="group" aria-label="Filter saved posts">
+                      ${[
+                        ['all', 'All'],
+                        ['quick', 'Quick (<5m)'],
+                        ['deep', 'Deep (5m+)']
+                      ]
+                        .map(
+                          ([val, label]) => `
+                        <button
+                          type="button"
+                          class="seg-btn"
+                          data-action="set-saved-filter"
+                          data-value="${val}"
+                          aria-pressed="${savedFilter === val ? 'true' : 'false'}"
+                        >
+                          ${label}
+                        </button>
+                      `
+                        )
+                        .join('')}
+                    </div>`
+              }
             </div>
             <div id="saved-page-results">
-              ${renderSavedPageItemsHtml()}
+              ${renderSavedResultsHtml()}
             </div>
           </div>
         </section>
@@ -5214,10 +5552,12 @@ appEl.addEventListener('click', async (e) => {
       pushOrReplaceUiLayer('saved');
       savedShelfOpen = true;
       savedQuery = '';
+      savedView = 'articles';
       renderSheet();
       syncBackgroundInert();
       focusInsideModal(sheetMount);
       refreshSavedShelf();
+      refreshHighlightsShelf();
       break;
     case 'close-saved':
       closeActiveModal();
@@ -5226,6 +5566,130 @@ appEl.addEventListener('click', async (e) => {
       savedFilter = trigger.getAttribute('data-value') || 'all';
       refreshSavedShelf();
       break;
+    case 'set-saved-view':
+      savedView = trigger.getAttribute('data-value') === 'highlights' ? 'highlights' : 'articles';
+      savedQuery = '';
+      renderSheet();
+      if (savedView === 'highlights') refreshHighlightsShelf();
+      break;
+    case 'save-highlight-selection': {
+      if (highlightSaving || !pendingHighlightSelection || !readerState) break;
+      const selection = pendingHighlightSelection;
+      if (selection.articleId !== readerState.articleId) break;
+      highlightSaving = true;
+      if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
+      try {
+        const res = await createHighlight({
+          articleId: selection.articleId,
+          quote: selection.quote,
+          prefix: selection.prefix,
+          suffix: selection.suffix
+        });
+        const hl = res?.highlight;
+        if (readerState?.articleId === selection.articleId && hl) {
+          readerHighlights = [hl, ...readerHighlights.filter((item) => item.id !== hl.id)];
+          if (!state.savedIds.includes(selection.articleId)) {
+            state = normalizeTaste({
+              ...state,
+              savedIds: [selection.articleId, ...state.savedIds]
+            });
+            saveLocalTaste(state);
+          }
+          const saveBtn = document.getElementById('reader-save-btn');
+          if (saveBtn) {
+            saveBtn.classList.add('is-saved');
+            saveBtn.setAttribute('aria-pressed', 'true');
+            saveBtn.setAttribute('aria-label', 'Remove from Saved');
+            saveBtn.innerHTML = icon('bookmarkFilled', { size: 16 });
+          }
+          const savedList = savedItemsList;
+          if (savedList.length > 0 && !savedList.some((item) => (item.id || item.articleId) === selection.articleId)) {
+            const art = articleById.get(selection.articleId);
+            if (art) {
+              savedItemsList = [art, ...savedList];
+              if (savedShelfOpen) patchSavedResultsAndCount();
+            }
+          }
+          patchReaderHighlights();
+          applyReaderHighlights();
+          showToast('Highlight saved · Article kept in Saved');
+          announce('Highlight saved');
+        }
+        pendingHighlightSelection = null;
+        window.getSelection?.()?.removeAllRanges?.();
+        hideHighlightSelectionBar();
+      } catch (err) {
+        showToast(err?.status === 401 ? 'Sign in to save highlights' : 'Could not save highlight');
+        announce('Could not save highlight');
+      } finally {
+        highlightSaving = false;
+        if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
+      }
+      break;
+    }
+    case 'delete-reader-highlight': {
+      const highlightId = trigger.getAttribute('data-highlight-id');
+      if (!highlightId) break;
+      if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
+      try {
+        await deleteHighlight(highlightId);
+        readerHighlights = readerHighlights.filter((item) => item.id !== highlightId);
+        savedHighlights = savedHighlights.filter((item) => item.id !== highlightId);
+        patchReaderHighlights();
+        applyReaderHighlights();
+        showToast('Highlight removed');
+        announce('Highlight removed');
+      } catch {
+        if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
+        showToast('Could not remove highlight');
+        announce('Could not remove highlight');
+      }
+      break;
+    }
+    case 'delete-highlight': {
+      const highlightId = trigger.getAttribute('data-highlight-id');
+      if (!highlightId) break;
+      if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
+      try {
+        await deleteHighlight(highlightId);
+        savedHighlights = savedHighlights.filter((item) => item.id !== highlightId);
+        readerHighlights = readerHighlights.filter((item) => item.id !== highlightId);
+        if (savedShelfOpen) patchSavedResultsAndCount();
+        if (readerState) {
+          patchReaderHighlights();
+          applyReaderHighlights();
+        }
+        showToast('Highlight removed');
+        announce('Highlight removed');
+      } catch {
+        if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
+        showToast('Could not remove highlight');
+        announce('Could not remove highlight');
+      }
+      break;
+    }
+    case 'open-highlight-article': {
+      const articleId = trigger.getAttribute('data-article-id');
+      if (!articleId) break;
+      let art = articleById.get(articleId);
+      if (!art || !art.readerHtml) {
+        try {
+          const full = await getArticle(articleId);
+          if (full) {
+            registerArticle(full);
+            art = articleById.get(articleId);
+          }
+        } catch {
+          showToast('Could not open article');
+          break;
+        }
+      }
+      if (!art) break;
+      savedShelfOpen = false;
+      renderSheet();
+      openReaderFor(art, null);
+      break;
+    }
     case 'open-article-from-saved': {
       const art = articleById.get(trigger.getAttribute('data-article-id'));
       savedShelfOpen = false;
@@ -5329,8 +5793,7 @@ sheetMount.addEventListener('input', (e) => {
   }
   if (target.id === 'saved-search') {
     savedQuery = target.value;
-    const slot = document.getElementById('saved-page-results');
-    if (slot) slot.innerHTML = renderSavedPageItemsHtml();
+    patchSavedResultsAndCount();
   }
 });
 
