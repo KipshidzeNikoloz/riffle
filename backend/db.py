@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import secrets
 import sqlite3
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -182,13 +183,31 @@ CREATE TABLE IF NOT EXISTS auth_attempts (
 ALTER TABLE feeds ADD COLUMN owner_user_id INTEGER;
 """
 
-SCHEMA_VERSION = 2
+_MIGRATION_3_SQL = """
+CREATE TABLE IF NOT EXISTS highlights (
+    id TEXT PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    article_id TEXT NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+    quote TEXT NOT NULL,
+    prefix TEXT NOT NULL DEFAULT '',
+    suffix TEXT NOT NULL DEFAULT '',
+    note TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_highlights_user_created ON highlights(user_id, created_at DESC);
+CREATE INDEX IF NOT EXISTS idx_highlights_user_article ON highlights(user_id, article_id);
+"""
+
+SCHEMA_VERSION = 3
 
 # Ordered, append-only schema migrations. Each entry runs once and bumps
 # PRAGMA user_version, so existing deployed databases gain new schema safely.
 _MIGRATIONS: tuple[tuple[int, str], ...] = (
     (1, _SCHEMA_SQL),
     (2, _MIGRATION_2_SQL),
+    (3, _MIGRATION_3_SQL),
 )
 
 
@@ -1197,6 +1216,43 @@ class Database:
             ).fetchall()
             return [r["article_id"] for r in rows]
 
+    def _save_article_in_conn(
+        self, conn: sqlite3.Connection, user_id: int, article_id: str, now: str
+    ) -> bool:
+        row = conn.execute(
+            """
+            SELECT a.title, a.canonical_url, a.estimated_read_minutes, a.hook_excerpt,
+                   a.hero_image_json, f.title AS feed_title, f.domain AS feed_domain
+            FROM articles a
+            JOIN feeds f ON f.id = a.feed_id
+            WHERE a.id = ?
+            """,
+            (article_id,),
+        ).fetchone()
+        if row is None:
+            raise ValueError(f"Article not found: {article_id}")
+
+        snapshot = {
+            "title": row["title"],
+            "canonicalUrl": row["canonical_url"],
+            "estimatedReadMinutes": row["estimated_read_minutes"],
+            "hookExcerpt": row["hook_excerpt"],
+            "heroImage": _json_loads(row["hero_image_json"], None),
+            "feedTitle": row["feed_title"],
+            "feedDomain": row["feed_domain"],
+        }
+        conn.execute(
+            """
+            INSERT INTO user_saved_items (user_id, article_id, saved_at, snapshot_json)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(user_id, article_id) DO UPDATE SET
+                saved_at = excluded.saved_at,
+                snapshot_json = excluded.snapshot_json
+            """,
+            (int(user_id), article_id, now, json.dumps(snapshot)),
+        )
+        return True
+
     def toggle_save(self, user_id: int, article_id: str, saved: bool) -> bool:
         """Save or unsave an article for a user; returns the resulting saved state."""
         now = _utc_now_iso()
@@ -1207,40 +1263,115 @@ class Database:
                     (int(user_id), article_id),
                 )
                 return False
+            return self._save_article_in_conn(conn, user_id, article_id, now)
 
-            row = conn.execute(
+    def _row_to_highlight(self, row: sqlite3.Row) -> dict[str, Any]:
+        item = {
+            "id": row["id"],
+            "articleId": row["article_id"],
+            "quote": row["quote"],
+            "prefix": row["prefix"],
+            "suffix": row["suffix"],
+            "note": row["note"],
+            "createdAt": row["created_at"],
+            "updatedAt": row["updated_at"],
+        }
+        keys = row.keys()
+        if "article_title" in keys:
+            item["articleTitle"] = row["article_title"]
+        if "feed_title" in keys:
+            item["feedTitle"] = row["feed_title"]
+        if "feed_domain" in keys:
+            item["feedDomain"] = row["feed_domain"]
+        return item
+
+    def create_highlight(
+        self,
+        user_id: int,
+        article_id: str,
+        quote: str,
+        *,
+        prefix: str = "",
+        suffix: str = "",
+        note: str = "",
+    ) -> dict[str, Any]:
+        """Create a highlight and transactionally auto-save its article."""
+        cleaned_quote = str(quote or "").strip()
+        if not cleaned_quote:
+            raise ValueError("quote_required")
+        cleaned_prefix = str(prefix or "")[:400]
+        cleaned_suffix = str(suffix or "")[:400]
+        cleaned_note = str(note or "").strip()[:1000]
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            article = conn.execute("SELECT id FROM articles WHERE id = ?", (article_id,)).fetchone()
+            if article is None:
+                raise ValueError("article_not_found")
+            existing = conn.execute(
                 """
-                SELECT a.title, a.canonical_url, a.estimated_read_minutes, a.hook_excerpt,
-                       a.hero_image_json, f.title AS feed_title, f.domain AS feed_domain
-                FROM articles a
-                JOIN feeds f ON f.id = a.feed_id
-                WHERE a.id = ?
+                SELECT * FROM highlights
+                WHERE user_id = ? AND article_id = ? AND quote = ? AND prefix = ? AND suffix = ?
+                ORDER BY created_at ASC LIMIT 1
                 """,
-                (article_id,),
+                (int(user_id), article_id, cleaned_quote, cleaned_prefix, cleaned_suffix),
             ).fetchone()
-            if row is None:
-                raise ValueError(f"Article not found: {article_id}")
+            if existing is not None:
+                row = existing
+            else:
+                highlight_id = f"hl-{secrets.token_hex(8)}"
+                conn.execute(
+                    """
+                    INSERT INTO highlights (
+                        id, user_id, article_id, quote, prefix, suffix, note, created_at, updated_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        highlight_id,
+                        int(user_id),
+                        article_id,
+                        cleaned_quote,
+                        cleaned_prefix,
+                        cleaned_suffix,
+                        cleaned_note,
+                        now,
+                        now,
+                    ),
+                )
+                row = conn.execute(
+                    "SELECT * FROM highlights WHERE id = ?", (highlight_id,)
+                ).fetchone()
+            self._save_article_in_conn(conn, user_id, article_id, now)
+            return self._row_to_highlight(row)
 
-            snapshot = {
-                "title": row["title"],
-                "canonicalUrl": row["canonical_url"],
-                "estimatedReadMinutes": row["estimated_read_minutes"],
-                "hookExcerpt": row["hook_excerpt"],
-                "heroImage": _json_loads(row["hero_image_json"], None),
-                "feedTitle": row["feed_title"],
-                "feedDomain": row["feed_domain"],
-            }
-            conn.execute(
-                """
-                INSERT INTO user_saved_items (user_id, article_id, saved_at, snapshot_json)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(user_id, article_id) DO UPDATE SET
-                    saved_at = excluded.saved_at,
-                    snapshot_json = excluded.snapshot_json
+    def list_highlights(
+        self, user_id: int, article_id: str | None = None
+    ) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            params: list[Any] = [int(user_id)]
+            where = "h.user_id = ?"
+            if article_id:
+                where += " AND h.article_id = ?"
+                params.append(article_id)
+            rows = conn.execute(
+                f"""
+                SELECT h.*, a.title AS article_title, f.title AS feed_title, f.domain AS feed_domain
+                FROM highlights h
+                LEFT JOIN articles a ON a.id = h.article_id
+                LEFT JOIN feeds f ON f.id = a.feed_id
+                WHERE {where}
+                ORDER BY h.created_at DESC, h.id DESC
                 """,
-                (int(user_id), article_id, now, json.dumps(snapshot)),
+                params,
+            ).fetchall()
+            return [self._row_to_highlight(r) for r in rows]
+
+    def delete_highlight(self, user_id: int, highlight_id: str) -> bool:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM highlights WHERE user_id = ? AND id = ?",
+                (int(user_id), highlight_id),
             )
-            return True
+            return bool(cur.rowcount)
 
     def _row_to_sync_run(self, row: sqlite3.Row) -> dict[str, Any]:
         return {
