@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlparse
 
+import httpx
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.base import BaseHTTPMiddleware
@@ -18,7 +19,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 
-from backend import auth as auth_mod, config, db as db_mod, ranking, worker
+from backend import auth as auth_mod, config, db as db_mod, ranking, rss as rss_mod, worker
 
 WEB_DIR = Path(__file__).resolve().parent.parent / "web"
 logger = logging.getLogger(__name__)
@@ -283,10 +284,67 @@ async def _json_object(request: Request) -> dict[str, Any] | None:
 
 
 def _feed_visible_to_user(feed: dict[str, Any] | None, user_id: int) -> bool:
-    if not feed:
+    if not feed or feed.get("status") == "removed":
         return False
     owner = feed.get("ownerUserId")
     return owner is None or int(owner) == int(user_id)
+
+
+def _clean_http_url(raw: Any) -> str | None:
+    if not isinstance(raw, str):
+        return None
+    trimmed = raw.strip()
+    if not trimmed or any(ord(c) < 32 for c in trimmed):
+        return None
+    try:
+        parsed = urlparse(trimmed)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return None
+    return trimmed
+
+
+def _valid_topic_ids(request: Request) -> set[str]:
+    all_topics = getattr(request.app.state, "topics", None) or []
+    ids = {
+        t["id"]
+        for t in all_topics
+        if isinstance(t, dict) and isinstance(t.get("id"), str) and t["id"]
+    }
+    if not ids:
+        ids = {
+            t["id"]
+            for t in _load_seed_topics()
+            if isinstance(t, dict) and isinstance(t.get("id"), str) and t["id"]
+        }
+    return ids
+
+
+def _sanitize_topics(raw: Any, valid_ids: set[str]) -> list[str]:
+    if not isinstance(raw, list):
+        return []
+    out: list[str] = []
+    for item in raw:
+        if isinstance(item, str) and item in valid_ids and item not in out:
+            out.append(item)
+    return out
+
+
+async def _probe_feed_url(feed_url: str) -> tuple[bool, str]:
+    try:
+        async with httpx.AsyncClient(
+            headers={"User-Agent": config.USER_AGENT},
+            timeout=httpx.Timeout(10.0, connect=5.0),
+            follow_redirects=False,
+            transport=config.create_ssrf_safe_transport(),
+        ) as client:
+            result = await rss_mod.fetch_feed(client, {"feedUrl": feed_url})
+    except Exception as exc:
+        return False, f"Could not fetch feed: {exc}"
+    if result.get("status") != "ok":
+        return False, str(result.get("error") or "Feed could not be validated")
+    return True, ""
 
 
 def _encode_archive_cursor(article: dict[str, Any]) -> str:
@@ -733,6 +791,132 @@ async def api_feeds(request: Request) -> JSONResponse:
     )
 
 
+async def api_feed_create(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user_id = int(request.state.user["id"])
+    payload = await _json_object(request)
+    if payload is None:
+        return JSONResponse({"error": "JSON body must be an object"}, status_code=400)
+    feed_url = _clean_http_url(payload.get("feedUrl"))
+    if not feed_url:
+        return JSONResponse({"error": "A valid http(s) feedUrl is required"}, status_code=400)
+    title = payload.get("title", "")
+    if title is not None and not isinstance(title, str):
+        return JSONResponse({"error": "title must be a string"}, status_code=400)
+    site_raw = payload.get("siteUrl")
+    site_url = ""
+    if site_raw not in (None, ""):
+        site_url = _clean_http_url(site_raw) or ""
+        if not site_url:
+            return JSONResponse({"error": "siteUrl must be a valid http(s) URL"}, status_code=400)
+    if payload.get("topics") is not None and not isinstance(payload.get("topics"), list):
+        return JSONResponse({"error": "topics must be a list"}, status_code=400)
+    topics = _sanitize_topics(payload.get("topics") or [], _valid_topic_ids(request))
+    if database.feed_url_exists(feed_url):
+        return JSONResponse({"error": "Feed already exists"}, status_code=409)
+
+    ok, probe_error = await _probe_feed_url(feed_url)
+    if not ok:
+        return JSONResponse({"error": probe_error}, status_code=400)
+
+    parsed_feed = urlparse(feed_url)
+    if not site_url:
+        site_url = f"{parsed_feed.scheme.lower()}://{parsed_feed.netloc}"
+    domain = (
+        urlparse(site_url).hostname or parsed_feed.hostname or ""
+    ).lower().removeprefix("www.")
+    clean_title = (title or "").strip()[:120] or domain or feed_url
+    feed = database.upsert_feed(
+        {
+            "title": clean_title,
+            "domain": domain,
+            "feedUrl": feed_url,
+            "siteUrl": site_url,
+            "sourceTier": "imported",
+            "topics": topics,
+            "ownerUserId": user_id,
+        }
+    )
+    taste = _merged_taste(database, user_id)
+    imported = taste.get("importedFeeds")
+    if not isinstance(imported, list):
+        imported = []
+    if not any(
+        isinstance(entry, dict) and entry.get("feedUrl") == feed_url for entry in imported
+    ):
+        imported = [
+            *imported,
+            {"title": feed["title"], "feedUrl": feed["feedUrl"], "siteUrl": feed["siteUrl"]},
+        ]
+    taste["importedFeeds"] = imported
+    database.save_taste(user_id, taste)
+    _start_sync_task(request.app)
+    sync_mgr: worker.SyncManager = request.app.state.sync_manager
+    return JSONResponse({"feed": feed, "syncStatus": sync_mgr.get_status()}, status_code=201)
+
+
+async def api_feed_update(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user_id = int(request.state.user["id"])
+    feed_id = request.path_params.get("feed_id", "")
+    feed = database.get_feed(feed_id)
+    if not _feed_visible_to_user(feed, user_id):
+        return JSONResponse({"error": "Feed not found"}, status_code=404)
+    if feed.get("ownerUserId") is None or int(feed["ownerUserId"]) != user_id:
+        return JSONResponse({"error": "Only your imported feeds can be edited"}, status_code=403)
+    payload = await _json_object(request)
+    if payload is None:
+        return JSONResponse({"error": "JSON body must be an object"}, status_code=400)
+    updates: dict[str, Any] = {}
+    if "status" in payload:
+        if payload["status"] not in ("active", "paused"):
+            return JSONResponse({"error": "status must be active or paused"}, status_code=400)
+        updates["status"] = payload["status"]
+    if "title" in payload:
+        title = payload["title"]
+        if not isinstance(title, str) or not title.strip() or len(title.strip()) > 120:
+            return JSONResponse({"error": "title must be 1-120 characters"}, status_code=400)
+        updates["title"] = title.strip()
+    if "topics" in payload:
+        if not isinstance(payload["topics"], list):
+            return JSONResponse({"error": "topics must be a list"}, status_code=400)
+        updates["topics"] = _sanitize_topics(payload["topics"], _valid_topic_ids(request))
+    if not updates:
+        return JSONResponse({"error": "No supported fields to update"}, status_code=400)
+
+    database.update_feed_metadata(feed_id, updates)
+    if updates.get("status") == "active":
+        database.update_feed_sync_state(feed_id, {"nextFetchAt": None, "lastError": ""})
+        _start_sync_task(request.app)
+    return JSONResponse({"feed": database.get_feed(feed_id)})
+
+
+async def api_feed_delete(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user_id = int(request.state.user["id"])
+    feed_id = request.path_params.get("feed_id", "")
+    feed = database.get_feed(feed_id)
+    if not _feed_visible_to_user(feed, user_id):
+        return JSONResponse({"error": "Feed not found"}, status_code=404)
+    if feed.get("ownerUserId") is None or int(feed["ownerUserId"]) != user_id:
+        return JSONResponse({"error": "Only your imported feeds can be removed"}, status_code=403)
+    database.update_feed_metadata(feed_id, {"status": "removed"})
+    taste = _merged_taste(database, user_id)
+    raw_imported = taste.get("importedFeeds")
+    if isinstance(raw_imported, list):
+        taste["importedFeeds"] = [
+            entry
+            for entry in raw_imported
+            if not (isinstance(entry, dict) and entry.get("feedUrl") == feed["feedUrl"])
+        ]
+    for key in ("followedFeedIds", "mutedFeedIds"):
+        raw_ids = taste.get(key)
+        if isinstance(raw_ids, list):
+            taste[key] = [fid for fid in raw_ids if fid != feed_id]
+    database.save_taste(user_id, taste)
+    return JSONResponse({"ok": True})
+
+
 async def api_feed_detail(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
     user_id = int(request.state.user["id"])
@@ -1070,9 +1254,12 @@ async def api_opml_import(request: Request) -> JSONResponse:
 
     pending_urls: set[str] = set()
     new_items: list[dict[str, Any]] = []
+    skipped_items: list[dict[str, str]] = []
     for item in parsed:
         feed_url = item["feedUrl"]
         if feed_url in existing_urls or feed_url in imported_urls or feed_url in pending_urls:
+            reason = "duplicate" if feed_url in pending_urls else "already_exists"
+            skipped_items.append({"feedUrl": feed_url, "reason": reason})
             continue
         pending_urls.add(feed_url)
         new_items.append(item)
@@ -1118,10 +1305,16 @@ async def api_opml_import(request: Request) -> JSONResponse:
             if result is not None:
                 validated_items.append(result)
 
+    validated_urls = {item["feedUrl"] for item in validated_items}
+    for item in new_items:
+        if item["feedUrl"] not in validated_urls:
+            skipped_items.append({"feedUrl": item["feedUrl"], "reason": "unsafe_url"})
+
     added = []
     for item in validated_items:
         feed_url = item["feedUrl"]
         if feed_url in existing_urls or feed_url in imported_urls:
+            skipped_items.append({"feedUrl": feed_url, "reason": "already_exists"})
             continue
         site_url = item.get("siteUrl") or feed_url
         domain = (urlparse(site_url).hostname or urlparse(feed_url).hostname or "").lower().removeprefix("www.")
@@ -1150,6 +1343,8 @@ async def api_opml_import(request: Request) -> JSONResponse:
     return JSONResponse({
         "ok": True,
         "importedCount": len(added),
+        "skippedCount": len(skipped_items),
+        "skipped": skipped_items,
         "feeds": imported_list,
         "syncStatus": sync_mgr.get_status(),
     })
@@ -1160,11 +1355,18 @@ async def api_opml_export(request: Request) -> Response:
     user_id = int(request.state.user["id"])
     taste = _merged_taste(database, user_id)
     feeds = database.get_feeds(user_id=user_id)
-    xml_out = ranking.export_opml(
-        feeds,
-        taste.get("importedFeeds", []),
-        taste.get("mutedFeedIds", []),
-    )
+    muted_ids = {
+        fid for fid in (taste.get("mutedFeedIds") or []) if isinstance(fid, str) and fid
+    }
+    followed_ids = {
+        fid for fid in (taste.get("followedFeedIds") or []) if isinstance(fid, str) and fid
+    }
+    followed_feeds = [f for f in feeds if f["id"] in followed_ids and f["id"] not in muted_ids]
+    imported_feeds = [
+        f for f in feeds
+        if f.get("sourceTier") == "imported" and f["id"] not in muted_ids
+    ]
+    xml_out = ranking.export_opml(followed_feeds, imported_feeds, taste.get("mutedFeedIds", []))
     return Response(
         content=xml_out,
         media_type="application/xml",
@@ -1202,6 +1404,9 @@ routes = [
     Route("/api/deck", api_deck, methods=["GET"]),
     Route("/api/search", api_search, methods=["GET"]),
     Route("/api/feeds", api_feeds, methods=["GET"]),
+    Route("/api/feeds", api_feed_create, methods=["POST"]),
+    Route("/api/feeds/{feed_id}", api_feed_update, methods=["PATCH"]),
+    Route("/api/feeds/{feed_id}", api_feed_delete, methods=["DELETE"]),
     Route("/api/feeds/{feed_id}", api_feed_detail, methods=["GET"]),
     Route("/api/feeds/{feed_id}/articles", api_feed_articles, methods=["GET"]),
     Route("/api/articles/{article_id}", api_article_detail, methods=["GET"]),

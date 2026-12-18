@@ -461,12 +461,15 @@ class Database:
         """Return visible feeds ordered by title (all feeds for worker/seed callers)."""
         with self._connect() as conn:
             if user_id is None:
-                rows = conn.execute("SELECT * FROM feeds ORDER BY title COLLATE NOCASE ASC").fetchall()
+                rows = conn.execute(
+                    "SELECT * FROM feeds WHERE status != 'removed' ORDER BY title COLLATE NOCASE ASC"
+                ).fetchall()
             else:
                 rows = conn.execute(
                     """
                     SELECT * FROM feeds
-                    WHERE owner_user_id IS NULL OR owner_user_id = ?
+                    WHERE status != 'removed'
+                      AND (owner_user_id IS NULL OR owner_user_id = ?)
                     ORDER BY title COLLATE NOCASE ASC
                     """,
                     (user_id,),
@@ -481,7 +484,7 @@ class Database:
         cleaned = (query or "").strip()
         limit_val = max(1, min(100, int(limit)))
         params: list[Any] = []
-        clauses: list[str] = []
+        clauses: list[str] = ["f.status != 'removed'"]
         if user_id is not None:
             clauses.append("(f.owner_user_id IS NULL OR f.owner_user_id = ?)")
             params.append(int(user_id))
@@ -790,7 +793,8 @@ class Database:
             rows = conn.execute(
                 """
                 SELECT * FROM feeds
-                WHERE next_fetch_at IS NULL OR next_fetch_at <= ?
+                WHERE status NOT IN ('paused', 'removed')
+                  AND (next_fetch_at IS NULL OR next_fetch_at <= ?)
                 """,
                 (now_val,),
             ).fetchall()
@@ -833,6 +837,45 @@ class Database:
             if col:
                 assignments.append(f"{col} = ?")
                 values.append(val)
+        if not assignments:
+            return
+        assignments.append("updated_at = ?")
+        values.append(_utc_now_iso())
+        values.append(feed_id)
+        with self._connect() as conn:
+            conn.execute(f"UPDATE feeds SET {', '.join(assignments)} WHERE id = ?", values)
+
+    def feed_url_exists(self, feed_url: str) -> bool:
+        if not feed_url:
+            return False
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM feeds WHERE feed_url = ? LIMIT 1", (feed_url,)
+            ).fetchone()
+            return row is not None
+
+    def update_feed_metadata(self, feed_id: str, updates: dict[str, Any]) -> None:
+        """Update editable feed metadata without touching sync runtime fields."""
+        if not feed_id or not updates:
+            return
+        col_map = {
+            "title": "title",
+            "siteUrl": "site_url",
+            "site_url": "site_url",
+            "bio": "bio",
+            "status": "status",
+            "topics": "topics_json",
+        }
+        assignments: list[str] = []
+        values: list[Any] = []
+        for key, val in updates.items():
+            col = col_map.get(key)
+            if not col:
+                continue
+            if key == "topics":
+                val = json.dumps(val or [])
+            assignments.append(f"{col} = ?")
+            values.append(val)
         if not assignments:
             return
         assignments.append("updated_at = ?")
@@ -1011,7 +1054,8 @@ class Database:
                 """
                 SELECT a.* FROM articles a
                 JOIN feeds f ON f.id = a.feed_id
-                WHERE (? IS NULL OR f.owner_user_id IS NULL OR f.owner_user_id = ?)
+                WHERE f.status != 'removed'
+                  AND (? IS NULL OR f.owner_user_id IS NULL OR f.owner_user_id = ?)
                   AND (
                     a.title LIKE ? ESCAPE '\\'
                     OR a.hook_excerpt LIKE ? ESCAPE '\\'
@@ -1031,7 +1075,8 @@ class Database:
                 """
                 SELECT a.* FROM articles a
                 JOIN feeds f ON f.id = a.feed_id
-                WHERE (? IS NULL OR f.owner_user_id IS NULL OR f.owner_user_id = ?)
+                WHERE f.status != 'removed'
+                  AND (? IS NULL OR f.owner_user_id IS NULL OR f.owner_user_id = ?)
                 ORDER BY a.published_at DESC
                 LIMIT ?
                 """,
@@ -1079,7 +1124,8 @@ class Database:
         sql = """
             SELECT a.* FROM articles a
             JOIN feeds f ON f.id = a.feed_id
-            WHERE (? IS NULL OR f.owner_user_id IS NULL OR f.owner_user_id = ?)
+            WHERE f.status != 'removed'
+              AND (? IS NULL OR f.owner_user_id IS NULL OR f.owner_user_id = ?)
               AND a.feed_id NOT IN (SELECT value FROM json_each(?))
               AND a.id NOT IN (SELECT value FROM json_each(?))
               AND a.word_count >= ?
@@ -1099,7 +1145,8 @@ class Database:
                     """
                     SELECT a.* FROM articles a
                     JOIN feeds f ON f.id = a.feed_id
-                    WHERE (? IS NULL OR f.owner_user_id IS NULL OR f.owner_user_id = ?)
+                    WHERE f.status != 'removed'
+                      AND (? IS NULL OR f.owner_user_id IS NULL OR f.owner_user_id = ?)
                       AND a.word_count >= ?
                     ORDER BY a.published_at DESC
                     """,
@@ -1147,9 +1194,9 @@ class Database:
         with self._connect() as conn:
             if user_id is not None:
                 owner_row = conn.execute(
-                    "SELECT owner_user_id FROM feeds WHERE id = ?", (feed_id,)
+                    "SELECT owner_user_id, status FROM feeds WHERE id = ?", (feed_id,)
                 ).fetchone()
-                if owner_row is None:
+                if owner_row is None or owner_row["status"] == "removed":
                     return []
                 if owner_row["owner_user_id"] is not None and int(owner_row["owner_user_id"]) != int(user_id):
                     return []
@@ -1175,9 +1222,9 @@ class Database:
         with self._connect() as conn:
             if user_id is not None:
                 owner_row = conn.execute(
-                    "SELECT owner_user_id FROM feeds WHERE id = ?", (feed_id,)
+                    "SELECT owner_user_id, status FROM feeds WHERE id = ?", (feed_id,)
                 ).fetchone()
-                if owner_row is None:
+                if owner_row is None or owner_row["status"] == "removed":
                     return []
                 if owner_row["owner_user_id"] is not None and int(owner_row["owner_user_id"]) != int(user_id):
                     return []
