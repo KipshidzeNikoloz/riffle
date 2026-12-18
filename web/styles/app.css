@@ -2713,6 +2713,19 @@ a.list-row:hover {
 }
 
 /* Search sheet */
+.sheet-backdrop.search-backdrop {
+  align-items: flex-start;
+  justify-content: center;
+  padding: calc(10px + env(safe-area-inset-top)) 10px calc(10px + env(safe-area-inset-bottom));
+}
+
+.sheet-backdrop.search-backdrop .search-panel {
+  width: 100%;
+  max-width: 620px;
+  max-height: min(60dvh, 520px);
+  border-radius: 22px;
+}
+
 .search-panel {
   max-width: 620px;
 }
