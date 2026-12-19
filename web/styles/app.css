@@ -4528,3 +4528,43 @@ button.chrome-scope-meta:focus-visible .chrome-scope-title {
 .sheet-backdrop.search-backdrop .search-panel {
   max-height: min(82dvh, 760px);
 }
+
+.discover-candidates-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.discover-candidate-btn {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 12px;
+  background: var(--bg-elevated);
+  color: var(--ink-primary);
+  text-align: left;
+  cursor: pointer;
+}
+
+.discover-candidate-btn.is-selected {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+
+.discover-candidate-title {
+  font-family: var(--font-sans);
+  font-size: 0.82rem;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.discover-candidate-url {
+  font-family: var(--font-mono);
+  font-size: 0.68rem;
+  color: var(--ink-secondary);
+  overflow-wrap: anywhere;
+}

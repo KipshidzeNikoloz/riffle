@@ -239,6 +239,7 @@ let historyLoading = false;
 let historyError = '';
 let continueLoading = false;
 let savedLoading = false;
+let savedError = '';
 let creatorFeedId = null;
 let creatorProfile = null;
 let creatorRelatedBlogs = [];
@@ -254,6 +255,8 @@ let blogDeckLoadingMore = false;
 let tuneFeeds = [];
 let tuneFeedsLoading = false;
 let tuneFeedsError = '';
+let discoverCandidates = [];
+let discoverCandidateIndex = 0;
 let tuneUsers = [];
 let tuneUsersLoading = false;
 let tuneUsersError = '';
@@ -2223,6 +2226,35 @@ function renderTuneUsersHtml() {
     .join('')}</div>`;
 }
 
+function renderDiscoverCandidatesHtml() {
+  if (discoverCandidates.length <= 1) return '';
+  return `
+    <div class="discover-candidates-list" role="group" aria-label="Feed candidates">
+      ${discoverCandidates
+        .map(
+          (candidate, index) => `
+        <button
+          type="button"
+          class="discover-candidate-btn ${index === discoverCandidateIndex ? 'is-selected' : ''}"
+          data-action="choose-discover-candidate"
+          data-index="${index}"
+          aria-pressed="${index === discoverCandidateIndex ? 'true' : 'false'}"
+        >
+          <span class="discover-candidate-title">${esc(candidate.title || candidate.feedUrl || 'Feed')}</span>
+          <span class="discover-candidate-url">${esc(candidate.feedUrl || '')}</span>
+        </button>
+      `
+        )
+        .join('')}
+    </div>
+  `;
+}
+
+function patchDiscoverCandidates() {
+  const slot = document.getElementById('discover-candidates');
+  if (slot) slot.innerHTML = renderDiscoverCandidatesHtml();
+}
+
 function renderTuneFeedsHtml() {
   if (tuneFeedsLoading && tuneFeeds.length === 0) {
     return `<p class="list-row-sub" role="status">Loading your feeds…</p>`;
@@ -2321,6 +2353,8 @@ function openTuneDrawer() {
   captureFocusForModal();
   pushOrReplaceUiLayer('tune');
   tuneDrawerOpen = true;
+  discoverCandidates = [];
+  discoverCandidateIndex = 0;
   renderSheet();
   syncBackgroundInert();
   focusInsideModal(sheetMount);
@@ -2717,6 +2751,15 @@ function isNetworkSearchFailure(reason) {
   const offlineSignal =
     (typeof navigator !== 'undefined' && navigator.onLine === false) || isOffline;
   return offlineSignal && !Number(reason?.status || 0);
+}
+
+function errorMessageForAction(err, fallback) {
+  if (err?.payload?.error) return err.payload.error;
+  if (err?.status) return fallback;
+  if (isOffline || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+    return 'You appear to be offline. Reconnect and try again.';
+  }
+  return 'Could not reach the server. Try again in a moment.';
 }
 
 function localSearchTokens(q) {
@@ -3902,6 +3945,9 @@ function renderSavedPageItemsHtml() {
   if (savedLoading && savedItemsList.length === 0) {
     return `<p class="saved-empty">Loading saved articles…</p>`;
   }
+  if (savedError && savedItemsList.length === 0) {
+    return `<p class="saved-empty" role="alert">${esc(savedError)}</p>`;
+  }
   const items = filteredSavedArticles();
   if (items.length === 0) {
     return `<p class="saved-empty">${
@@ -4143,7 +4189,7 @@ function renderSavedResultsHtml() {
 
 function openSavedPage(view = 'articles', { replaceHistory = false } = {}) {
   captureFocusForModal();
-  const nextView = ['articles', 'highlights', 'liked', 'continue'].includes(view)
+  const nextView = ['articles', 'highlights', 'liked', 'continue', 'history'].includes(view)
     ? view
     : 'articles';
   pushOrReplaceUiLayer('saved', savedViewRoute(nextView), {
@@ -4227,6 +4273,7 @@ async function installRouteRestoreAfterBoot() {
 async function refreshSavedShelf() {
   const token = ++savedShelfToken;
   savedLoading = true;
+  savedError = '';
   if (savedShelfOpen) renderSheet();
   try {
     const data = await getSaved(savedFilter);
@@ -4258,6 +4305,9 @@ async function refreshSavedShelf() {
   } catch {
     if (token !== savedShelfToken) return;
     savedItemsList = state.savedIds.map((id) => articleById.get(id)).filter(Boolean);
+    if (savedItemsList.length === 0) {
+      savedError = 'Saved articles are unavailable offline. Reconnect to load them.';
+    }
   } finally {
     if (token === savedShelfToken) {
       savedLoading = false;
@@ -6088,6 +6138,51 @@ function pendingToHighlight(item) {
   };
 }
 
+function restoreHighlightLocally(highlight) {
+  if (!highlight) return;
+  savedHighlights = [highlight, ...savedHighlights.filter((item) => item.id !== highlight.id)];
+  if (readerState && readerState.articleId === highlight.articleId) {
+    readerHighlights = [highlight, ...readerHighlights.filter((item) => item.id !== highlight.id)];
+    patchReaderHighlights();
+    applyReaderHighlights();
+  }
+  if (savedShelfOpen && savedView === 'highlights') patchSavedResultsAndCount();
+}
+
+async function restoreDeletedHighlight(highlight) {
+  if (!highlight) return;
+  try {
+    const res = await createHighlight({
+      articleId: highlight.articleId,
+      quote: highlight.quote,
+      prefix: highlight.prefix || '',
+      suffix: highlight.suffix || '',
+      note: highlight.note || '',
+      blockId: highlight.blockId || ''
+    });
+    const restored = res?.highlight;
+    if (!restored) throw new Error('missing_highlight');
+    restoreHighlightLocally(restored);
+    showToast('Highlight restored');
+    announce('Highlight restored');
+  } catch {
+    showToast('Could not restore highlight');
+    announce('Could not restore highlight');
+  }
+}
+
+function restorePendingHighlight(item) {
+  if (!item) return;
+  const queue = loadPendingHighlights();
+  if (!queue.some((entry) => entry.tempId === item.tempId)) {
+    queue.push(item);
+    savePendingHighlights(queue);
+  }
+  restoreHighlightLocally(pendingToHighlight(item));
+  showToast('Highlight restored');
+  announce('Highlight restored');
+}
+
 let pendingHighlightsFlush = null;
 
 function flushPendingHighlights() {
@@ -7575,6 +7670,7 @@ function renderSheetInner() {
                 </div>
                 <p id="add-feed-error" class="tune-feed-error" role="alert" hidden></p>
                 <p id="add-feed-status" class="list-row-sub" role="status"></p>
+                <div id="discover-candidates"></div>
               </div>
               <div class="tune-imported-head">
                 <span>Imported feeds</span>
@@ -8441,6 +8537,7 @@ appEl.addEventListener('click', async (e) => {
       const highlightId = trigger.getAttribute('data-highlight-id');
       if (!highlightId) break;
       if (highlightId.startsWith('pending-')) {
+        const pendingItem = loadPendingHighlights().find((item) => item.tempId === highlightId);
         const pending = loadPendingHighlights().filter((item) => item.tempId !== highlightId);
         savePendingHighlights(pending);
         if (readerNoteEditingId === highlightId) readerNoteEditingId = null;
@@ -8449,10 +8546,17 @@ appEl.addEventListener('click', async (e) => {
         patchReaderHighlights();
         applyReaderHighlights();
         if (savedShelfOpen && savedView === 'highlights') patchSavedResultsAndCount();
-        showToast('Queued highlight removed');
+        showToast('Queued highlight removed', {
+          undoLabel: pendingItem ? 'Undo' : null,
+          onUndo: () => restorePendingHighlight(pendingItem)
+        });
         announce('Queued highlight removed');
         break;
       }
+      const removed =
+        readerHighlights.find((item) => item.id === highlightId) ||
+        savedHighlights.find((item) => item.id === highlightId) ||
+        null;
       if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
       try {
         await deleteHighlight(highlightId);
@@ -8461,7 +8565,10 @@ appEl.addEventListener('click', async (e) => {
         savedHighlights = savedHighlights.filter((item) => item.id !== highlightId);
         patchReaderHighlights();
         applyReaderHighlights();
-        showToast('Highlight removed');
+        showToast('Highlight removed', {
+          undoLabel: removed ? 'Undo' : null,
+          onUndo: () => restoreDeletedHighlight(removed)
+        });
         announce('Highlight removed');
       } catch {
         if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
@@ -8474,6 +8581,7 @@ appEl.addEventListener('click', async (e) => {
       const highlightId = trigger.getAttribute('data-highlight-id');
       if (!highlightId) break;
       if (highlightId.startsWith('pending-')) {
+        const pendingItem = loadPendingHighlights().find((item) => item.tempId === highlightId);
         const pending = loadPendingHighlights().filter((item) => item.tempId !== highlightId);
         savePendingHighlights(pending);
         if (readerNoteEditingId === highlightId) readerNoteEditingId = null;
@@ -8484,10 +8592,17 @@ appEl.addEventListener('click', async (e) => {
           patchReaderHighlights();
           applyReaderHighlights();
         }
-        showToast('Queued highlight removed');
+        showToast('Queued highlight removed', {
+          undoLabel: pendingItem ? 'Undo' : null,
+          onUndo: () => restorePendingHighlight(pendingItem)
+        });
         announce('Queued highlight removed');
         break;
       }
+      const removed =
+        savedHighlights.find((item) => item.id === highlightId) ||
+        readerHighlights.find((item) => item.id === highlightId) ||
+        null;
       if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
       try {
         await deleteHighlight(highlightId);
@@ -8498,7 +8613,10 @@ appEl.addEventListener('click', async (e) => {
           patchReaderHighlights();
           applyReaderHighlights();
         }
-        showToast('Highlight removed');
+        showToast('Highlight removed', {
+          undoLabel: removed ? 'Undo' : null,
+          onUndo: () => restoreDeletedHighlight(removed)
+        });
         announce('Highlight removed');
       } catch {
         if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
@@ -8577,6 +8695,14 @@ appEl.addEventListener('click', async (e) => {
     }
     case 'logout':
     case 'logout-all': {
+      if (
+        action === 'logout-all' &&
+        typeof window !== 'undefined' &&
+        typeof window.confirm === 'function' &&
+        !window.confirm('Sign out of Riffle on all devices?')
+      ) {
+        break;
+      }
       try {
         if (action === 'logout-all') await logoutAllAccounts();
         else await logoutAccount();
@@ -8686,6 +8812,9 @@ appEl.addEventListener('click', async (e) => {
       const errorEl = document.getElementById('add-feed-error');
       const statusEl = document.getElementById('add-feed-status');
       const siteUrl = urlInput instanceof HTMLInputElement ? urlInput.value.trim() : '';
+      discoverCandidates = [];
+      discoverCandidateIndex = 0;
+      patchDiscoverCandidates();
       if (!siteUrl) {
         if (errorEl) {
           errorEl.textContent = 'Enter a site or feed URL first.';
@@ -8707,6 +8836,8 @@ appEl.addEventListener('click', async (e) => {
             errorEl.hidden = false;
           }
         } else {
+          discoverCandidates = candidates;
+          discoverCandidateIndex = 0;
           const first = candidates[0];
           if (urlInput instanceof HTMLInputElement && first.feedUrl) urlInput.value = first.feedUrl;
           if (
@@ -8716,16 +8847,17 @@ appEl.addEventListener('click', async (e) => {
           ) {
             titleInput.value = first.title;
           }
+          patchDiscoverCandidates();
           const message =
             candidates.length === 1
               ? 'Feed found. Review and click Add feed.'
-              : `Found ${candidates.length} feeds; using the first. Review and click Add feed.`;
+              : `Found ${candidates.length} feeds. Pick one, then click Add feed.`;
           if (statusEl) statusEl.textContent = message;
           announce(message);
         }
       } catch (err) {
         if (statusEl) statusEl.textContent = '';
-        const message = err?.payload?.error || 'Could not inspect that URL.';
+        const message = errorMessageForAction(err, 'Could not inspect that URL. Try again.');
         if (errorEl) {
           errorEl.textContent = message;
           errorEl.hidden = false;
@@ -8735,6 +8867,30 @@ appEl.addEventListener('click', async (e) => {
       } finally {
         if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
       }
+      break;
+    }
+    case 'choose-discover-candidate': {
+      const index = Number(trigger.getAttribute('data-index'));
+      const candidate = discoverCandidates[index];
+      if (!candidate) break;
+      discoverCandidateIndex = index;
+      const urlInput = document.getElementById('add-feed-url');
+      const titleInput = document.getElementById('add-feed-title');
+      if (urlInput instanceof HTMLInputElement && candidate.feedUrl) {
+        urlInput.value = candidate.feedUrl;
+      }
+      if (titleInput instanceof HTMLInputElement && candidate.title) {
+        titleInput.value = candidate.title;
+      }
+      sheetMount.querySelectorAll('[data-action="choose-discover-candidate"]').forEach((btn) => {
+        const selected = Number(btn.getAttribute('data-index')) === index;
+        btn.classList.toggle('is-selected', selected);
+        btn.setAttribute('aria-pressed', selected ? 'true' : 'false');
+      });
+      const message = `Using ${candidate.title || candidate.feedUrl}. Review and click Add feed.`;
+      const statusEl = document.getElementById('add-feed-status');
+      if (statusEl) statusEl.textContent = message;
+      announce(message);
       break;
     }
     case 'add-feed': {
@@ -8757,12 +8913,17 @@ appEl.addEventListener('click', async (e) => {
       if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
       try {
         const res = await addFeed({ feedUrl, title, topics: selectedTopics });
+        discoverCandidates = [];
+        discoverCandidateIndex = 0;
+        patchDiscoverCandidates();
         showToast(`Added ${res?.feed?.title || 'feed'}`);
         announce('Feed added and syncing');
         await refreshTuneFeeds();
       } catch (err) {
-        const message =
-          err?.payload?.error || 'Could not add feed. Check the URL and try again.';
+        const message = errorMessageForAction(
+          err,
+          'Could not add feed. Check the URL and try again.'
+        );
         if (errorEl) {
           errorEl.textContent = message;
           errorEl.hidden = false;
@@ -8801,6 +8962,15 @@ appEl.addEventListener('click', async (e) => {
       const feedId = trigger.getAttribute('data-feed-id');
       if (!feedId) break;
       const feed = tuneFeeds.find((item) => item.id === feedId);
+      if (
+        typeof window !== 'undefined' &&
+        typeof window.confirm === 'function' &&
+        !window.confirm(
+          `Remove ${feed?.title || 'this feed'}? Its posts and feed settings will be removed from your account.`
+        )
+      ) {
+        break;
+      }
       if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
       try {
         await deleteFeed(feedId);
@@ -8897,26 +9067,52 @@ opmlFileInput.addEventListener('change', async (e) => {
     const xml = await file.text();
     const res = await importOpml(xml);
     const importedCount = Number(res?.importedCount ?? res?.added ?? res?.feeds?.length ?? 0);
+    const skippedCount = Number(res?.skippedCount ?? 0);
+    const skipped = Array.isArray(res?.skipped) ? res.skipped : [];
     if (Array.isArray(res?.blogs)) res.blogs.forEach(registerBlog);
     if (Array.isArray(res?.feeds)) {
       persistTastePatch({ importedFeeds: res.feeds }, { localOnly: true });
     }
     invalidateStreamCaches();
-    showToast(
-      importedCount > 0
-        ? `Imported ${countLabel(importedCount, 'feed')} from OPML`
-        : 'OPML processed'
-    );
+    const reasonLabels = {
+      already_exists: 'already saved',
+      duplicate: 'duplicate',
+      unsafe_url: 'unsafe URL',
+      conflict: 'conflict'
+    };
+    const reasonCounts = new Map();
+    skipped.forEach((entry) => {
+      const label = reasonLabels[entry?.reason] || 'skipped';
+      reasonCounts.set(label, (reasonCounts.get(label) || 0) + 1);
+    });
+    const reasonText = Array.from(reasonCounts.entries())
+      .map(([label, count]) => `${count} ${label}`)
+      .join(', ');
+    let message;
+    if (importedCount > 0) {
+      message = `Imported ${countLabel(importedCount, 'feed')} from OPML`;
+      if (skippedCount > 0) {
+        message += ` · skipped ${skippedCount}${reasonText ? ` (${reasonText})` : ''}`;
+      }
+    } else if (skippedCount > 0) {
+      message = `No new feeds imported · skipped ${skippedCount}${reasonText ? ` (${reasonText})` : ''}`;
+    } else {
+      message = 'No new feeds imported';
+    }
+    showToast(message);
+    announce(message);
     if (!state.onboardingComplete) {
       const boot = await getBootstrap().catch(() => null);
       if (boot) ingestBootstrapPayload(boot);
       renderOnboarding();
     } else {
       await loadActiveDeck();
-      if (tuneDrawerOpen) renderSheet();
+      if (tuneDrawerOpen) await refreshTuneFeeds();
     }
-  } catch {
-    showToast('Could not import OPML XML file');
+  } catch (err) {
+    const message = errorMessageForAction(err, 'Could not import that OPML file.');
+    showToast(message);
+    announce(message);
   } finally {
     e.target.value = '';
   }
