@@ -35,6 +35,22 @@ const compact = (text) => String(text).replace(/\s+/g, '');
   assert.equal(compact(blocks.map((b) => b.text).join('')), compact(text));
 }
 
+// Oversized single sentences keep their tail exactly once when sliced.
+{
+  const sentence =
+    'Ever since then, almost four years ago, we have tried tackling procurement and poor design separately, ' +
+    'having some successes on the latter while nothing has gotten better and much has gotten worse on the former.';
+  const text = `${sentence} ${sentence} ${sentence}`;
+  const blocks = contentBlocks(
+    { blocks: [{ type: 'paragraph', text }] },
+    { viewportHeight: 420, viewportWidth: 320, fontSize: 'md' }
+  );
+  assert.ok(blocks.length > 1);
+  const joined = blocks.map((b) => b.text).join(' ');
+  assert.equal(joined.split('former.').length - 1, 3);
+  assert.equal(compact(joined), compact(text));
+}
+
 // Long code lines do not slice surrogate pairs or grapheme clusters.
 {
   const code = `const family = "${FAMILY.repeat(70)}";`;

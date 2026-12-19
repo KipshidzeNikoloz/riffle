@@ -149,6 +149,7 @@ function sliceTextToFit(text, fits) {
     guard += 1;
     if (fits(remaining)) {
       chunks.push(remaining);
+      remaining = '';
       break;
     }
     const units = splitGraphemes(remaining);
