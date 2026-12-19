@@ -380,3 +380,27 @@ def test_extractor_duplicate_hero_keeps_best_dimensions_and_language_is_propagat
     assert 'lang="ar"' in result["readerHtml"]
     assert 'dir="rtl"' in result["readerHtml"]
     assert result["heroImage"] and result["heroImage"]["url"] == photo
+
+def test_extract_article_strips_ad_and_empty_comments_boilerplate_from_reader():
+    body = " ".join(
+        ["Independent blogs reward slow reading with clear, specific paragraphs about the world."] * 12
+    )
+    raw_html = f"""
+    <html><body><article>
+      <h1>Notes from a quiet corner</h1>
+      <p>{body}</p>
+      <p>Subscribe to skip adsAdvertisement</p>
+      <p>Advertisement</p>
+      <p>No comments yet.</p>
+      <p>{body}</p>
+    </article></body></html>
+    """
+    result = extractor.extract_article_from_html(raw_html, "https://example.com/notes")
+    html = result["readerHtml"]
+    assert "Subscribe to skip ads" not in html
+    assert "Advertisement" not in html
+    assert "No comments yet" not in html
+    texts = [b.get("text", "") for b in result["blocks"] if b.get("type") == "paragraph"]
+    assert any("Independent blogs reward slow reading" in t for t in texts)
+    assert all("Subscribe to skip ads" not in t for t in texts)
+    assert all("No comments yet" not in t for t in texts)

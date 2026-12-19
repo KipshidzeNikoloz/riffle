@@ -99,7 +99,11 @@ def test_api_bootstrap_deck_following_blog_and_opml(tmp_path, monkeypatch):
         assert deck_json["syncStatus"]["cachedDeckCount"] == deck_json["syncStatus"]["cachedArticleCount"]
         items = deck_json["items"]
         assert len(items) >= 2
+        assert all("readerHtml" not in item for item in items)
         first_art = items[0]
+        detail = client.get(f"/api/articles/{first_art['id']}")
+        assert detail.status_code == 200
+        assert detail.json().get("readerHtml")
 
         # Following is initially empty -> returns starterBlogs
         following_empty = client.get("/api/deck?mode=following").json()
@@ -572,3 +576,16 @@ def test_search_api_returns_summary_with_blog_and_guards(tmp_path, monkeypatch):
         missing = client.get("/api/search", params={"q": "nonexistentterm"})
         assert missing.status_code == 200
         assert missing.json()["results"] == []
+
+def test_static_compression_and_cache_headers(tmp_path, monkeypatch):
+    with _make_client(tmp_path, monkeypatch) as client:
+        asset = client.get("/src/app.js", headers={"Accept-Encoding": "gzip"})
+        assert asset.status_code == 200
+        assert asset.headers.get("content-encoding") == "gzip"
+        assert asset.headers.get("cache-control") == "no-cache"
+        page = client.get("/")
+        assert page.status_code == 200
+        assert page.headers.get("cache-control") == "no-cache"
+        font = client.get("/fonts/newsreader-latin.woff2")
+        assert font.status_code == 200
+        assert "max-age=86400" in font.headers.get("cache-control", "")
