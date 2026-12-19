@@ -38,6 +38,7 @@ import {
   listUsers,
   deleteUser,
   startBackfill,
+  listBackfillRuns,
   clearSessionLocalState
 } from './engine/api.js';
 import { paginateArticle } from './engine/paginator.js';
@@ -258,6 +259,9 @@ let tuneFeedsLoading = false;
 let tuneFeedsError = '';
 let discoverCandidates = [];
 let discoverCandidateIndex = 0;
+let backfillRunsByFeed = new Map();
+let backfillPollTimer = null;
+let backfillRunsToken = 0;
 let tuneUsers = [];
 let tuneUsersLoading = false;
 let tuneUsersError = '';
@@ -2147,6 +2151,9 @@ function closeTuneDrawerState() {
   if (!tuneDrawerOpen) return;
   tuneDrawerOpen = false;
   tuneOpenToken += 1;
+  backfillRunsToken += 1;
+  clearTimeout(backfillPollTimer);
+  backfillPollTimer = null;
   stopStatusPolling();
   if (refreshInProgress || pollObservedSyncing || isStatusSyncing(syncStatus)) {
     pendingRefreshDeckReload = true;
@@ -2291,6 +2298,81 @@ function patchDiscoverCandidates() {
   if (slot) slot.innerHTML = renderDiscoverCandidatesHtml();
 }
 
+function latestBackfillRun(feedId) {
+  return backfillRunsByFeed.get(feedId) || null;
+}
+
+function formatBackfillStatus(run) {
+  if (!run) return '';
+  const added = Number(run.itemsAdded) || 0;
+  if (run.status === 'queued') return 'Backfill queued…';
+  if (run.status === 'running') {
+    return `Backfill running… ${added} ${added === 1 ? 'post' : 'posts'} added`;
+  }
+  if (run.status === 'completed') {
+    return `Backfill finished · ${added} ${added === 1 ? 'post' : 'posts'} added`;
+  }
+  if (run.status === 'failed') {
+    return `Backfill failed: ${run.error || 'unknown error'}`;
+  }
+  return '';
+}
+
+function patchBackfillStatuses() {
+  sheetMount.querySelectorAll('[data-backfill-status]').forEach((el) => {
+    const run = latestBackfillRun(el.getAttribute('data-backfill-status'));
+    const text = formatBackfillStatus(run);
+    el.textContent = text;
+    el.hidden = !text;
+    el.setAttribute('role', run?.status === 'failed' ? 'alert' : 'status');
+  });
+  sheetMount.querySelectorAll('[data-action="start-backfill"]').forEach((btn) => {
+    const run = latestBackfillRun(btn.getAttribute('data-feed-id'));
+    const active = Boolean(run && (run.status === 'queued' || run.status === 'running'));
+    btn.disabled = active;
+    btn.textContent = active ? 'Backfilling…' : 'Backfill';
+  });
+}
+
+function scheduleBackfillPoll(active) {
+  clearTimeout(backfillPollTimer);
+  backfillPollTimer = null;
+  if (!active || !tuneDrawerOpen) return;
+  backfillPollTimer = setTimeout(() => {
+    backfillPollTimer = null;
+    if (tuneDrawerOpen) refreshBackfillRuns();
+  }, 1200);
+}
+
+async function refreshBackfillRuns(feedIds = null) {
+  const ids = (
+    feedIds || tuneFeeds.map((feed) => feed.id)
+  ).filter(Boolean);
+  if (ids.length === 0) {
+    backfillRunsByFeed = new Map();
+    scheduleBackfillPoll(false);
+    return;
+  }
+  const token = ++backfillRunsToken;
+  const results = await Promise.allSettled(
+    ids.map(async (feedId) => ({ feedId, data: await listBackfillRuns(feedId) }))
+  );
+  if (token !== backfillRunsToken || !tuneDrawerOpen) return;
+  let anyActive = false;
+  results.forEach((result) => {
+    if (result.status !== 'fulfilled') return;
+    const runs = Array.isArray(result.value.data?.runs) ? result.value.data.runs : [];
+    const latest = runs[0] || null;
+    if (latest) backfillRunsByFeed.set(result.value.feedId, latest);
+    else backfillRunsByFeed.delete(result.value.feedId);
+    if (latest && (latest.status === 'queued' || latest.status === 'running')) {
+      anyActive = true;
+    }
+  });
+  patchBackfillStatuses();
+  scheduleBackfillPoll(anyActive);
+}
+
 function renderTuneFeedsHtml() {
   if (tuneFeedsLoading && tuneFeeds.length === 0) {
     return `<p class="list-row-sub" role="status">Loading your feeds…</p>`;
@@ -2311,6 +2393,11 @@ function renderTuneFeedsHtml() {
           ? 'Needs attention'
           : 'Active';
       const count = Number(feed.articleCount) || 0;
+      const backfillRun = latestBackfillRun(feed.id);
+      const backfillActive = Boolean(
+        backfillRun && (backfillRun.status === 'queued' || backfillRun.status === 'running')
+      );
+      const backfillText = formatBackfillStatus(backfillRun);
       return `
         <div class="tune-imported-item">
           <div class="tune-imported-main">
@@ -2319,6 +2406,12 @@ function renderTuneFeedsHtml() {
               count ? ` · ${count} ${count === 1 ? 'post' : 'posts'}` : ''
             }</span>
             ${feed.lastError ? `<span class="tune-feed-error">${esc(feed.lastError)}</span>` : ''}
+            <span
+              class="list-row-sub tune-backfill-status"
+              data-backfill-status="${esc(feed.id)}"
+              role="${backfillRun?.status === 'failed' ? 'alert' : 'status'}"
+              ${backfillText ? '' : 'hidden'}
+            >${esc(backfillText)}</span>
           </div>
           <div class="tune-imported-actions">
             <button
@@ -2335,8 +2428,9 @@ function renderTuneFeedsHtml() {
               class="btn-secondary"
               data-action="start-backfill"
               data-feed-id="${esc(feed.id)}"
+              ${backfillActive ? 'disabled' : ''}
             >
-              Backfill
+              ${backfillActive ? 'Backfilling…' : 'Backfill'}
             </button>
             <button
               type="button"
@@ -2359,7 +2453,7 @@ async function refreshTuneFeeds() {
   tuneFeedsError = '';
   if (tuneDrawerOpen) renderSheet();
   try {
-    const data = await searchFeeds('', 100);
+    const data = await searchFeeds('', 500);
     if (token !== tuneFeedsToken) return;
     const feeds = Array.isArray(data) ? data : data?.feeds || [];
     feeds.forEach((feed) => {
@@ -2380,7 +2474,10 @@ async function refreshTuneFeeds() {
   } finally {
     if (token === tuneFeedsToken) {
       tuneFeedsLoading = false;
-      if (tuneDrawerOpen) renderSheet();
+      if (tuneDrawerOpen) {
+        renderSheet();
+        refreshBackfillRuns();
+      }
     }
   }
 }
@@ -2391,6 +2488,7 @@ function openTuneDrawer() {
   tuneDrawerOpen = true;
   discoverCandidates = [];
   discoverCandidateIndex = 0;
+  backfillRunsByFeed = new Map();
   renderSheet();
   syncBackgroundInert();
   focusInsideModal(sheetMount);
@@ -3595,16 +3693,21 @@ function formatSyncSummary() {
   }
 
   if (syncStatus?.status === 'offline' || syncStatus?.offline || isOffline) {
-    const cachedCount = getCachedCardCount();
-    return `Offline — ${countLabel(cachedCount, 'card')} cached locally`;
+    if (deck.length > 0) {
+      return `Offline — ${countLabel(deck.length, 'post')} available in this stream`;
+    }
+    return 'Offline — no stream cached yet';
   }
 
   const count = getCachedCardCount();
   const lastAt = syncStatus?.lastCompletedAt || syncStatus?.lastRefreshedAt;
   const timeText = lastAt ? `Last sync ${formatRelativeTime(lastAt)}` : 'Ready';
   const degraded = Number(syncStatus?.degradedFeedCount || 0);
-  const degradedNote = degraded > 0 ? ` · ${degraded} quiet` : '';
-  return `${countLabel(count, 'card')} ready · ${timeText}${degradedNote}`;
+  const degradedNote =
+    degraded > 0
+      ? ` · ${degraded} ${degraded === 1 ? 'feed needs' : 'feeds need'} attention`
+      : '';
+  return `${countLabel(count, 'article')} synced · ${timeText}${degradedNote}`;
 }
 
 function patchSyncStatusBox() {
@@ -8848,12 +8951,18 @@ appEl.addEventListener('click', async (e) => {
       if (!feedId) break;
       if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
       try {
-        await startBackfill(feedId, { maxItems: 20 });
-        showToast('Sitemap backfill queued');
+        const res = await startBackfill(feedId, { maxItems: 20 });
+        if (res?.run) backfillRunsByFeed.set(feedId, res.run);
+        showToast('Backfill started');
+        await refreshBackfillRuns([feedId]);
+        const latest = latestBackfillRun(feedId);
+        scheduleBackfillPoll(
+          Boolean(latest && (latest.status === 'queued' || latest.status === 'running'))
+        );
       } catch (err) {
         showToast(err?.payload?.error || 'Could not start backfill');
       } finally {
-        if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
+        patchBackfillStatuses();
       }
       break;
     }
