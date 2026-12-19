@@ -59,8 +59,8 @@ def _parse_ip_literal(hostname: str) -> ipaddress.IPv4Address | ipaddress.IPv6Ad
         return None
 
 
-def is_safe_public_url(url: str) -> bool:
-    """Validate that url is an HTTP(S) URL targeting a public, non-internal host."""
+def is_public_http_url_syntax(url: str) -> bool:
+    """Validate URL shape and reject obvious localhost/private hosts without DNS."""
     if not isinstance(url, str):
         return False
     candidate = url.strip()
@@ -92,7 +92,16 @@ def is_safe_public_url(url: str) -> bool:
     # Require at least one dot for non-IP hostnames to block single-label internal hosts
     if "." not in hostname:
         return False
+    return True
 
+
+def is_safe_public_url(url: str) -> bool:
+    """Validate that url is an HTTP(S) URL targeting a public, non-internal host."""
+    if not is_public_http_url_syntax(url):
+        return False
+    hostname = (urlparse(url.strip()).hostname or "").strip().rstrip(".").lower()
+    if _parse_ip_literal(hostname) is not None:
+        return True
     try:
         _resolve_public_host_ips(hostname)
     except (OSError, ValueError):

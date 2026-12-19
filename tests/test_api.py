@@ -594,3 +594,30 @@ def test_static_compression_and_cache_headers(tmp_path, monkeypatch):
         font = client.get("/fonts/newsreader-latin.woff2")
         assert font.status_code == 200
         assert "max-age=86400" in font.headers.get("cache-control", "")
+
+
+def test_undo_less_restores_seen_visibility():
+    state = ranking.default_taste()
+    article = {"id": "art-undo-less", "feedId": "feed-a", "topics": ["indie-tech"]}
+    blog = {"id": "feed-a", "topics": ["indie-tech"]}
+    state = ranking.apply_event(state, "less-like-this", article, blog)
+    assert "art-undo-less" in state["seenArticleIds"]
+    state = ranking.apply_event(state, "undo-less", article, blog)
+    assert "art-undo-less" not in state["seenArticleIds"]
+
+
+def test_following_ignores_stale_followed_feed_ids(tmp_path, monkeypatch):
+    with _make_client(tmp_path, monkeypatch) as client:
+        database = app_mod.app.state.db
+
+        def set_stale(conn, stored):
+            taste = dict(stored or {})
+            taste["followedFeedIds"] = ["missing-feed-id"]
+            return taste
+
+        database.mutate_taste(1, set_stale)
+        following = client.get("/api/deck?mode=following").json()
+        assert following["items"] == []
+        assert len(following["starterBlogs"]) > 0
+        boot = client.get("/api/bootstrap").json()
+        assert boot["stats"]["followedCount"] == 0

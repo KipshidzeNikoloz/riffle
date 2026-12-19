@@ -204,6 +204,15 @@ def test_feed_soft_delete_preserves_saved_and_cleans_taste(tmp_path, monkeypatch
                 "wordCount": 180,
                 "estimatedReadMinutes": 2,
                 "isEvergreen": True,
+                "blocks": [{"type": "paragraph", "text": "Saved body paragraph."}],
+                "slides": [
+                    {
+                        "index": 1,
+                        "kind": "content",
+                        "blocks": [{"type": "paragraph", "text": "Saved body paragraph."}],
+                    }
+                ],
+                "readerHtml": "<p>Saved body paragraph.</p>",
             }
         )
         assert (
@@ -238,7 +247,11 @@ def test_feed_soft_delete_preserves_saved_and_cleans_taste(tmp_path, monkeypatch
         assert database.get_feed(feed_id)["status"] == "removed"
 
         saved = client.get("/api/saved").json()["items"]
-        assert any(item["id"] == "art-private-1" for item in saved)
+        saved_item = next(item for item in saved if item["id"] == "art-private-1")
+        assert saved_item["feedTitle"] == "Private"
+        assert saved_item["blog"]["title"] == "Private"
+        assert saved_item["blocks"][0]["text"] == "Saved body paragraph."
+        assert "Saved body paragraph" in saved_item["readerHtml"]
         highlights = client.get("/api/highlights").json()["items"]
         assert len(highlights) == 1
         assert client.get("/api/search?q=Zebras").json()["results"] == []

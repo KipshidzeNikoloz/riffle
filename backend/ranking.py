@@ -186,6 +186,17 @@ def apply_event(
         seen_list.append(article_id)
         state["seenArticleIds"] = seen_list[-_SEEN_CAP:]
 
+    if signal == "undo-less" and isinstance(article_id, str) and article_id:
+        seen_list = state.get("seenArticleIds")
+        if isinstance(seen_list, list):
+            state["seenArticleIds"] = [
+                entry for entry in seen_list
+                if not (
+                    entry == article_id
+                    or (isinstance(entry, dict) and entry.get("id") == article_id)
+                )
+            ]
+
     if signal == "follow-blog":
         state["followedFeedIds"] = _toggle_list_item(state["followedFeedIds"], feed_id, True)
     elif signal == "unfollow-blog":
@@ -568,18 +579,6 @@ def _compose_blog(
         }
 
     blog_articles = [a for a in articles if a.get("feedId") == blog_id]
-
-    def blog_sort_key(art: dict[str, Any]) -> tuple[float, float, float]:
-        ts = _parse_iso_ts(art.get("publishedAt")) or 0.0
-        time_score = _compute_time_score(art, now_ts)
-        evergreen_boost = 0.15 if art.get("isEvergreen") else 0.0
-        quality = _safe_float(
-            art.get("qualityScore") if art.get("qualityScore") is not None else 0.85,
-            0.85,
-        )
-        return (time_score + evergreen_boost, ts, quality)
-
-    blog_articles.sort(key=blog_sort_key, reverse=True)
 
     items = [
         {

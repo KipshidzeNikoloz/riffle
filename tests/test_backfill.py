@@ -83,6 +83,10 @@ def test_backfill_sitemap_robots_cap_cursor_and_progress(tmp_path, monkeypatch):
     assert result["completedAt"]
     assert database.has_full_article(feed["id"], "https://allowed.example/post-1", min_words=150) is True
     assert database.has_full_article(feed["id"], "https://allowed.example/post-3", min_words=150) is True
+    stored_posts = database.get_articles_by_feed(feed["id"], limit=20)
+    post_one = next(a for a in stored_posts if a["canonicalUrl"] == "https://allowed.example/post-1")
+    assert post_one["title"] == "/post-1"
+    assert post_one["title"] != "https://allowed.example/post-1"
     assert database.has_stored_article(feed["id"], "https://allowed.example/private/post-2") is False
     assert database.has_stored_article(feed["id"], "https://allowed.example/post-4") is False
 
@@ -371,3 +375,12 @@ def test_backfill_api_permissions_queue_and_progress(tmp_path, monkeypatch):
             ).status_code
             == 403
         )
+
+
+def test_backfill_refuses_removed_feed(tmp_path):
+    database, _, feed = _fresh_db(tmp_path)
+    run = database.create_backfill_run(feed["id"], "https://allowed.example/sitemap.xml", 5)
+    database.update_feed_metadata(feed["id"], {"status": "removed"})
+    result = asyncio.run(backfill.run_backfill_run(database, run["id"], delay_seconds=0))
+    assert result["status"] == "failed"
+    assert "removed" in result["error"].lower()

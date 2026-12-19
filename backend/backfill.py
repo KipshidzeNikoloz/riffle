@@ -220,9 +220,9 @@ async def run_backfill_run(
     if run["status"] in ("completed", "failed"):
         return run
     feed = database.get_feed(run["feedId"])
-    if feed is None:
+    if feed is None or feed.get("status") == "removed":
         return database.update_backfill_run(
-            run_id, status="failed", error="Feed not found", completed_at=_utc_iso()
+            run_id, status="failed", error="Feed removed" if feed else "Feed not found", completed_at=_utc_iso()
         )
     database.update_backfill_run(run_id, status="running", error="", started_at=_utc_iso())
     client_kwargs: dict[str, Any] = {
@@ -312,6 +312,9 @@ async def run_backfill_run(
             for page_url, lastmod in page_entries:
                 if seen >= max_items:
                     break
+                current_feed = database.get_feed(feed["id"])
+                if not current_feed or current_feed.get("status") == "removed":
+                    raise BackfillError(400, "Feed was removed")
                 seen += 1
                 last_cursor = page_url
                 try:
@@ -332,7 +335,7 @@ async def run_backfill_run(
                         extractor.extract_article_from_html,
                         article_html,
                         page_url,
-                        fallback_title=page_url,
+                        fallback_title="",
                     )
                     now_iso = _utc_iso()
                     article_id = _stable_article_id(feed["id"], page_url)

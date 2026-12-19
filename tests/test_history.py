@@ -125,7 +125,12 @@ def test_reading_history_records_views_isolation_and_clear(tmp_path, monkeypatch
         assert client.get("/api/history").json()["items"] == []
         database.update_feed_metadata(feed["id"], {"status": "active"})
 
+        export = client.get("/api/export").json()
+        assert {item["id"] for item in export["history"]} == {"art-history-1", "art-history-2"}
+
         cleared = client.delete("/api/history", headers=headers)
         assert cleared.status_code == 200
         assert cleared.json()["cleared"] == 2
         assert client.get("/api/history").json()["items"] == []
+        assert client.get("/api/export").json()["history"] == []
+        assert client.get("/api/bootstrap").json()["taste"]["seenArticleIds"] == []
