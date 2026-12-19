@@ -4562,3 +4562,16 @@ button.chrome-scope-meta:focus-visible .chrome-scope-title {
 .tune-backfill-status[role="alert"] {
   color: var(--like);
 }
+
+.sheet-header-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.tune-account-jump {
+  min-height: 44px;
+  padding: 6px 10px;
+  font-size: 0.78rem;
+}
