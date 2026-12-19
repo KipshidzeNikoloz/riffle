@@ -4575,3 +4575,145 @@ button.chrome-scope-meta:focus-visible .chrome-scope-title {
   padding: 6px 10px;
   font-size: 0.78rem;
 }
+
+/* ============================================================
+   ACCOUNT MENU, FEED HEALTH & REMAINING RESPONSIVE POLISH
+   ============================================================ */
+.account-panel {
+  max-width: 560px;
+}
+
+.account-sheet-body {
+  gap: 8px;
+}
+
+.account-sheet-body .tune-box:first-child {
+  padding-top: 4px;
+}
+
+.account-sheet-body .auth-admin-details {
+  margin: 0;
+  padding: 4px 0 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.saved-note {
+  margin: 0 2px;
+  font-family: var(--font-sans);
+  font-size: 0.78rem;
+  color: var(--ink-secondary);
+}
+
+.auth-field select {
+  width: 100%;
+  min-height: 44px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--glass-bg-strong);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 0.9rem;
+}
+
+.auth-field select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tune-health-box {
+  gap: 10px;
+}
+
+.tune-health-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tune-health-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.tune-health-item:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.tune-health-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tune-health-head .btn-secondary {
+  min-height: 44px;
+  padding: 6px 12px;
+  font-size: 0.78rem;
+}
+
+.tune-health-error {
+  font-family: var(--font-sans);
+  font-size: 0.78rem;
+  color: var(--like);
+  overflow-wrap: anywhere;
+}
+
+.admin-backfill-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+}
+
+.admin-backfill-form .btn-secondary {
+  min-height: 44px;
+}
+
+@media (max-width: 719px) {
+  .top-chrome-actions .pill-label {
+    display: none;
+  }
+
+  .top-chrome-actions .chrome-pill,
+  .top-chrome-actions .browse-pill {
+    width: 44px;
+    min-width: 44px;
+    padding: 0;
+  }
+}
+
+@media (min-width: 720px) {
+  .top-chrome-actions .chrome-pill,
+  .top-chrome-actions .browse-pill {
+    width: auto;
+    min-width: 44px;
+    padding: 6px 10px;
+  }
+
+  .top-chrome-actions .pill-label {
+    display: inline;
+  }
+}
+
+@media (max-width: 480px) {
+  .browse-pill {
+    display: none;
+  }
+
+  .top-brand .brand-name {
+    display: none;
+  }
+}
+
+@media (max-width: 380px) {
+  .reader-read-word {
+    display: none;
+  }
+}
