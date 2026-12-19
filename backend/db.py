@@ -371,6 +371,20 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_backfill_runs_one_active
 ON backfill_runs(feed_id) WHERE status IN ('queued', 'running');
 """
 
+_MIGRATION_11_SQL = """
+CREATE TABLE IF NOT EXISTS reading_history (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    article_id TEXT NOT NULL REFERENCES articles(id) ON DELETE CASCADE,
+    feed_id TEXT NOT NULL,
+    viewed_at TEXT NOT NULL,
+    opened_at TEXT,
+    PRIMARY KEY (user_id, article_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_reading_history_user_viewed
+ON reading_history(user_id, viewed_at DESC, article_id DESC);
+"""
+
 _MIGRATION_10_SQL = """
 DROP TRIGGER IF EXISTS articles_fts_ai;
 DROP TRIGGER IF EXISTS articles_fts_au;
@@ -433,7 +447,7 @@ CREATE INDEX IF NOT EXISTS idx_highlights_user_created_id
 ON highlights(user_id, created_at DESC, id DESC);
 """
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 # Ordered, append-only schema migrations. Each entry runs once and bumps
 # PRAGMA user_version, so existing deployed databases gain new schema safely.
@@ -448,6 +462,7 @@ _MIGRATIONS: tuple[tuple[int, str], ...] = (
     (8, _MIGRATION_8_SQL),
     (9, _MIGRATION_9_SQL),
     (10, _MIGRATION_10_SQL),
+    (11, _MIGRATION_11_SQL),
 )
 
 
@@ -1811,6 +1826,79 @@ class Database:
                 if a.get("feedId") not in muted_set and a.get("id") not in seen_set
             ]
             return eligible[:limit_val]
+
+    def _record_history_in_conn(
+        self,
+        conn: sqlite3.Connection,
+        user_id: int,
+        article_id: str,
+        feed_id: str,
+        viewed_at: str,
+        opened_at: str | None = None,
+    ) -> None:
+        conn.execute(
+            """
+            INSERT INTO reading_history (
+                user_id, article_id, feed_id, viewed_at, opened_at
+            ) VALUES (?, ?, ?, ?, ?)
+            ON CONFLICT(user_id, article_id) DO UPDATE SET
+                feed_id = excluded.feed_id,
+                viewed_at = CASE
+                    WHEN excluded.viewed_at > reading_history.viewed_at THEN excluded.viewed_at
+                    ELSE reading_history.viewed_at
+                END,
+                opened_at = CASE
+                    WHEN excluded.opened_at IS NULL THEN reading_history.opened_at
+                    WHEN reading_history.opened_at IS NULL THEN excluded.opened_at
+                    WHEN excluded.opened_at > reading_history.opened_at THEN excluded.opened_at
+                    ELSE reading_history.opened_at
+                END
+            """,
+            (int(user_id), article_id, feed_id, viewed_at, opened_at),
+        )
+
+    def list_history(
+        self, user_id: int, limit: int = 50, offset: int = 0
+    ) -> list[dict[str, Any]]:
+        limit_val = max(1, min(100, int(limit)))
+        offset_val = max(0, min(1000, int(offset)))
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    h.viewed_at, h.opened_at,
+                    a.id, a.feed_id, a.canonical_url, a.title, a.author,
+                    a.published_at, a.estimated_read_minutes, a.is_evergreen,
+                    a.topics_json, a.hero_archetype, a.hook_excerpt,
+                    a.carousel_mode, a.hero_image_json,
+                    f.title AS feed_title, f.domain AS feed_domain
+                FROM reading_history h
+                JOIN articles a ON a.id = h.article_id
+                JOIN feeds f ON f.id = a.feed_id
+                WHERE h.user_id = ?
+                  AND f.status != 'removed'
+                  AND (f.owner_user_id IS NULL OR f.owner_user_id = ?)
+                ORDER BY h.viewed_at DESC, h.article_id DESC
+                LIMIT ? OFFSET ?
+                """,
+                (int(user_id), int(user_id), limit_val, offset_val),
+            ).fetchall()
+            items: list[dict[str, Any]] = []
+            for row in rows:
+                summary = self._row_to_search_summary(row)
+                summary["feedTitle"] = row["feed_title"]
+                summary["feedDomain"] = row["feed_domain"]
+                summary["viewedAt"] = row["viewed_at"]
+                summary["openedAt"] = row["opened_at"]
+                items.append(summary)
+            return items
+
+    def clear_history(self, user_id: int) -> int:
+        with self._connect() as conn:
+            cur = conn.execute(
+                "DELETE FROM reading_history WHERE user_id = ?", (int(user_id),)
+            )
+            return int(cur.rowcount or 0)
 
     def get_articles_by_ids(
         self, ids: list[str], user_id: int | None = None

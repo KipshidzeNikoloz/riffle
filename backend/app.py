@@ -1376,6 +1376,21 @@ async def api_article_detail(request: Request) -> JSONResponse:
     return JSONResponse(_with_proxied_media({**article, "blog": feed}))
 
 
+def _event_timestamp(raw: Any, fallback: str) -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        return fallback
+    try:
+        parsed = datetime.fromisoformat(raw.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return fallback
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    try:
+        return parsed.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    except (OverflowError, OSError):
+        return fallback
+
+
 async def api_events(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
     try:
@@ -1392,7 +1407,10 @@ async def api_events(request: Request) -> JSONResponse:
 
     user_id = int(request.state.user["id"])
     feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)}
-    actions: list[tuple[str, dict[str, Any] | None, dict[str, Any] | None]] = []
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    actions: list[
+        tuple[str, dict[str, Any] | None, dict[str, Any] | None, str]
+    ] = []
 
     for ev in events:
         if not isinstance(ev, dict):
@@ -1418,13 +1436,11 @@ async def api_events(request: Request) -> JSONResponse:
         blog = feeds_by_id.get(feed_id) if feed_id else None
         if feed_id and blog is None:
             continue
-        actions.append((signal, article, blog))
-
-    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        actions.append((signal, article, blog, _event_timestamp(ev.get("timestamp"), now)))
 
     def apply_events(conn: sqlite3.Connection, stored: dict[str, Any]) -> dict[str, Any]:
         taste = _taste_in_conn(conn, user_id, stored)
-        for signal, article, blog in actions:
+        for signal, article, blog, viewed_at in actions:
             taste = ranking.apply_event(taste, signal, article, blog)
             if signal in ("save", "unsave") and article is not None:
                 if signal == "save":
@@ -1437,6 +1453,18 @@ async def api_events(request: Request) -> JSONResponse:
                         "DELETE FROM user_saved_items WHERE user_id = ? AND article_id = ?",
                         (user_id, article["id"]),
                     )
+            if (
+                signal in ("seen", "reader-open", "open-original")
+                and article is not None
+            ):
+                database._record_history_in_conn(
+                    conn,
+                    user_id,
+                    article["id"],
+                    article.get("feedId") or "",
+                    viewed_at,
+                    opened_at=viewed_at if signal in ("reader-open", "open-original") else None,
+                )
         saved_rows = conn.execute(
             "SELECT article_id FROM user_saved_items WHERE user_id = ? ORDER BY saved_at DESC",
             (user_id,),
@@ -1542,6 +1570,34 @@ async def api_put_taste(request: Request) -> JSONResponse:
 
     taste = database.mutate_taste(user_id, apply_taste_patch)
     return JSONResponse({"ok": True, "taste": taste})
+
+
+async def api_history(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user_id = int(request.state.user["id"])
+    try:
+        limit = max(1, min(100, int(request.query_params.get("limit", "50"))))
+    except ValueError:
+        limit = 50
+    try:
+        offset = max(0, min(1000, int(request.query_params.get("offset", "0"))))
+    except ValueError:
+        offset = 0
+    feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)}
+    items = []
+    for item in database.list_history(user_id, limit=limit, offset=offset):
+        blog = feeds_by_id.get(item.get("feedId"))
+        if blog is None:
+            continue
+        items.append(_with_proxied_media({**item, "blog": blog}))
+    return JSONResponse({"items": items, "limit": limit, "offset": offset})
+
+
+async def api_history_clear(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user_id = int(request.state.user["id"])
+    cleared = database.clear_history(user_id)
+    return JSONResponse({"ok": True, "cleared": cleared})
 
 
 async def api_export(request: Request) -> JSONResponse:
@@ -2039,6 +2095,8 @@ routes = [
     Route("/api/feeds/{feed_id}/articles", api_feed_articles, methods=["GET"]),
     Route("/api/articles/{article_id}", api_article_detail, methods=["GET"]),
     Route("/api/events", api_events, methods=["POST"]),
+    Route("/api/history", api_history, methods=["GET"]),
+    Route("/api/history", api_history_clear, methods=["DELETE"]),
     Route("/api/taste", api_put_taste, methods=["PUT"]),
     Route("/api/saved", api_saved, methods=["GET"]),
     Route("/api/liked", api_liked, methods=["GET"]),
