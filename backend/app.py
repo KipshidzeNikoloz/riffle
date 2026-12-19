@@ -554,21 +554,28 @@ def _sync_batch_limit() -> int:
 
 
 def _start_sync_task(app: Starlette):
-    """Start a background sync pass unless one is already running."""
+    """Start a background sync pass, queueing one follow-up if a pass is running."""
     task = app.state.sync_task
     if task is not None and not task.done():
+        app.state.sync_pending = True
         return task
+    app.state.sync_pending = False
     sync_mgr: worker.SyncManager = app.state.sync_manager
     task = asyncio.create_task(sync_mgr.sync_once(limit=_sync_batch_limit()))
     app.state.sync_task = task
 
     def _done(finished) -> None:
+        if finished.cancelled():
+            return
         try:
             finished.result()
         except asyncio.CancelledError:
-            pass
+            return
         except Exception:
             logger.exception("Background feed sync failed")
+        if getattr(app.state, "sync_pending", False):
+            app.state.sync_pending = False
+            _start_sync_task(app)
 
     task.add_done_callback(_done)
     return task
@@ -606,6 +613,7 @@ async def lifespan(app: Starlette):
     app.state.sync_manager = sync_mgr
     app.state.topics = _load_seed_topics()
     app.state.sync_task = None
+    app.state.sync_pending = False
     app.state.scheduler_task = None
     app.state.image_cache = image_mod.ImageCache()
     app.state.image_semaphore = asyncio.Semaphore(4)

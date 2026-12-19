@@ -28,8 +28,9 @@ def test_start_sync_task_coalesces_running_work(monkeypatch):
     class FakeSyncManager:
         async def sync_once(self, limit=30):
             calls.append(limit)
-            started.set()
-            await release.wait()
+            if len(calls) == 1:
+                started.set()
+                await release.wait()
             return {"status": "idle"}
 
     state = SimpleNamespace(sync_manager=FakeSyncManager(), sync_task=None)
@@ -43,13 +44,23 @@ def test_start_sync_task_coalesces_running_work(monkeypatch):
         release.set()
         await asyncio.wait_for(first, 1)
 
+        # A request during a running pass queues exactly one follow-up pass.
+        follow_up = state.sync_task
+        for _ in range(5):
+            if follow_up is not first:
+                break
+            await asyncio.sleep(0)
+            follow_up = state.sync_task
+        assert follow_up is not first
+        await asyncio.wait_for(follow_up, 1)
+
         # Completed tasks allow a fresh sync pass.
         refreshed = app_mod._start_sync_task(app)
-        assert refreshed is not first
+        assert refreshed is not follow_up
         await asyncio.wait_for(refreshed, 1)
 
     asyncio.run(run())
-    assert calls == [17, 17]
+    assert calls == [17, 17, 17]
 
 
 def test_periodic_sync_loop_survives_sync_errors(monkeypatch):

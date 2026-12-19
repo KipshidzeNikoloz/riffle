@@ -1217,9 +1217,16 @@ class Database:
         values: list[Any] = []
         for key, val in updates.items():
             col = col_map.get(key)
-            if col:
+            if not col:
+                continue
+            if col == "status":
+                # A sync finishing mid-flight must not undo a pause or removal.
+                assignments.append(
+                    "status = CASE WHEN status IN ('paused', 'removed') THEN status ELSE ? END"
+                )
+            else:
                 assignments.append(f"{col} = ?")
-                values.append(val)
+            values.append(val)
         if not assignments:
             return
         assignments.append("updated_at = ?")
@@ -1234,13 +1241,15 @@ class Database:
         with self._connect() as conn:
             if user_id is None:
                 row = conn.execute(
-                    "SELECT 1 FROM feeds WHERE feed_url = ? LIMIT 1", (feed_url,)
+                    "SELECT 1 FROM feeds WHERE feed_url = ? AND status != 'removed' LIMIT 1",
+                    (feed_url,),
                 ).fetchone()
             else:
                 row = conn.execute(
                     """
                     SELECT 1 FROM feeds
-                    WHERE feed_url = ? AND (owner_user_id IS NULL OR owner_user_id = ?)
+                    WHERE feed_url = ? AND status != 'removed'
+                      AND (owner_user_id IS NULL OR owner_user_id = ?)
                     LIMIT 1
                     """,
                     (feed_url, int(user_id)),
