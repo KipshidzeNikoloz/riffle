@@ -6,7 +6,7 @@ import asyncio
 from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin
 
 import httpx
 
@@ -71,13 +71,7 @@ class ImageCache:
 
 
 async def _url_is_allowed(url: str) -> bool:
-    if not isinstance(url, str) or not url.strip() or len(url.strip()) > 2048:
-        return False
-    try:
-        parsed = urlparse(url.strip())
-    except ValueError:
-        return False
-    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+    if not isinstance(url, str):
         return False
     return await asyncio.to_thread(config.is_safe_public_url, url.strip())
 

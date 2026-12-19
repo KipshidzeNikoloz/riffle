@@ -12,6 +12,8 @@ from urllib.parse import urlparse
 
 from lxml import etree
 
+from . import config
+
 SIGNAL_DELTAS: dict[str, tuple[float, float]] = {
     "quick-skip": (-0.03, -0.06),
     "hero-linger": (0.02, 0.02),
@@ -62,23 +64,6 @@ def _url_hostname(raw: Any) -> str:
         return (urlparse(raw).hostname or "").lower().removeprefix("www.")
     except ValueError:
         return ""
-
-
-def _safe_http_url(raw: Any) -> str | None:
-    if not isinstance(raw, str):
-        return None
-    trimmed = raw.strip()
-    if not trimmed or any(ord(c) < 32 for c in trimmed):
-        return None
-    try:
-        parsed = urlparse(trimmed)
-    except ValueError:
-        return None
-    if "@" in parsed.netloc or parsed.username or parsed.password:
-        return None
-    if parsed.scheme.lower() in ("http", "https") and parsed.netloc:
-        return trimmed
-    return None
 
 
 def default_taste() -> dict[str, Any]:
@@ -301,14 +286,6 @@ def _build_blogroll_sources(
         if art and art.get("feedId"):
             seed_blog_ids.add(art["feedId"])
 
-    domain_to_blog_id: dict[str, str] = {}
-    for b_id, b in blog_map.items():
-        dom = (b.get("domain") or "").lower().removeprefix("www.")
-        if not dom and b.get("siteUrl"):
-            dom = _url_hostname(b["siteUrl"])
-        if dom:
-            domain_to_blog_id[dom] = b_id
-
     sources: set[str] = set()
     for b_id in seed_blog_ids:
         blog = blog_map.get(b_id)
@@ -316,10 +293,6 @@ def _build_blogroll_sources(
             continue
         for peer_id in blog.get("blogrollIds") or []:
             if peer_id not in seed_blog_ids and peer_id in blog_map:
-                sources.add(peer_id)
-        for dom in blog.get("blogrollDomains") or []:
-            peer_id = domain_to_blog_id.get(str(dom).lower().removeprefix("www."))
-            if peer_id and peer_id not in seed_blog_ids:
                 sources.add(peer_id)
     return sources
 
@@ -589,7 +562,7 @@ def _compose_blog(
         for art in blog_articles[:limit]
     ]
 
-    # Resolve Blogroll peers (forward blogrollIds, reverse blogrollIds, and outboundDomains)
+    # Resolve Blogroll peers (forward/reverse blogrollIds and outbound links)
     related: list[dict[str, Any]] = []
     seen_peer_ids: set[str] = {blog["id"]}
 
@@ -608,15 +581,11 @@ def _compose_blog(
     if len(related) < 5:
         outbound = set()
         for art in blog_articles:
-            for dom in art.get("outboundDomains") or []:
-                outbound.add(str(dom).lower().removeprefix("www."))
             for url in art.get("outboundBlogUrls") or []:
                 raw = str(url).strip()
                 host = _url_hostname(raw) if "://" in raw else raw.lower().removeprefix("www.")
                 if host:
                     outbound.add(host)
-        for dom in blog.get("blogrollDomains") or []:
-            outbound.add(str(dom).lower().removeprefix("www."))
         if outbound:
             for other in blogs:
                 other_dom = (other.get("domain") or "").lower().removeprefix("www.")
@@ -700,7 +669,7 @@ def parse_opml(xml_str: str) -> list[dict[str, str]]:
             elif low == "htmlurl" and not html_url:
                 html_url = attr_val
 
-        valid_url = _safe_http_url(raw_url)
+        valid_url = config.clean_public_http_url(raw_url)
         dedupe_key = _opml_dedupe_key(valid_url) if valid_url else ""
         if not valid_url or dedupe_key in seen:
             continue
@@ -710,7 +679,7 @@ def parse_opml(xml_str: str) -> list[dict[str, str]]:
             "title": (title or "Imported Feed").strip(),
             "feedUrl": valid_url,
         }
-        valid_html = _safe_http_url(html_url)
+        valid_html = config.clean_public_http_url(html_url)
         if valid_html:
             entry["siteUrl"] = valid_html
         items.append(entry)
@@ -742,7 +711,7 @@ def export_opml(
     outline_lines: list[str] = []
 
     for blog in blogs or []:
-        feed_url = _safe_http_url(blog.get("feedUrl"))
+        feed_url = config.clean_public_http_url(blog.get("feedUrl"))
         if blog.get("id") in muted:
             # Mark muted curated URLs as seen so importedFeeds cannot re-add them.
             if feed_url:
@@ -752,19 +721,19 @@ def export_opml(
             continue
         seen_urls.add(feed_url)
         title = _escape_xml_attr(blog.get("title") or "Untitled Blog")
-        site_url = _safe_http_url(blog.get("siteUrl"))
+        site_url = config.clean_public_http_url(blog.get("siteUrl"))
         html_part = f' htmlUrl="{_escape_xml_attr(site_url)}"' if site_url else ""
         outline_lines.append(
             f'    <outline text="{title}" title="{title}" type="rss" xmlUrl="{_escape_xml_attr(feed_url)}"{html_part} />'
         )
 
     for feed in imported_feeds or []:
-        feed_url = _safe_http_url(feed.get("feedUrl"))
+        feed_url = config.clean_public_http_url(feed.get("feedUrl"))
         if not feed_url or feed_url in seen_urls:
             continue
         seen_urls.add(feed_url)
         title = _escape_xml_attr(feed.get("title") or "Imported Feed")
-        site_url = _safe_http_url(feed.get("siteUrl"))
+        site_url = config.clean_public_http_url(feed.get("siteUrl"))
         html_part = f' htmlUrl="{_escape_xml_attr(site_url)}"' if site_url else ""
         outline_lines.append(
             f'    <outline text="{title}" title="{title}" type="rss" xmlUrl="{_escape_xml_attr(feed_url)}"{html_part} />'

@@ -236,7 +236,7 @@ def test_opml_reimport_existing_curated_no_sync_and_muted_export(tmp_path, monke
         taste = database.get_taste(1)
         taste["mutedFeedIds"] = [target["id"]]
         taste["importedFeeds"] = [{"title": target["title"], "feedUrl": target["feedUrl"]}]
-        database.save_taste(1, taste)
+        database.mutate_taste(1, lambda _conn, _stored: taste)
         exported = client.get("/api/opml/export")
         assert exported.status_code == 200
         exported_urls = {item["feedUrl"] for item in ranking.parse_opml(exported.text)}
@@ -278,7 +278,7 @@ def test_for_you_surfaces_older_unseen_article_past_seen_window(tmp_path, monkey
 
         taste = database.get_taste(1)
         taste["seenArticleIds"] = [f"art-seen-{i}" for i in range(410)]
-        database.save_taste(1, taste)
+        database.mutate_taste(1, lambda _conn, _stored: taste)
 
         deck = client.get("/api/deck?mode=for-you&limit=24").json()["items"]
         assert any(item["id"] == "art-old-unseen" for item in deck)

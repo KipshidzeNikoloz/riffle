@@ -468,21 +468,6 @@ def _scoped_sync_status(request: Request) -> dict[str, Any]:
     return status
 
 
-def _clean_http_url(raw: Any) -> str | None:
-    if not isinstance(raw, str):
-        return None
-    trimmed = raw.strip()
-    if not trimmed or any(ord(c) < 32 for c in trimmed):
-        return None
-    try:
-        parsed = urlparse(trimmed)
-    except ValueError:
-        return None
-    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
-        return None
-    return trimmed
-
-
 def _valid_topic_ids(request: Request) -> set[str]:
     all_topics = getattr(request.app.state, "topics", None) or []
     ids = {
@@ -1146,7 +1131,7 @@ async def api_feed_discover(request: Request) -> JSONResponse:
     payload = await _json_object(request)
     if payload is None:
         return JSONResponse({"error": "JSON body must be an object"}, status_code=400)
-    target = _clean_http_url(payload.get("url") or payload.get("siteUrl") or payload.get("feedUrl"))
+    target = config.clean_public_http_url(payload.get("url") or payload.get("siteUrl") or payload.get("feedUrl"))
     if not target:
         return JSONResponse({"error": "A valid http(s) url is required"}, status_code=400)
     try:
@@ -1164,7 +1149,7 @@ async def api_feed_create(request: Request) -> JSONResponse:
     payload = await _json_object(request)
     if payload is None:
         return JSONResponse({"error": "JSON body must be an object"}, status_code=400)
-    feed_url = _clean_http_url(payload.get("feedUrl"))
+    feed_url = config.clean_public_http_url(payload.get("feedUrl"))
     if not feed_url:
         return JSONResponse({"error": "A valid http(s) feedUrl is required"}, status_code=400)
     title = payload.get("title", "")
@@ -1173,7 +1158,7 @@ async def api_feed_create(request: Request) -> JSONResponse:
     site_raw = payload.get("siteUrl")
     site_url = ""
     if site_raw not in (None, ""):
-        site_url = _clean_http_url(site_raw) or ""
+        site_url = config.clean_public_http_url(site_raw) or ""
         if not site_url:
             return JSONResponse({"error": "siteUrl must be a valid http(s) URL"}, status_code=400)
     if payload.get("topics") is not None and not isinstance(payload.get("topics"), list):

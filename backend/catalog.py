@@ -7,24 +7,10 @@ import json
 from pathlib import Path
 import re
 from typing import Any
-from urllib.parse import urlparse
 
 from . import config
 
 HEX_COLOR_RE = re.compile(r"^#[0-9a-fA-F]{3,8}$")
-
-
-def _valid_http_url(raw: Any) -> bool:
-    if not isinstance(raw, str):
-        return False
-    trimmed = raw.strip()
-    if not trimmed or any(ord(ch) < 32 for ch in trimmed):
-        return False
-    try:
-        parsed = urlparse(trimmed)
-    except ValueError:
-        return False
-    return parsed.scheme.lower() in ("http", "https") and bool(parsed.netloc)
 
 
 def validate_catalog(seed_path: str | Path | None = None) -> dict[str, Any]:
@@ -83,7 +69,7 @@ def validate_catalog(seed_path: str | Path | None = None) -> dict[str, Any]:
         if not isinstance(title, str) or not title.strip():
             errors.append(f"blog {bid} missing title")
         feed_url = blog.get("feedUrl")
-        if not _valid_http_url(feed_url):
+        if not config.clean_public_http_url(feed_url):
             errors.append(f"blog {bid} has invalid feedUrl")
         else:
             normalized = feed_url.strip().lower()
@@ -91,7 +77,7 @@ def validate_catalog(seed_path: str | Path | None = None) -> dict[str, Any]:
                 errors.append(f"duplicate feedUrl: {feed_url}")
             feed_urls.add(normalized)
         site_url = blog.get("siteUrl")
-        if site_url is not None and not _valid_http_url(site_url):
+        if site_url is not None and not config.clean_public_http_url(site_url):
             errors.append(f"blog {bid} has invalid siteUrl")
         if not isinstance(blog.get("domain"), str) or not blog["domain"].strip():
             errors.append(f"blog {bid} missing domain")

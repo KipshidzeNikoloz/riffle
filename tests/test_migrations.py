@@ -26,7 +26,7 @@ def test_fresh_database_applies_migrations_idempotently(tmp_path):
         }
     )
     user = database.create_user("admin", "hash-value", is_admin=True)
-    database.save_taste(user["id"], {"selectedTopics": ["indie-tech"], "marker": "kept"})
+    database.mutate_taste(user["id"], lambda _conn, _stored: {"selectedTopics": ["indie-tech"], "marker": "kept"})
 
     # Second migration run must be a no-op and keep existing data.
     assert database.migrate() == db_mod.SCHEMA_VERSION
@@ -225,3 +225,100 @@ def test_migration_9_recovers_active_backfill_rows(tmp_path, monkeypatch):
         database.create_backfill_run(feed["id"], "https://bf.example/sitemap.xml", 5)
     database.update_backfill_run(active["id"], status="completed")
     database.create_backfill_run(feed["id"], "https://bf.example/sitemap.xml", 5)
+
+
+def test_migrations_fall_back_when_sqlite_lacks_fts5(tmp_path, monkeypatch):
+    real_connect = sqlite3.connect
+
+    class NoFts5Connection(sqlite3.Connection):
+        def executescript(self, script):
+            if "using fts5" in script.lower():
+                raise sqlite3.OperationalError("no such module: fts5")
+            return super().executescript(script)
+
+    def connect_no_fts5(*args, **kwargs):
+        return real_connect(*args, factory=NoFts5Connection, **kwargs)
+
+    monkeypatch.setattr(db_mod.sqlite3, "connect", connect_no_fts5)
+    database = db_mod.Database(tmp_path / "no-fts5.db")
+    database.init_and_seed(tmp_path / "missing-seed.json")
+    assert database.get_schema_version() == db_mod.SCHEMA_VERSION
+    with database._connect() as conn:
+        fts = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='articles_fts'"
+        ).fetchone()
+        column = conn.execute("PRAGMA table_info(articles)").fetchall()
+    assert fts is None
+    assert "search_text" in {row[1] for row in column}
+
+    feed = database.upsert_feed(
+        {
+            "id": "feed-nofts",
+            "title": "No FTS",
+            "domain": "nofts.example",
+            "feedUrl": "https://nofts.example/feed.xml",
+            "siteUrl": "https://nofts.example",
+            "topics": ["indie-tech"],
+        }
+    )
+    database.upsert_article(
+        {
+            "id": "art-nofts",
+            "feedId": feed["id"],
+            "externalId": "nofts-1",
+            "canonicalUrl": "https://nofts.example/post",
+            "title": "Plain Title",
+            "publishedAt": "2026-01-01T00:00:00Z",
+            "ingestedAt": "2026-01-01T00:00:00Z",
+            "readerHtml": "<p>Unindexed green marmalade text.</p>",
+        }
+    )
+    assert [item["id"] for item in database.search_articles("marmalade")] == ["art-nofts"]
+
+
+def test_migration_12_keeps_existing_saved_rows_and_drops_article_cascade(tmp_path, monkeypatch):
+    db_path = tmp_path / "saved-migration.db"
+    database = db_mod.Database(db_path)
+    real_migrations = db_mod._MIGRATIONS
+    monkeypatch.setattr(db_mod, "_MIGRATIONS", real_migrations[:11])
+    database.init_and_seed(tmp_path / "missing-seed.json")
+    assert database.get_schema_version() == 11
+    user = database.create_user("admin", "hash-value", is_admin=True)
+    feed = database.upsert_feed(
+        {
+            "id": "feed-saved-migration",
+            "title": "Saved Feed",
+            "domain": "saved.example",
+            "feedUrl": "https://saved.example/feed.xml",
+            "siteUrl": "https://saved.example",
+            "topics": ["indie-tech"],
+        }
+    )
+    database.upsert_article(
+        {
+            "id": "art-saved-migration",
+            "feedId": feed["id"],
+            "externalId": "saved-migration",
+            "canonicalUrl": "https://saved.example/post",
+            "title": "Kept Snapshot",
+            "publishedAt": "2026-01-01T00:00:00Z",
+            "ingestedAt": "2026-01-01T00:00:00Z",
+            "blocks": [{"type": "paragraph", "text": "Kept body."}],
+            "readerHtml": "<p>Kept body.</p>",
+        }
+    )
+    with database._connect() as conn:
+        database._save_article_in_conn(conn, user["id"], "art-saved-migration", "2026-01-02T00:00:00Z")
+
+    monkeypatch.setattr(db_mod, "_MIGRATIONS", real_migrations)
+    assert database.migrate() == db_mod.SCHEMA_VERSION
+    rows = database.get_saved_rows(user["id"])
+    assert [row["articleId"] for row in rows] == ["art-saved-migration"]
+    assert rows[0]["snapshot"]["title"] == "Kept Snapshot"
+    with database._connect() as conn:
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        conn.execute("PRAGMA foreign_keys = ON")
+        conn.execute("DELETE FROM articles WHERE id = 'art-saved-migration'")
+    assert [row["articleId"] for row in database.get_saved_rows(user["id"])] == [
+        "art-saved-migration"
+    ]
