@@ -1982,6 +1982,38 @@ class Database:
             )
         return json.loads(serialized)
 
+    def mutate_taste(self, user_id: int, updater: Any) -> dict[str, Any]:
+        """Read-modify-write a user's taste row under BEGIN IMMEDIATE.
+
+        `updater(conn, stored_state)` receives the connection and stored dict and
+        must return the full replacement dict. Raises on invalid return values.
+        """
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO user_taste_state (user_id, state_json, updated_at)
+                VALUES (?, ?, ?)
+                """,
+                (int(user_id), json.dumps(DEFAULT_TASTE_STATE), now),
+            )
+            row = conn.execute(
+                "SELECT state_json FROM user_taste_state WHERE user_id = ?", (int(user_id),)
+            ).fetchone()
+            stored = _json_loads(row["state_json"], {}) if row is not None else {}
+            if not isinstance(stored, dict):
+                stored = {}
+            updated = updater(conn, stored)
+            if not isinstance(updated, dict):
+                raise ValueError("taste updater must return a dict")
+            serialized = json.dumps(updated, allow_nan=False)
+            conn.execute(
+                "UPDATE user_taste_state SET state_json = ?, updated_at = ? WHERE user_id = ?",
+                (serialized, now, int(user_id)),
+            )
+            return json.loads(serialized)
+
     def get_saved_rows(self, user_id: int) -> list[dict[str, Any]]:
         """Return a user's saved rows ordered by saved_at descending."""
         with self._connect() as conn:
