@@ -284,6 +284,7 @@ let moreSheetArticleId = null;
 let searchOpen = false;
 let searchQuery = '';
 let searchResults = [];
+let searchArticleOffset = 0;
 let searchBlogResults = [];
 let searchBlogsError = '';
 let searchLoading = false;
@@ -2536,9 +2537,16 @@ async function refreshBackfillRuns(feedIds = null) {
 }
 
 function tuneHealthFeeds() {
-  return tuneAllFeeds.filter(
-    (feed) => feed && (feed.status === 'degraded' || feed.status === 'dead' || feed.lastError)
-  );
+  const isAdmin = Boolean(authState.user?.isAdmin);
+  const userId = Number(authState.user?.id);
+  return tuneAllFeeds.filter((feed) => {
+    if (!feed || !(feed.status === 'degraded' || feed.status === 'dead' || feed.lastError)) {
+      return false;
+    }
+    if (isAdmin) return true;
+    const owned = feed.ownerUserId != null && Number(feed.ownerUserId) === userId;
+    return owned || state.followedFeedIds.includes(feed.id);
+  });
 }
 
 function renderTuneHealthHtml() {
@@ -3375,6 +3383,7 @@ async function runSearch(query, { append = false } = {}) {
     searchLoading = false;
     searchLoadingMore = false;
     searchHasMore = false;
+    searchArticleOffset = 0;
     searchBlogsHasMore = false;
     searchBlogsLoadingMore = false;
     searchError = '';
@@ -3389,7 +3398,7 @@ async function runSearch(query, { append = false } = {}) {
     searchLoadingMore = true;
     searchError = '';
     patchSearchResults();
-    const offset = searchResults.length;
+    const offset = searchArticleOffset;
     try {
       const data = await searchArticles(q, { limit: 20, offset });
       if (token !== searchRequestToken || !searchOpen) return;
@@ -3397,6 +3406,7 @@ async function runSearch(query, { append = false } = {}) {
       results.forEach((item) => {
         if (item && item.id) registerArticle(item);
       });
+      searchArticleOffset += results.length;
       searchResults = [
         ...searchResults,
         ...dedupeArticleResults(results, searchResults)
@@ -3437,11 +3447,13 @@ async function runSearch(query, { append = false } = {}) {
     results.forEach((item) => {
       if (item && item.id) registerArticle(item);
     });
+    searchArticleOffset = results.length;
     articles = dedupeArticleResults(results);
     searchHasMore = Boolean(data?.hasMore);
   } else if (isNetworkSearchFailure(articlesRes.reason)) {
     articles = dedupeArticleResults(localCachedArticleResults(q, tokens));
     offlineFallback = true;
+    searchArticleOffset = 0;
   }
   if (blogsRes.status === 'fulfilled') {
     const data = blogsRes.value;
@@ -3510,6 +3522,7 @@ function scheduleSearch() {
   searchLoading = Boolean(q);
   searchLoadingMore = false;
   searchHasMore = false;
+  searchArticleOffset = 0;
   searchBlogsHasMore = false;
   searchBlogsLoadingMore = false;
   searchOffline = false;
@@ -3543,6 +3556,7 @@ function openSearchSheet(initialQuery = '') {
   searchOpen = true;
   searchQuery = String(initialQuery || '');
   searchResults = [];
+  searchArticleOffset = 0;
   searchBlogResults = [];
   searchBlogsError = '';
   searchLoading = false;
@@ -3772,10 +3786,23 @@ async function toggleFollowBlog(feedId) {
     const nowFollowing = !exists;
     btn.classList.toggle('is-following', nowFollowing);
     btn.setAttribute('aria-pressed', nowFollowing ? 'true' : 'false');
+    const isReaderAction = btn.classList.contains('reader-action-item');
     const label = btn.querySelector('span');
-    if (label) label.textContent = nowFollowing ? 'Following' : 'Follow';
+    if (label) {
+      label.textContent = isReaderAction
+        ? nowFollowing
+          ? 'Following blog'
+          : 'Follow blog'
+        : nowFollowing
+        ? 'Following'
+        : 'Follow';
+    }
     const svg = btn.querySelector('svg');
-    if (svg) svg.outerHTML = icon(nowFollowing ? 'following' : 'follow', { size: 14 });
+    if (svg) {
+      svg.outerHTML = icon(nowFollowing ? 'following' : 'follow', {
+        size: isReaderAction ? 17 : 14
+      });
+    }
   });
   if (tuneDrawerOpen) renderSheet();
   if (creatorFeedId) renderSheet();
@@ -5235,7 +5262,11 @@ function renderHeroSlide(card, blog) {
         ${coverHtml}
         <div class="hero-text-stack">
           <div class="hero-kicker">${esc(kickerText)}</div>
-          <h1 class="hero-headline ${isTech ? 'is-technical' : 'is-editorial'}" dir="auto">${esc(card.title)}</h1>
+          <h1 class="hero-headline ${isTech ? 'is-technical' : 'is-editorial'}" dir="auto">
+            <button type="button" class="hero-headline-btn" data-action="open-reader">
+              ${esc(card.title)}
+            </button>
+          </h1>
           ${author ? `<div class="hero-author">${esc(author)}</div>` : ''}
           <div class="hero-accent-rule" style="background: ${accent};" aria-hidden="true"></div>
           ${renderHeroExcerptHtml(card)}
@@ -8135,7 +8166,7 @@ function renderSheetInner() {
             </div>
             <div class="tune-box">
               <div class="sync-status-row">
-                <strong>Stream variety</strong>
+                <strong>Familiar ↔ Surprise me</strong>
                 <output id="exploration-value" for="exploration-slider">${explorationPct}% exploration</output>
               </div>
               <input
@@ -8445,7 +8476,12 @@ streamMount.addEventListener(
     const img = e.target;
     if (!(img instanceof HTMLImageElement)) return;
     const cardId = img.dataset.heroCardId;
-    if (!cardId || failedImageIds.has(cardId)) return;
+    if (!cardId) {
+      const figure = img.closest('.slide-figure');
+      if (figure) figure.hidden = true;
+      return;
+    }
+    if (failedImageIds.has(cardId)) return;
     failedImageIds.add(cardId);
 
     const card = articleById.get(cardId);
