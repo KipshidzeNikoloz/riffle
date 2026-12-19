@@ -2115,21 +2115,24 @@ button {
   flex: 1;
 }
 
-.starter-follow-item .follow-pill-btn {
+.follow-pill-btn {
   min-height: 44px;
   padding: 6px 12px;
   border-radius: var(--radius-pill);
   background: transparent;
   border: 1px solid var(--border-subtle);
+  color: inherit;
   font-size: 0.82rem;
   font-weight: 600;
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 5px;
   flex-shrink: 0;
+  cursor: pointer;
 }
 
-.starter-follow-item .follow-pill-btn.is-following {
+.follow-pill-btn.is-following {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-ink);
@@ -4669,4 +4672,59 @@ button.chrome-scope-meta:focus-visible .chrome-scope-title {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
   border-radius: 4px;
+}
+
+
+/* Live UX audit fixes */
+.creator-masthead {
+  flex-shrink: 0;
+}
+
+.browse-topics {
+  flex-shrink: 0;
+}
+
+.reader-crumb-blog {
+  min-height: 32px;
+  display: inline-flex;
+  align-items: center;
+  padding: 0 4px;
+  margin: 0 -4px;
+}
+
+@media (max-width: 480px) {
+  .reader-bar {
+    gap: 4px;
+  }
+
+  .reader-header .chrome-pill {
+    padding-left: 6px;
+    padding-right: 6px;
+    gap: 3px;
+  }
+
+  .reader-open-original {
+    width: 44px;
+    min-width: 44px;
+    padding: 0 !important;
+    gap: 0;
+  }
+
+  .reader-open-original .reader-open-full,
+  .reader-open-original .reader-open-short {
+    display: none;
+  }
+
+  .reader-crumb {
+    padding: 0 2px;
+    font-size: 0.72rem;
+  }
+
+  .slide-bars:not(.is-slider) {
+    width: 100%;
+  }
+
+  .slide-bar {
+    min-width: 38px;
+  }
 }

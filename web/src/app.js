@@ -2105,10 +2105,14 @@ async function exitBlogStream({ targetMode = null } = {}) {
   if (prev && prev.scopedBlogId) {
     scopedBlogId = prev.scopedBlogId;
     deck = [...(prev.deck || [])];
-    postIndex = Math.min(prev.postIndex || 0, Math.max(0, deck.length - 1));
     slideIndex = prev.slideIndex || 0;
     blogRelatedBlogs = [...(prev.blogRelatedBlogs || [])];
     blogDeckCursor = prev.blogDeckCursor || null;
+    const canShowBlogroll = Boolean(scopedBlogId && deck.length > 0 && blogRelatedBlogs.length > 0);
+    postIndex = Math.min(
+      prev.postIndex || 0,
+      canShowBlogroll ? deck.length : Math.max(0, deck.length - 1)
+    );
     popBlogHistoryLayers(1);
     pendingAnim = 'post-prev';
     renderStream();
@@ -3375,7 +3379,8 @@ function renderSearchResultsHtml() {
         }
       </section>
     `;
-  } else if (searchBlogsError) {
+  }
+  if (searchBlogsError) {
     html += `<p class="search-state" role="alert">${esc(searchBlogsError)}</p>`;
   }
   if (hasArticles) {
@@ -3408,7 +3413,8 @@ function renderSearchResultsHtml() {
         </div>
       </section>
     `;
-  } else if (searchError) {
+  }
+  if (searchError) {
     html += `<p class="search-state" role="alert">${esc(searchError)}</p>`;
   }
   if (hasArticles && searchHasMore) {
@@ -3426,7 +3432,9 @@ function renderSearchResultsHtml() {
     `;
   }
   if (!hasArticles && !hasBlogs && errorParts.length === 0) {
-    html = `<p class="search-state">No articles or blogs matched “${esc(q)}”.</p>`;
+    html = searchOffline
+      ? `<p class="search-state">Offline — no cached articles or blogs matched “${esc(q)}”. Reconnect to search your feeds.</p>`
+      : `<p class="search-state">No articles or blogs matched “${esc(q)}”.</p>`;
   }
   return html || `<p class="search-state" role="alert">Search is unavailable right now. Please try again.</p>`;
 }
@@ -3773,6 +3781,11 @@ function toggleSave(articleId) {
         const fallback = sheetMount.querySelector('.sheet-panel button:not([disabled]), .sheet-panel [href]');
         if (fallback instanceof HTMLElement) fallback.focus({ preventScroll: true });
       }
+    } else if (article) {
+      if (!savedItemsList.some((item) => (item.id || item.articleId) === articleId)) {
+        savedItemsList = [article, ...savedItemsList];
+      }
+      renderSheet();
     } else {
       refreshSavedShelf();
     }
@@ -3810,6 +3823,9 @@ async function toggleFollowBlog(feedId) {
     const count = state.followedFeedIds.length;
     document.querySelectorAll('[data-starter-follow-count]').forEach((el) => {
       el.textContent = `${count} ${count === 1 ? 'blog' : 'blogs'} followed`;
+    });
+    document.querySelectorAll('.starter-follow-card .discovery-card-sub').forEach((el) => {
+      el.textContent = starterFollowSubcopy(count);
     });
     document.querySelectorAll('.starter-follow-card [data-action="follow-blog"]').forEach((btn) => {
       const id = btn.getAttribute('data-blog-id');
@@ -4001,7 +4017,7 @@ async function toggleMuteBlog(feedId) {
             await postEvent({ articleId: null, feedId, signal: 'unfollow-blog' });
           }
         } catch {}
-        if (tuneDrawerOpen) renderSheet();
+        if (tuneDrawerOpen || creatorFeedId) renderSheet();
         syncBackgroundInert();
         if (!state.onboardingComplete) {
           renderOnboarding();
@@ -4016,7 +4032,7 @@ async function toggleMuteBlog(feedId) {
           restorePostId: restoreCard?.id || null,
           restoreSlide: slideIndex
         });
-        if (tuneDrawerOpen) renderSheet();
+        if (tuneDrawerOpen || creatorFeedId) renderSheet();
       }
     });
   } else {
@@ -5533,6 +5549,12 @@ function renderCarouselSlide(card, blog, slide, slideNum) {
   `;
 }
 
+function starterFollowSubcopy(count) {
+  return count === 0
+    ? 'Follow a few blogs to fill this stream. You can change this anytime.'
+    : `You’re following ${count} ${count === 1 ? 'blog' : 'blogs'}. Follow a few more, then tap Start reading when you’re ready.`;
+}
+
 function renderStarterFollowCard() {
   const suggestions =
     starterBlogs.length > 0
@@ -5547,11 +5569,7 @@ function renderStarterFollowCard() {
         } followed</span></div>
         <h1 class="discovery-card-title">Follow blogs you want to read</h1>
         <p class="discovery-card-sub">
-          ${
-            state.followedFeedIds.length === 0
-              ? 'Follow a few blogs to fill this stream. You can change this anytime.'
-              : `You’re following ${state.followedFeedIds.length} ${state.followedFeedIds.length === 1 ? 'blog' : 'blogs'}. Follow a few more, then tap Start reading when you’re ready.`
-          }
+          ${starterFollowSubcopy(state.followedFeedIds.length)}
         </p>
       </div>
 
@@ -8860,7 +8878,11 @@ appEl.addEventListener('click', async (e) => {
   if (trigger.closest('.reader-article') && action !== 'open-reader-image') {
     // Raw readerHtml has all app attributes stripped by the sanitizer; only
     // sanitizer-created image actions and app-owned UI regions may act here.
-    if (!trigger.closest('.reader-footer-nav, .reader-highlights, #reader-highlights-slot, .reader-resume-banner')) {
+    if (
+      !trigger.closest(
+        '.reader-contents-mobile, .reader-footer-nav, .reader-highlights, #reader-highlights-slot, .reader-resume-banner'
+      )
+    ) {
       return;
     }
   }
@@ -9085,10 +9107,17 @@ appEl.addEventListener('click', async (e) => {
     case 'jump-reader-heading': {
       const anchorId = trigger.getAttribute('data-anchor-id');
       const target = anchorId ? document.getElementById(anchorId) : null;
-      if (target) {
+      const scroller = document.getElementById('reader-scroll');
+      if (target && scroller) {
         target.setAttribute('tabindex', '-1');
+        const top =
+          target.getBoundingClientRect().top -
+          scroller.getBoundingClientRect().top +
+          scroller.scrollTop -
+          16;
+        scroller.scrollTo({ top: Math.max(0, top), behavior: scrollBehavior() });
         target.focus({ preventScroll: true });
-        target.scrollIntoView({ behavior: scrollBehavior(), block: 'start' });
+        updateReaderScrollState();
       }
       break;
     }
