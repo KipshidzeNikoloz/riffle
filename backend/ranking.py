@@ -655,6 +655,16 @@ def compose_deck(
     return _compose_for_you(state, articles, blog_map, safe_limit, now_ts)
 
 
+def _opml_dedupe_key(url: str) -> str:
+    try:
+        parsed = urlparse(url)
+    except ValueError:
+        return url
+    path = (parsed.path or "/").rstrip("/") or "/"
+    query = f"?{parsed.query}" if parsed.query else ""
+    return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}{path}{query}"
+
+
 def parse_opml(xml_str: str) -> list[dict[str, str]]:
     """Safely parse OPML XML without entity expansion or network access."""
     if not isinstance(xml_str, str) or not xml_str.strip():
@@ -692,9 +702,10 @@ def parse_opml(xml_str: str) -> list[dict[str, str]]:
                 html_url = attr_val
 
         valid_url = _safe_http_url(raw_url)
-        if not valid_url or valid_url in seen:
+        dedupe_key = _opml_dedupe_key(valid_url) if valid_url else ""
+        if not valid_url or dedupe_key in seen:
             continue
-        seen.add(valid_url)
+        seen.add(dedupe_key)
 
         entry: dict[str, str] = {
             "title": (title or "Imported Feed").strip(),

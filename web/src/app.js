@@ -61,6 +61,16 @@ const readerMount = document.getElementById('overlay-reader');
 const sheetMount = document.getElementById('overlay-sheet');
 const srAnnouncer = document.getElementById('sr-announcer');
 
+document.querySelector('.skip-link')?.addEventListener('click', (e) => {
+  const activeRoot = onboardingMount.hidden ? streamMount : onboardingMount;
+  const main = activeRoot.querySelector('main') || document.querySelector('main');
+  if (!(main instanceof HTMLElement)) return;
+  e.preventDefault();
+  main.setAttribute('tabindex', '-1');
+  main.focus({ preventScroll: true });
+  main.scrollIntoView({ block: 'start' });
+});
+
 const DEFAULT_TOPICS = [
   { id: 'indie-tech', label: 'Indie Tech' },
   { id: 'urbanism', label: 'Urbanism' },
@@ -1946,7 +1956,7 @@ async function switchStreamMode(nextMode) {
   pendingAnim = 'post-next';
 
   const cached = streamCache[nextMode];
-  if (isStreamCacheValid(cached)) {
+  if (isStreamCacheValid(cached) && Array.isArray(cached.deck) && cached.deck.length > 0) {
     deck = [...cached.deck];
     postIndex = Math.min(cached.postIndex || 0, Math.max(0, deck.length - 1));
     slideIndex = cached.slideIndex || 0;

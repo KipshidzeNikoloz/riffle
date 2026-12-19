@@ -286,6 +286,16 @@ def test_opml_rejects_doctype_entity_and_over_500_outlines():
     with pytest.raises(ValueError):
         ranking.parse_opml(build(501))
 
+    duplicate = (
+        '<?xml version="1.0"?><opml version="2.0"><body>'
+        '<outline type="rss" xmlUrl="https://example.org/feed.xml" title="A" />'
+        '<outline type="rss" xmlUrl="HTTPS://Example.org/feed.xml/" title="B" />'
+        "</body></opml>"
+    )
+    parsed_dupes = ranking.parse_opml(duplicate)
+    assert len(parsed_dupes) == 1
+    assert parsed_dupes[0]["feedUrl"] == "https://example.org/feed.xml"
+
 
 def test_ranking_mute_aliases_and_seen_fifo(monkeypatch):
     state = ranking.default_taste()
