@@ -4212,21 +4212,31 @@ function renderOnboarding() {
 const HERO_META_OPENER_RE = /^\s*(?:(?:hi|hello|hey)\s+(?:everyone|folks|friends|all|there)\b|sorry\s+(?:i\s+haven['’]?t\s+posted|for\s+the\s+(?:long\s+)?(?:delay|silence|absence))|it['’]?s\s+been\s+(?:a\s+while|a\s+long\s+time|months)\s+since|welcome\s+back\b|(?:quick|brief)\s+(?:housekeeping|update|announcement|note)\b|(?:author['’]?s?|editor['’]?s?)\s+note\b\s*(?:[:—–-]|\s+-)?|note\s+from\s+(?:the\s+)?author\b\s*(?:[:—–-])?|(?:update|updated|disclosure|correction)\s*[:—–-]|in\s+this\s+(?:post|article|essay)\s+i(?:'ll|\s+will|\s+want\s+to)\s+(?:discuss|talk|share|cover)|before\s+we\s+(?:begin|start|dive\s+in)|(?:cross[- ]?posted|originally\s+published)\s+(?:from|at|on)\b|(?:subscribe|support\s+me)\s+(?:to|on)\s+(?:my\s+)?(?:newsletter|patreon|substack))/i;
 
 function getHeroExcerptMax(card = null) {
-  if (typeof window === 'undefined') return 640;
+  if (typeof window === 'undefined') return 500;
   const vw = window.innerWidth || 420;
   const vh = window.innerHeight || 800;
-  let max = vw >= 1100 ? 720 : vw >= 600 ? 640 : vw <= 380 ? 520 : 580;
-  if (vh <= 700) max = Math.round(max * 0.82);
   const hasCover = Boolean(
     card &&
       card.heroImage &&
       !failedImageIds.has(card.id) &&
       proxiedMediaUrl(card.heroImage?.proxiedUrl || card.heroImage?.url)
   );
+  const hasCode = Boolean(
+    card?.heroArchetype === 'code-card' && card?.codePreviewSnippet?.code
+  );
+  let max;
   if (hasCover) {
-    max = Math.round(max * (vw <= 599 ? 0.6 : 0.78));
+    max = vw >= 1100 ? 500 : vw >= 600 ? 420 : 340;
+  } else {
+    max = vw >= 1100 ? 740 : vw >= 600 ? 600 : 480;
   }
-  return max;
+  if (hasCode) max = Math.round(max * 0.7);
+  if (vh <= 920) {
+    max = Math.round(max * Math.max(0.48, Math.min(1, (vh - 340) / 620)));
+  }
+  if (hasCover && vh <= 820) max = Math.round(max * 0.9);
+  if (vw < 600 && vh <= 720) max = Math.round(max * 0.82);
+  return Math.max(120, max);
 }
 
 function trimHeroExcerpt(raw, maxLength = 360) {
@@ -4282,13 +4292,15 @@ function heroExcerptFor(card) {
     return [trimHeroExcerpt(hook, Math.min(maxTotal, 560))].filter(Boolean);
   }
 
-  const firstBudget = Math.max(220, Math.min(360, Math.ceil(maxTotal / 2)));
+  const firstBudget = Math.max(80, Math.min(360, Math.round(maxTotal * 0.58)));
   const first = trimHeroExcerpt(paragraphs[0], firstBudget);
   const result = [first].filter(Boolean);
   if (paragraphs[1]) {
-    const secondBudget = Math.max(220, maxTotal - first.length);
-    const second = trimHeroExcerpt(paragraphs[1], secondBudget);
-    if (second) result.push(second);
+    const secondBudget = maxTotal - first.length;
+    if (secondBudget >= 80) {
+      const second = trimHeroExcerpt(paragraphs[1], secondBudget);
+      if (second) result.push(second);
+    }
   }
   return result;
 }
@@ -4301,6 +4313,26 @@ function renderHeroExcerptHtml(card) {
       ${paragraphs.map((p) => `<p class="hero-excerpt-p">${esc(p)}</p>`).join('')}
     </div>
   `;
+}
+
+function heroCodePreviewFor(card) {
+  if (!(card?.heroArchetype === 'code-card') || !card.codePreviewSnippet?.code) return '';
+  const vw = typeof window !== 'undefined' ? window.innerWidth || 420 : 420;
+  const vh = typeof window !== 'undefined' ? window.innerHeight || 800 : 800;
+  const contentWidth = Math.max(240, Math.min(vw - (vw < 600 ? 36 : vw < 1100 ? 48 : 56), 704));
+  const charsPerLine = Math.max(28, Math.floor(contentWidth / 7.6));
+  const maxLines = vh <= 700 ? 3 : vh <= 820 ? 4 : vh <= 920 ? 5 : 6;
+  const rawLines = String(card.codePreviewSnippet.code).split('\n');
+  const clipped = rawLines.map((line) => {
+    const units = Array.from(line);
+    return units.length > charsPerLine
+      ? `${units.slice(0, charsPerLine - 1).join('')}…`
+      : line;
+  });
+  if (clipped.length > maxLines) {
+    return [...clipped.slice(0, maxLines - 1), '…'].join('\n');
+  }
+  return clipped.join('\n');
 }
 
 function renderHeroSlide(card, blog) {
@@ -4327,15 +4359,15 @@ function renderHeroSlide(card, blog) {
     `
     : '';
 
-  const codeHtml =
-    card.heroArchetype === 'code-card' && card.codePreviewSnippet?.code
-      ? `
+  const codeSnippet = heroCodePreviewFor(card);
+  const codeHtml = codeSnippet
+    ? `
         <div class="code-preview-box">
           <div class="code-preview-lang">${esc(card.codePreviewSnippet?.language || 'code')}</div>
-          <pre>${esc(card.codePreviewSnippet.code)}</pre>
+          <pre>${esc(codeSnippet)}</pre>
         </div>
       `
-      : '';
+    : '';
 
   return `
     <div class="hero-layout is-f-card">
@@ -4376,12 +4408,22 @@ function renderSlideBlocks(blocks, isTechnical) {
       }
       if (block.type === 'list') {
         const tag = block.ordered ? 'ol' : 'ul';
+        const startNum = Number(block.start);
+        const startAttr =
+          tag === 'ol' && Number.isInteger(startNum) && startNum > 1
+            ? ` start="${Math.min(999999, startNum)}"`
+            : '';
         const itemsHtml = (block.items || []).map((item) => `<li>${esc(item)}</li>`).join('');
-        return `<${tag} class="slide-list ${isTechnical ? 'is-technical' : ''}">${itemsHtml}</${tag}>`;
+        return `<${tag}${startAttr} class="slide-list ${isTechnical ? 'is-technical' : ''}">${itemsHtml}</${tag}>`;
       }
       if (block.type === 'image') {
         const imgSrc = proxiedMediaUrl(block.proxiedUrl || block.url);
         if (!imgSrc) return '';
+        const compactHeight = Number(block.compactHeight);
+        const imgStyle =
+          Number.isFinite(compactHeight) && compactHeight > 0
+            ? ` style="height: ${Math.max(60, Math.min(220, Math.round(compactHeight)))}px"`
+            : '';
         return `
           <figure class="slide-figure">
             <img
@@ -4389,7 +4431,7 @@ function renderSlideBlocks(blocks, isTechnical) {
               alt="${esc(block.alt || block.caption || '')}"
               loading="lazy"
               decoding="async"
-              referrerpolicy="no-referrer"
+              referrerpolicy="no-referrer"${imgStyle}
             />
             ${block.caption ? `<figcaption>${esc(block.caption)}</figcaption>` : ''}
           </figure>
@@ -6964,14 +7006,14 @@ window.addEventListener('popstate', async () => {
     return;
   }
   if (isModalOpen() || aaPopoverOpen) {
-    const closingAaWhileModalOpen = aaPopoverOpen && isModalOpen();
+    const hadSubmodal = Boolean(aaPopoverOpen || readerMoreOpen || readerLightbox);
     suppressHistoryBackOnClose = true;
     try {
       closeActiveModal();
     } finally {
       suppressHistoryBackOnClose = false;
     }
-    if (closingAaWhileModalOpen) {
+    if (hadSubmodal) {
       const remainingLayer = layerForOpenModal();
       if (remainingLayer) {
         try {
@@ -7026,13 +7068,18 @@ window.addEventListener('online', async () => {
 
 document.addEventListener('keydown', (e) => {
   if (e.key !== 'Tab' || !isModalOpen()) return;
-  const activeRoot = sheetMount.innerHTML.trim() ? sheetMount : readerMount;
-  const dialog = activeRoot.querySelector('[role="dialog"]');
+  let dialog = null;
+  if (sheetMount.innerHTML.trim()) dialog = sheetMount.querySelector('[role="dialog"]');
+  if (!dialog && readerLightbox) dialog = readerMount.querySelector('.reader-lightbox');
+  if (!dialog) {
+    dialog =
+      readerMount.querySelector('[role="dialog"]') || sheetMount.querySelector('[role="dialog"]');
+  }
   if (!dialog) return;
 
   const focusables = Array.from(
     dialog.querySelectorAll(
-      'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), [tabindex]:not([tabindex="-1"])'
+      'button:not([disabled]):not([tabindex="-1"]), [href]:not([tabindex="-1"]), input:not([disabled]):not([tabindex="-1"]), textarea:not([disabled]), select:not([disabled]), summary, [contenteditable="true"], [contenteditable=""], [tabindex]:not([tabindex="-1"])'
     )
   ).filter((el) => el.offsetParent !== null || el === document.activeElement);
 
@@ -7040,6 +7087,11 @@ document.addEventListener('keydown', (e) => {
   const first = focusables[0];
   const last = focusables[focusables.length - 1];
 
+  if (!dialog.contains(document.activeElement)) {
+    e.preventDefault();
+    (e.shiftKey ? last : first).focus();
+    return;
+  }
   if (e.shiftKey && document.activeElement === first) {
     e.preventDefault();
     last.focus();
@@ -7047,6 +7099,24 @@ document.addEventListener('keydown', (e) => {
     e.preventDefault();
     first.focus();
   }
+});
+
+document.addEventListener('keydown', (e) => {
+  if (!readerMoreOpen || !readerState) return;
+  if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(e.key)) return;
+  const menu = readerMount.querySelector('.reader-action-popover');
+  if (!menu) return;
+  const items = Array.from(menu.querySelectorAll('button:not([disabled])')).filter(
+    (el) => el.offsetParent !== null || el === document.activeElement
+  );
+  if (items.length === 0) return;
+  e.preventDefault();
+  let idx = items.indexOf(document.activeElement);
+  if (e.key === 'Home') idx = 0;
+  else if (e.key === 'End') idx = items.length - 1;
+  else if (idx < 0) idx = e.key === 'ArrowDown' ? 0 : items.length - 1;
+  else idx = (idx + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
+  items[idx].focus({ preventScroll: true });
 });
 
 appEl.addEventListener('click', async (e) => {
@@ -7062,6 +7132,10 @@ appEl.addEventListener('click', async (e) => {
     if (inMenu || (!isToggle && (!trigger || !trigger.closest('[data-action="toggle-reader-more"]')))) {
       readerMoreOpen = false;
       patchReaderMorePopover();
+      if (inMenu) {
+        const moreBtn = readerMount.querySelector('[data-action="toggle-reader-more"]');
+        if (moreBtn instanceof HTMLElement) moreBtn.focus({ preventScroll: true });
+      }
     }
   }
   if (!trigger) return;
@@ -7512,8 +7586,9 @@ appEl.addEventListener('click', async (e) => {
       requestAnimationFrame(() => {
         const input = document.getElementById('reader-note-input');
         if (input instanceof HTMLTextAreaElement) {
-          input.focus({ preventScroll: true });
+          input.focus();
           input.setSelectionRange(input.value.length, input.value.length);
+          input.scrollIntoView({ block: 'nearest', behavior: scrollBehavior() });
         }
       });
       break;

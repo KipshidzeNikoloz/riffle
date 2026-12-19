@@ -73,7 +73,10 @@ function estimateBlockHeight(block, metrics, viewportHeight) {
       return estimateCodeHeight(block.code, metrics);
     }
     case 'image': {
-      const imgH = Math.min(220, Math.max(140, effectiveVp * 0.24));
+      const compact = Number(block.compactHeight);
+      const imgH = Number.isFinite(compact) && compact > 0
+        ? Math.max(60, Math.min(220, compact))
+        : Math.min(220, Math.max(140, effectiveVp * 0.24));
       return imgH + (block.caption ? 34 : 0) + 6;
     }
     case 'list': {
@@ -92,7 +95,48 @@ function estimateBlockHeight(block, metrics, viewportHeight) {
   }
 }
 
-// Slice text into chunks that fit `fits`, preferring sentence then word boundaries.
+function splitGraphemes(text) {
+  const str = String(text ?? '');
+  if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+    try {
+      return Array.from(new Intl.Segmenter(undefined, { granularity: 'grapheme' }).segment(str), (entry) => entry.segment);
+    } catch {}
+  }
+  return Array.from(str);
+}
+
+const SENTENCE_ABBREVIATIONS = new Set([
+  'mr', 'mrs', 'ms', 'dr', 'prof', 'sr', 'jr', 'st', 'vs', 'etc', 'fig', 'no',
+  'dept', 'approx', 'inc', 'ltd', 'co', 'e.g', 'i.e'
+]);
+
+function splitSentenceText(text) {
+  const value = String(text || '');
+  const sentences = [];
+  let start = 0;
+  const boundaryRe = /[.!?]+["'”’)\]]*\s+/g;
+  let match;
+  while ((match = boundaryRe.exec(value)) !== null) {
+    const dotPos = match.index;
+    const before = value.slice(Math.max(0, dotPos - 12), dotPos + 1).toLowerCase();
+    const abbrevMatch = before.match(/([a-z]+)\.$/);
+    const endsWithInitialSeries = /(?:[a-z]\.){2,}$/.test(before);
+    if (
+      (abbrevMatch && SENTENCE_ABBREVIATIONS.has(abbrevMatch[1])) ||
+      endsWithInitialSeries
+    ) {
+      continue;
+    }
+    const end = match.index + match[0].length;
+    const piece = value.slice(start, end).trim();
+    if (piece) sentences.push(piece);
+    start = end;
+  }
+  const tail = value.slice(start).trim();
+  if (tail) sentences.push(tail);
+  return sentences;
+}
+
 function sliceTextToFit(text, fits) {
   const cleaned = String(text || '').trim();
   if (!cleaned) return [];
@@ -105,29 +149,28 @@ function sliceTextToFit(text, fits) {
     guard += 1;
     if (fits(remaining)) {
       chunks.push(remaining);
-      remaining = '';
       break;
     }
+    const units = splitGraphemes(remaining);
+    if (units.length === 0) break;
     let lo = 1;
-    let hi = remaining.length;
-    let best = 0;
+    let hi = units.length;
+    let bestUnits = 0;
     while (lo <= hi) {
       const mid = (lo + hi) >> 1;
-      if (fits(remaining.slice(0, mid))) {
-        best = mid;
+      if (fits(units.slice(0, mid).join(''))) {
+        bestUnits = mid;
         lo = mid + 1;
       } else {
         hi = mid - 1;
       }
     }
-    if (best <= 0) best = Math.min(remaining.length, 1);
-    let cut = best;
-    const windowText = remaining.slice(0, best);
-    const minCut = Math.max(1, Math.floor(best * 0.5));
-
+    if (bestUnits <= 0) bestUnits = 1;
+    let cut = bestUnits;
+    const minUnits = Math.max(1, Math.floor(bestUnits * 0.5));
     let sentenceCut = -1;
-    for (let i = windowText.length - 1; i >= minCut; i -= 1) {
-      if (/[.!?]/.test(windowText[i])) {
+    for (let i = bestUnits - 1; i >= minUnits; i -= 1) {
+      if (/[.!?]/.test(units[i])) {
         sentenceCut = i + 1;
         break;
       }
@@ -136,18 +179,17 @@ function sliceTextToFit(text, fits) {
       cut = sentenceCut;
     } else {
       let wordCut = -1;
-      for (let i = windowText.length - 1; i >= minCut; i -= 1) {
-        if (/\s/.test(windowText[i])) {
+      for (let i = bestUnits - 1; i >= minUnits; i -= 1) {
+        if (/^\s+$/.test(units[i])) {
           wordCut = i;
           break;
         }
       }
       if (wordCut > 0) cut = wordCut;
     }
-
-    const piece = remaining.slice(0, cut).trim();
-    chunks.push(piece || remaining.slice(0, cut));
-    remaining = remaining.slice(cut).replace(/^\s+/, '');
+    const piece = units.slice(0, cut).join('').trim();
+    chunks.push(piece || units.slice(0, cut).join(''));
+    remaining = units.slice(cut).join('').replace(/^\s+/, '');
   }
   if (remaining) chunks.push(remaining.trim());
   return chunks.filter(Boolean);
@@ -160,7 +202,7 @@ function splitLongTextBlock(block, metrics, limit, viewportHeight) {
 
   const fitLimit = limit * 0.98;
   const fits = (t) => estimateBlockHeight({ ...block, text: t }, metrics, viewportHeight) <= fitLimit;
-  const sentences = text.split(/(?<=[.!?])\s+/).filter(Boolean);
+  const sentences = splitSentenceText(text);
 
   const chunks = [];
   let acc = '';
@@ -220,7 +262,15 @@ function splitLongList(block, metrics, limit, viewportHeight) {
     }
   }
   if (acc.length > 0) chunks.push(acc);
-  return chunks.map((items) => ({ ...block, items }));
+  const baseStart =
+    Number.isInteger(Number(block.start)) && Number(block.start) > 0 ? Number(block.start) : 1;
+  let itemOffset = 0;
+  return chunks.map((items) => {
+    const out = { ...block, items };
+    if (block.ordered || block.start != null) out.start = baseStart + itemOffset;
+    itemOffset += items.length;
+    return out;
+  });
 }
 
 function splitLongCode(block, metrics, limit, viewportHeight) {
@@ -238,11 +288,21 @@ function splitLongCode(block, metrics, limit, viewportHeight) {
     if (estimateCodeHeight(rawLine, metrics) <= maxHeight) {
       lines.push(rawLine);
     } else {
-      const line = String(rawLine);
-      for (let i = 0; i < line.length; i += maxLineChars) {
-        lines.push(line.slice(i, i + maxLineChars));
+      const lineUnits = splitGraphemes(String(rawLine));
+      let current = '';
+      let currentUnits = 0;
+      for (const unit of lineUnits) {
+        const unitLen = unit.length;
+        if (current && currentUnits + unitLen > maxLineChars) {
+          lines.push(current);
+          current = '';
+          currentUnits = 0;
+        }
+        current += unit;
+        currentUnits += unitLen;
       }
-      if (line.length === 0) lines.push('');
+      if (current) lines.push(current);
+      if (lineUnits.length === 0) lines.push('');
     }
   }
 
@@ -286,18 +346,31 @@ function normalizeBlocks(blocks, metrics, budget, viewportHeight) {
     if (!block || typeof block !== 'object') continue;
 
     if (block.type === 'heading') {
-      out.push(block);
       const next = blocks[i + 1];
+      const headingHeight = estimateBlockHeight(block, metrics, viewportHeight);
+      const nextHeight = next ? estimateBlockHeight(next, metrics, viewportHeight) : 0;
       if (next && SPLITTABLE_TYPES.has(next.type)) {
-        const headingHeight = estimateBlockHeight(block, metrics, viewportHeight);
-        const nextHeight = estimateBlockHeight(next, metrics, viewportHeight);
+        out.push(block);
         if (headingHeight + BLOCK_GAP + nextHeight > budget) {
           // Keep the heading with its first content chunk instead of orphaning it.
           const reducedLimit = Math.max(80, budget - headingHeight - BLOCK_GAP);
           out.push(...splitBlockToFit(next, metrics, reducedLimit, viewportHeight));
           i += 1;
         }
+        continue;
       }
+      if (next && next.type === 'image' && headingHeight + BLOCK_GAP + nextHeight > budget) {
+        const available = budget - headingHeight - BLOCK_GAP;
+        const captionHeight = next.caption ? 34 : 0;
+        const compactHeight = Math.min(220, Math.floor(available - captionHeight - 6));
+        out.push(block, {
+          ...next,
+          compactHeight: Math.max(60, compactHeight)
+        });
+        i += 1;
+        continue;
+      }
+      out.push(block);
       continue;
     }
 
@@ -414,7 +487,11 @@ export function paginateArticle(
 
   const blocks = Array.isArray(article.blocks) ? article.blocks : [];
   if (blocks.length === 0 && Array.isArray(article.slides) && article.slides.length > 0) {
-    return article.slides.map((s, idx) => ({ ...s, index: s.index ?? idx + 1 }));
+    const slides = article.slides.map((s, idx) => ({ ...s, index: s.index ?? idx + 1 }));
+    if (!slides.some((s) => s && s.kind === 'outtro')) {
+      slides.push({ index: slides.length + 1, kind: 'outtro', blocks: [] });
+    }
+    return slides;
   }
 
   const metrics = getMetrics(fontSize, viewportWidth, contentWidth);
