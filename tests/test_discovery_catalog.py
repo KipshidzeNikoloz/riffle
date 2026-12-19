@@ -42,7 +42,9 @@ def test_discovery_parses_alternate_links_filters_unsafe_and_handles_errors(monk
                     '<html><head>'
                     '<link rel="alt" href="/ignored.xml" type="application/rss+xml">'
                     '<link rel="alternate" type="application/rss+xml" href="/feed.xml" title="Main Feed">'
-                    '<link rel="alternate" type="application/atom+xml" href="https://allowed.example/atom.xml">'
+                    '<link rel="alternate" type="application/atom+xml" href="https://allowed.example/atom.xml" title="Atom 1.0">'
+                    '<link rel="alternate" type="application/json" href="/wp-json/wp/v2/pages/1">'
+                    '<link rel="alternate" type="application/feed+json" href="/feed.json" title="JSON Feed">'
                     '<link rel="alternate" type="application/rss+xml" href="http://127.0.0.1/secret.xml">'
                     '<link rel="alternate" type="text/css" href="/style.css">'
                     '</head></html>'
@@ -76,10 +78,14 @@ def test_discovery_parses_alternate_links_filters_unsafe_and_handles_errors(monk
     assert [c["feedUrl"] for c in site["candidates"]] == [
         "https://allowed.example/feed.xml",
         "https://allowed.example/atom.xml",
+        "https://allowed.example/feed.json",
     ]
     assert site["candidates"][0]["title"] == "Main Feed"
+    assert site["candidates"][1]["title"] == ""
+    assert site["candidates"][2]["type"] == "application/feed+json"
 
     assert run("/redirect")["candidates"][0]["feedUrl"] == "https://allowed.example/feed.xml"
+    assert all("wp-json" not in c["feedUrl"] for c in site["candidates"])
     direct = run("/feed.xml")
     assert direct["candidates"][0]["feedUrl"] == "https://allowed.example/feed.xml"
     assert direct["candidates"][0]["type"] == "application/rss+xml"
