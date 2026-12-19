@@ -15,7 +15,11 @@ def test_config_default_data_dir_is_repo_relative():
         assert config.DB_PATH == config.DATA_DIR / "riffle.db"
 
 
-def test_ssrf_url_guard_blocks_private_and_non_http():
+def test_ssrf_url_guard_blocks_private_and_non_http(monkeypatch):
+    def public_resolver(host, *args, **kwargs):
+        return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", ("93.184.216.34", 0))]
+
+    monkeypatch.setattr(config, "_resolve_host", public_resolver)
     assert config.is_safe_public_url("https://solar.lowtechmagazine.com/feeds/all-en.atom.xml") is True
     assert config.is_safe_public_url("http://127.0.0.1:8768/secret") is False
     assert config.is_safe_public_url("http://localhost/admin") is False
@@ -358,7 +362,7 @@ def test_worker_sync_stores_and_re_extracts_short_rows_but_skips_full_rows(tmp_p
     assert result["articlesUpserted"] == 12
     stored = database.get_articles_by_feed(feed_id, 100)
     assert len(stored) == 12
-    assert database.has_full_article(feed_id, "https://example.org/post-0", min_words=150) in (True, False)
+    assert database.has_full_article(feed_id, "https://example.org/post-0", min_words=150) is True
     assert database.has_stored_article(feed_id, "https://example.org/post-0") is True
 
     # Pre-store a short (<150 word) article; a later sync must not re-extract/re-count it.

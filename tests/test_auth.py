@@ -198,4 +198,4 @@ def test_multi_user_isolation_and_password_change(tmp_path, monkeypatch):
         # Admin can delete bob, but cannot delete themselves.
         assert client.request("DELETE", f"/api/users/{bob['id']}", headers={**headers, "Content-Type": "application/json"}).status_code == 200
         assert client.request("DELETE", "/api/users/1", headers={**headers, "Content-Type": "application/json"}).status_code == 400
-        assert feed["id"]
+        assert database.get_user(bob["id"]) is None

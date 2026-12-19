@@ -133,6 +133,7 @@ def test_api_bootstrap_deck_following_blog_and_opml(tmp_path, monkeypatch):
         assert any(i["id"] == first_art["id"] for i in saved["items"])
 
         # OPML export + import (verifies imported feed enters feeds table)
+        monkeypatch.setattr(app_mod.config, "is_safe_public_url", lambda url: url.startswith("https://"))
         exp = client.get("/api/opml/export")
         assert exp.status_code == 200
         assert "<opml" in exp.text

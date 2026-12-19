@@ -12,6 +12,10 @@ __pycache__/
 *.py[cod]
 .pytest_cache/
 .playwright-mcp/
+local-notes/
+AGENTS.md
+REVIEW.md
+.github/
 .venv/
 venv/
 docs/
