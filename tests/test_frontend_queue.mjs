@@ -176,4 +176,33 @@ for (const status of [401, 403, 429]) {
   assert.deepEqual(JSON.parse(localStorage.getItem(TASTE_QUEUE_KEY)), []);
 }
 
+// PUT /api/taste drops fields the server derives from events; empty patches make no request.
+{
+  resetStorage();
+  let calls = 0;
+  let sentBody = null;
+  globalThis.fetch = async (url, options) => {
+    calls += 1;
+    sentBody = JSON.parse(options.body);
+    return jsonResponse(200, { ok: true, taste: { theme: 'dark' } });
+  };
+  const noop = await api.putTaste({ likedIds: ['a1'], savedIds: ['a2'] });
+  assert.equal(noop.ok, true);
+  assert.equal(calls, 0);
+  await api.putTaste({ theme: 'dark', likedIds: ['a1'], savedIds: ['a2'] });
+  assert.equal(calls, 1);
+  assert.deepEqual(sentBody, { theme: 'dark' });
+}
+
+// Pending offline highlight queue counts as unsynced local state.
+{
+  resetStorage();
+  assert.equal(api.hasPendingOfflineChanges(), false);
+  localStorage.setItem(
+    api.PENDING_HIGHLIGHTS_KEY,
+    JSON.stringify([{ tempId: 'p1', articleId: 'a1', quote: 'Offline quote.' }])
+  );
+  assert.equal(api.hasPendingOfflineChanges(), true);
+}
+
 console.log('frontend queue tests passed');

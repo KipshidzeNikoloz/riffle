@@ -20,6 +20,7 @@ import {
   flushPendingEvents,
   flushOfflineTaste,
   hasPendingOfflineChanges,
+  PENDING_HIGHLIGHTS_KEY,
   searchArticles,
   searchFeeds,
   getFeed,
@@ -175,7 +176,7 @@ const streamCache = {
 let deck = [];
 let blogRelatedBlogs = [];
 let starterBlogs = [];
-let deckLoading = false;
+let deckLoading = true;
 let deckError = '';
 let isOffline = false;
 let postIndex = 0;
@@ -192,7 +193,7 @@ let endOfDeckFetchInFlight = false;
 // Auth state
 const AUTH_USER_CACHE_KEY = 'riffle_auth_user_v1';
 const LAST_USER_ID_KEY = 'riffle_last_user_id_v1';
-let authState = { checked: false, needsSetup: false, user: null };
+let authState = { checked: false, needsSetup: false, setupTokenRequired: false, user: null };
 let authView = null; // 'setup' | 'login' | null
 let authError = '';
 let authBusy = false;
@@ -219,7 +220,6 @@ function writeLastUserId(userId) {
 // Overlays
 let readerState = null; // { articleId, resumeAnchorId, openedAt, loading, restoreRatio, restored }
 const READER_POSITIONS_KEY = 'riffle_reader_positions_v1';
-const PENDING_HIGHLIGHTS_KEY = 'riffle_pending_highlights_v1';
 const READER_POSITIONS_MAX = 200;
 let readerPositionSaveTimer = null;
 let aaPopoverOpen = false;
@@ -247,7 +247,6 @@ let creatorProfile = null;
 let creatorRelatedBlogs = [];
 let creatorArchive = [];
 let creatorArchiveCursor = null;
-let creatorProfileLoading = false;
 let creatorProfileError = '';
 let creatorArchiveLoading = false;
 let creatorArchiveError = '';
@@ -255,11 +254,14 @@ let creatorProfileToken = 0;
 let blogDeckCursor = null;
 let blogDeckLoadingMore = false;
 let tuneFeeds = [];
+let tuneAllFeeds = [];
 let tuneFeedsLoading = false;
 let tuneFeedsError = '';
 let discoverCandidates = [];
 let discoverCandidateIndex = 0;
+let discoverSiteUrl = '';
 let backfillRunsByFeed = new Map();
+let backfillTrackedFeedIds = new Set();
 let backfillPollTimer = null;
 let backfillRunsToken = 0;
 let tuneUsers = [];
@@ -282,6 +284,7 @@ let moreSheetArticleId = null;
 let searchOpen = false;
 let searchQuery = '';
 let searchResults = [];
+let searchArticleOffset = 0;
 let searchBlogResults = [];
 let searchBlogsError = '';
 let searchLoading = false;
@@ -291,9 +294,12 @@ let searchOffline = false;
 let searchError = '';
 let searchDebounceTimer = null;
 let searchRequestToken = 0;
+let searchArticleAppendToken = 0;
+let searchBlogAppendToken = 0;
 let searchBlogsHasMore = false;
 let searchBlogsLoadingMore = false;
 let browseOpen = false;
+let accountOpen = false;
 let browseFeeds = [];
 let browseFeedsLoading = false;
 let browseFeedsError = '';
@@ -330,7 +336,6 @@ let continueShelfToken = 0;
 let historyShelfToken = 0;
 let statusPollToken = 0;
 
-const GESTURE_CUE_KEY = 'riffle_gesture_cue_dismissed_v1';
 const INSECURE_NOTICE_KEY = 'riffle_insecure_notice_dismissed_v1';
 let insecureNoticeDismissed = (() => {
   try {
@@ -356,14 +361,6 @@ function renderInsecureNoticeHtml() {
     </div>
   `;
 }
-let gestureCueDismissed = (() => {
-  try {
-    return localStorage.getItem(GESTURE_CUE_KEY) === '1';
-  } catch {
-    return false;
-  }
-})();
-
 let toastTimer = null;
 let undoHandler = null;
 let lastFocusedEl = null;
@@ -381,16 +378,46 @@ function esc(str = '') {
     .replace(/'/g, '&#39;');
 }
 
+function isPrivateHostName(hostname) {
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+    return true;
+  }
+  if (
+    host === '::1' ||
+    host === '0:0:0:0:0:0:0:1' ||
+    (host.includes(':') &&
+      (host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80:')))
+  ) {
+    return true;
+  }
+  const parts = host.split('.');
+  if (parts.length === 4 && parts.every((part) => /^\d{1,3}$/.test(part))) {
+    const [a, b] = parts.map(Number);
+    if ([a, b].some((part) => part > 255)) return false;
+    return (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127)
+    );
+  }
+  return false;
+}
+
 function safeHttpUrl(raw) {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return parsed.href;
-    }
-    return null;
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (isPrivateHostName(parsed.hostname)) return null;
+    return parsed.href;
   } catch {
     return null;
   }
@@ -947,7 +974,8 @@ function isModalOpen() {
       tuneDrawerOpen ||
       moreSheetArticleId ||
       searchOpen ||
-      browseOpen
+      browseOpen ||
+      accountOpen
   );
 }
 
@@ -1003,7 +1031,7 @@ const FOCUS_ID_ATTRS = [
   'aria-label'
 ];
 
-const OVERLAY_HISTORY_LAYERS = new Set(['reader', 'saved', 'tune', 'more', 'search', 'creator', 'browse']);
+const OVERLAY_HISTORY_LAYERS = new Set(['reader', 'saved', 'tune', 'more', 'search', 'creator', 'browse', 'account']);
 
 function describeFocusContainer(el) {
   for (const selector of FOCUS_CONTAINER_SELECTORS) {
@@ -1082,6 +1110,8 @@ function layerForOpenModal() {
   if (savedShelfOpen) return 'saved';
   if (tuneDrawerOpen) return 'tune';
   if (browseOpen) return 'browse';
+  if (accountOpen) return 'account';
+  if (creatorFeedId) return 'creator';
   if (readerState) return 'reader';
   return null;
 }
@@ -1121,11 +1151,13 @@ function updateLayerUrl(url) {
 
 function syncDocumentTitle() {
   let title = 'Riffle';
-  if (readerState) {
+  if (creatorFeedId) {
+    title = creatorProfile?.title ? `${creatorProfile.title} · Riffle` : 'Creator · Riffle';
+  } else if (readerState) {
     const article = articleById.get(readerState.articleId);
     title = article?.title ? `${article.title} · Riffle` : 'Reader · Riffle';
-  } else if (creatorFeedId) {
-    title = creatorProfile?.title ? `${creatorProfile.title} · Riffle` : 'Creator · Riffle';
+  } else if (accountOpen) {
+    title = 'Account · Riffle';
   } else if (savedShelfOpen) {
     title = `${SAVED_VIEW_LABELS[savedView] || 'Saved'} · Riffle`;
   } else if (scopedBlogId) {
@@ -1872,7 +1904,7 @@ async function goNextPost({ skipDwellSignal = false } = {}) {
           if (hasNewCards) {
             showToast('Fresh posts loaded');
             const next = currentCard();
-            announce(next ? `Fresh posts loaded. ${next.title}` : 'Fresh posts loaded');
+            if (next) announce(`Post ${postIndex + 1} of ${deck.length}: ${next.title}`);
           } else {
             showToast('Wrapped to top of your stream');
             const next = currentCard();
@@ -1941,8 +1973,6 @@ function goPrevPost() {
 function announceEndOfCarouselHint(card) {
   const blog = resolveBlogForArticle(card);
   const blogTitle = blog?.title || 'this blog';
-  const msg = `End of post. Use More from ${blogTitle} or swipe past the end for more.`;
-  announce(msg);
   showToast(`Use "More from ${blogTitle}" or swipe past the end`);
 }
 
@@ -1986,20 +2016,17 @@ async function enterBlogStream(blogId, { avoidArticleId = null, replaceHistory =
     tuneDrawerOpen ||
     moreSheetArticleId ||
     searchOpen ||
-    browseOpen
+    browseOpen ||
+    accountOpen
   ) {
-    if (readerState) captureCurrentReaderPosition();
-    clearTimeout(readerPositionSaveTimer);
-    readerPositionSaveTimer = null;
-    readerState = null;
-    aaPopoverOpen = false;
+    if (readerState) closeReaderState();
     savedShelfOpen = false;
     if (creatorFeedId) clearCreatorProfileState();
-    tuneDrawerOpen = false;
+    if (tuneDrawerOpen) closeTuneDrawerState();
     moreSheetArticleId = null;
     searchOpen = false;
     browseOpen = false;
-    renderReader();
+    accountOpen = false;
     renderSheet();
     syncBackgroundInert();
   }
@@ -2170,10 +2197,21 @@ function getReaderPositionRatio(articleId) {
 function persistReaderPosition(articleId, ratio) {
   if (!articleId || !Number.isFinite(ratio)) return;
   const positions = loadReaderPositions();
-  positions[articleId] = {
-    ratio: Number(Math.max(0, Math.min(1, ratio)).toFixed(4)),
-    updatedAt: Date.now()
-  };
+  const clamped = Math.max(0, Math.min(1, ratio));
+  if (clamped <= 0.02 || clamped >= 0.98) {
+    delete positions[articleId];
+  } else {
+    const article = articleById.get(articleId);
+    const blog = article ? resolveBlogForArticle(article) : null;
+    positions[articleId] = {
+      ratio: Number(clamped.toFixed(4)),
+      updatedAt: Date.now(),
+      title: article?.title || '',
+      canonicalUrl: article?.canonicalUrl || '',
+      feedTitle: blog?.title || article?.feedTitle || '',
+      feedDomain: blog?.domain || article?.feedDomain || ''
+    };
+  }
   const keys = Object.keys(positions);
   if (keys.length > READER_POSITIONS_MAX) {
     keys
@@ -2194,7 +2232,11 @@ function captureCurrentReaderPosition() {
   persistReaderPosition(readerState.articleId, scroller.scrollTop / maxScroll);
 }
 
-async function openReaderFor(article, resumeAnchorId = null, { replaceHistory = false } = {}) {
+async function openReaderFor(
+  article,
+  resumeAnchorId = null,
+  { replaceHistory = false, returnToSearchQuery = null } = {}
+) {
   if (!article) return;
   if (readerState && readerState.articleId !== article.id) {
     captureCurrentReaderPosition();
@@ -2210,7 +2252,8 @@ async function openReaderFor(article, resumeAnchorId = null, { replaceHistory = 
     openedAt: performance.now(),
     loading: needsFetch,
     restoreRatio: resumeAnchorId ? null : getReaderPositionRatio(article.id),
-    restored: false
+    restored: false,
+    returnToSearchQuery: returnToSearchQuery || null
   };
   readerNoteEditingId = null;
   readerHighlights = [];
@@ -2240,6 +2283,12 @@ async function openReaderFor(article, resumeAnchorId = null, { replaceHistory = 
     } finally {
       if (readerState?.articleId === article.id) {
         const focusDesc = captureFocusDescriptor();
+        const fallbackScroller = document.getElementById('reader-scroll');
+        if (fallbackScroller && !readerState.resumeAnchorId) {
+          const fallbackMax = Math.max(1, fallbackScroller.scrollHeight - fallbackScroller.clientHeight);
+          const fallbackRatio = fallbackScroller.scrollTop / fallbackMax;
+          if (fallbackRatio > 0.005) readerState.restoreRatio = fallbackRatio;
+        }
         readerState.loading = false;
         renderReader();
         if (focusDesc) {
@@ -2257,6 +2306,7 @@ function closeTuneDrawerState() {
   tuneDrawerOpen = false;
   tuneOpenToken += 1;
   backfillRunsToken += 1;
+  backfillTrackedFeedIds = new Set();
   clearTimeout(backfillPollTimer);
   backfillPollTimer = null;
   stopStatusPolling();
@@ -2266,6 +2316,26 @@ function closeTuneDrawerState() {
   refreshInProgress = false;
   refreshStartedAt = 0;
   pollObservedSyncing = false;
+}
+
+function closeReaderState() {
+  if (!readerState) return null;
+  const returnQuery = readerState.returnToSearchQuery || '';
+  captureCurrentReaderPosition();
+  clearTimeout(readerPositionSaveTimer);
+  readerPositionSaveTimer = null;
+  readerState = null;
+  aaPopoverOpen = false;
+  readerMoreOpen = false;
+  readerLightbox = null;
+  readerHeadings = [];
+  readerHighlights = [];
+  readerHighlightsError = '';
+  readerHighlightsToken += 1;
+  pendingHighlightSelection = null;
+  hideHighlightSelectionBar();
+  renderReader();
+  return returnQuery;
 }
 
 function closeActiveModal() {
@@ -2310,18 +2380,14 @@ function closeActiveModal() {
   } else if (browseOpen) {
     browseOpen = false;
     renderSheet();
+  } else if (accountOpen) {
+    accountOpen = false;
+    renderSheet();
   } else if (readerState) {
-    captureCurrentReaderPosition();
-    clearTimeout(readerPositionSaveTimer);
-    readerPositionSaveTimer = null;
-    readerState = null;
-    readerHeadings = [];
-    readerHighlights = [];
-    readerHighlightsError = '';
-    readerHighlightsToken += 1;
-    pendingHighlightSelection = null;
-    hideHighlightSelectionBar();
-    renderReader();
+    const returnQuery = closeReaderState();
+    if (returnQuery) {
+      openSearchSheet(returnQuery);
+    }
   }
   syncBackgroundInert();
   restoreFocusAfterModal();
@@ -2423,39 +2489,76 @@ function formatBackfillStatus(run) {
   return '';
 }
 
+function updateBackfillStatusElement(el, run) {
+  const text = formatBackfillStatus(run);
+  el.textContent = text;
+  el.hidden = !text;
+  el.setAttribute('role', run?.status === 'failed' ? 'alert' : 'status');
+}
+
+function isBackfillActive(run) {
+  return Boolean(run && (run.status === 'queued' || run.status === 'running'));
+}
+
 function patchBackfillStatuses() {
   sheetMount.querySelectorAll('[data-backfill-status]').forEach((el) => {
-    const run = latestBackfillRun(el.getAttribute('data-backfill-status'));
-    const text = formatBackfillStatus(run);
-    el.textContent = text;
-    el.hidden = !text;
-    el.setAttribute('role', run?.status === 'failed' ? 'alert' : 'status');
+    updateBackfillStatusElement(el, latestBackfillRun(el.getAttribute('data-backfill-status')));
   });
   sheetMount.querySelectorAll('[data-action="start-backfill"]').forEach((btn) => {
     const run = latestBackfillRun(btn.getAttribute('data-feed-id'));
-    const active = Boolean(run && (run.status === 'queued' || run.status === 'running'));
+    const active = isBackfillActive(run);
     btn.disabled = active;
     btn.textContent = active ? 'Backfilling…' : 'Backfill';
   });
+  const adminSelect = document.getElementById('tune-admin-backfill-feed');
+  if (adminSelect instanceof HTMLSelectElement) {
+    const run = latestBackfillRun(adminSelect.value);
+    const adminStatus = document.getElementById('admin-backfill-status');
+    if (adminStatus) updateBackfillStatusElement(adminStatus, run);
+    const adminBtn = sheetMount.querySelector('[data-action="start-backfill-selected"]');
+    if (adminBtn instanceof HTMLButtonElement) {
+      const active = isBackfillActive(run);
+      adminBtn.disabled = active;
+      adminBtn.textContent = active ? 'Backfilling…' : 'Backfill selected feed';
+    }
+  }
 }
 
-function scheduleBackfillPoll(active) {
+async function startBackfillForFeed(feedId, trigger) {
+  if (!feedId) return;
+  backfillTrackedFeedIds.add(feedId);
+  if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
+  try {
+    const res = await startBackfill(feedId, { maxItems: 20 });
+    if (res?.run) backfillRunsByFeed.set(feedId, res.run);
+    showToast('Backfill started');
+    await refreshBackfillRuns(Array.from(backfillTrackedFeedIds));
+  } catch (err) {
+    showToast(err?.payload?.error || 'Could not start backfill');
+  } finally {
+    patchBackfillStatuses();
+  }
+}
+
+function scheduleBackfillPoll(activeIds) {
   clearTimeout(backfillPollTimer);
   backfillPollTimer = null;
-  if (!active || !tuneDrawerOpen) return;
+  const ids = (Array.isArray(activeIds) ? activeIds : []).filter(Boolean);
+  if (ids.length === 0 || !tuneDrawerOpen) return;
   backfillPollTimer = setTimeout(() => {
     backfillPollTimer = null;
-    if (tuneDrawerOpen) refreshBackfillRuns();
+    if (tuneDrawerOpen) refreshBackfillRuns(ids);
   }, 1200);
 }
 
 async function refreshBackfillRuns(feedIds = null) {
-  const ids = (
-    feedIds || tuneFeeds.map((feed) => feed.id)
-  ).filter(Boolean);
+  const tracked = backfillTrackedFeedIds.size
+    ? Array.from(backfillTrackedFeedIds)
+    : tuneFeeds.map((feed) => feed.id);
+  const ids = (feedIds || tracked).filter(Boolean);
   if (ids.length === 0) {
     backfillRunsByFeed = new Map();
-    scheduleBackfillPoll(false);
+    scheduleBackfillPoll([]);
     return;
   }
   const token = ++backfillRunsToken;
@@ -2463,19 +2566,146 @@ async function refreshBackfillRuns(feedIds = null) {
     ids.map(async (feedId) => ({ feedId, data: await listBackfillRuns(feedId) }))
   );
   if (token !== backfillRunsToken || !tuneDrawerOpen) return;
-  let anyActive = false;
+  const activeIds = [];
+  let completedTransition = false;
   results.forEach((result) => {
     if (result.status !== 'fulfilled') return;
+    const feedId = result.value.feedId;
     const runs = Array.isArray(result.value.data?.runs) ? result.value.data.runs : [];
     const latest = runs[0] || null;
-    if (latest) backfillRunsByFeed.set(result.value.feedId, latest);
-    else backfillRunsByFeed.delete(result.value.feedId);
-    if (latest && (latest.status === 'queued' || latest.status === 'running')) {
-      anyActive = true;
+    const previous = backfillRunsByFeed.get(feedId) || null;
+    if (
+      latest?.status === 'completed' &&
+      previous &&
+      previous.id === latest.id &&
+      (previous.status === 'queued' || previous.status === 'running')
+    ) {
+      completedTransition = true;
     }
+    if (latest) backfillRunsByFeed.set(feedId, latest);
+    else backfillRunsByFeed.delete(feedId);
+    if (isBackfillActive(latest)) activeIds.push(feedId);
   });
   patchBackfillStatuses();
-  scheduleBackfillPoll(anyActive);
+  scheduleBackfillPoll(activeIds);
+  if (completedTransition) {
+    invalidateStreamCaches();
+    const card = currentCard();
+    loadActiveDeck({
+      restorePostId: card?.id || null,
+      restoreSlide: slideIndex
+    }).catch(() => {});
+  }
+}
+
+function tuneHealthFeeds() {
+  const isAdmin = Boolean(authState.user?.isAdmin);
+  const userId = Number(authState.user?.id);
+  return tuneAllFeeds.filter((feed) => {
+    if (!feed || !(feed.status === 'degraded' || feed.status === 'dead' || feed.lastError)) {
+      return false;
+    }
+    if (isAdmin) return true;
+    const owned = feed.ownerUserId != null && Number(feed.ownerUserId) === userId;
+    return owned || state.followedFeedIds.includes(feed.id);
+  });
+}
+
+function renderTuneHealthHtml() {
+  const health = tuneHealthFeeds();
+  const isAdmin = Boolean(authState.user?.isAdmin);
+  const currentUserId = Number(authState.user?.id);
+  const catalogFeeds = isAdmin
+    ? tuneAllFeeds.filter((feed) => feed && feed.id && feed.ownerUserId == null)
+    : [];
+  if (health.length === 0 && catalogFeeds.length === 0) return '';
+  const rows = health
+    .map((feed) => {
+      const canBackfill =
+        isAdmin ||
+        (feed.ownerUserId != null && Number(feed.ownerUserId) === currentUserId);
+      const run = latestBackfillRun(feed.id);
+      const statusText =
+        feed.status === 'dead'
+          ? 'Not updating'
+          : feed.status === 'degraded' || feed.lastError
+          ? 'Needs attention'
+          : 'Active';
+      return `
+        <div class="tune-health-item">
+          <div class="tune-health-head">
+            <div class="tune-imported-main">
+              <strong class="tune-imported-title">${esc(feed.title || 'Feed')}</strong>
+              <span class="list-row-sub">${esc(feed.domain || '')} · ${statusText}</span>
+            </div>
+            ${
+              canBackfill
+                ? `<button
+                     type="button"
+                     class="btn-secondary"
+                     data-action="start-backfill"
+                     data-feed-id="${esc(feed.id)}"
+                     ${isBackfillActive(run) ? 'disabled' : ''}
+                   >${isBackfillActive(run) ? 'Backfilling…' : 'Backfill'}</button>`
+                : ''
+            }
+          </div>
+          ${feed.lastError ? `<span class="tune-health-error">${esc(feed.lastError)}</span>` : ''}
+          <span
+            class="list-row-sub tune-backfill-status"
+            data-backfill-status="${esc(feed.id)}"
+            role="${run?.status === 'failed' ? 'alert' : 'status'}"
+            ${formatBackfillStatus(run) ? '' : 'hidden'}
+          >${esc(formatBackfillStatus(run))}</span>
+        </div>
+      `;
+    })
+    .join('');
+  const adminHtml =
+    isAdmin && catalogFeeds.length > 0
+      ? `<details class="auth-admin-details tune-admin-backfill">
+           <summary>Backfill a catalog feed</summary>
+           <div class="admin-backfill-form">
+             <label class="auth-field">
+               <span>Catalog feed</span>
+               <select id="tune-admin-backfill-feed">
+                 ${catalogFeeds
+                   .map(
+                     (feed) =>
+                       `<option value="${esc(feed.id)}">${esc(feed.title || feed.id)} · ${esc(
+                         feed.domain || ''
+                       )}${
+                         feed.status === 'degraded' || feed.status === 'dead' || feed.lastError
+                           ? ' (needs attention)'
+                           : ''
+                       }</option>`
+                   )
+                   .join('')}
+               </select>
+             </label>
+             <span
+               id="admin-backfill-status"
+               class="list-row-sub tune-backfill-status"
+               role="status"
+               hidden
+             ></span>
+             <button type="button" class="btn-secondary" data-action="start-backfill-selected">
+               Backfill selected feed
+             </button>
+           </div>
+         </details>`
+      : '';
+  return `
+    <div class="tune-box tune-health-box">
+      <strong>Feed health</strong>
+      ${
+        health.length > 0
+          ? `<div class="tune-health-list">${rows}</div>`
+          : `<div class="list-row-sub">All feeds are updating normally.</div>`
+      }
+      ${adminHtml}
+    </div>
+  `;
 }
 
 function renderTuneFeedsHtml() {
@@ -2565,14 +2795,17 @@ async function refreshTuneFeeds() {
       if (feed && feed.id) registerBlog(feed);
     });
     const userId = Number(authState.user?.id);
-    tuneFeeds = feeds.filter(
+    tuneAllFeeds = feeds.filter((feed) => feed && feed.id);
+    tuneFeeds = tuneAllFeeds.filter(
       (feed) =>
-        feed &&
-        feed.id &&
         feed.sourceTier === 'imported' &&
         feed.ownerUserId != null &&
         Number(feed.ownerUserId) === userId
     );
+    backfillTrackedFeedIds = new Set([
+      ...tuneFeeds.map((feed) => feed.id),
+      ...tuneHealthFeeds().map((feed) => feed.id)
+    ]);
   } catch {
     if (token !== tuneFeedsToken) return;
     tuneFeedsError = 'Could not load your imported feeds.';
@@ -2593,11 +2826,14 @@ function openTuneDrawer() {
   tuneDrawerOpen = true;
   discoverCandidates = [];
   discoverCandidateIndex = 0;
+  discoverSiteUrl = '';
   accountAdminMessage = '';
   accountAdminMessageKind = 'status';
   passwordChangeMessage = '';
   passwordChangeMessageKind = 'status';
+  tuneAllFeeds = [];
   backfillRunsByFeed = new Map();
+  backfillTrackedFeedIds = new Set();
   renderSheet();
   syncBackgroundInert();
   focusInsideModal(sheetMount);
@@ -2649,7 +2885,6 @@ function clearCreatorProfileState() {
   creatorRelatedBlogs = [];
   creatorArchive = [];
   creatorArchiveCursor = null;
-  creatorProfileLoading = false;
   creatorProfileError = '';
   creatorArchiveLoading = false;
   creatorArchiveError = '';
@@ -2658,21 +2893,22 @@ function clearCreatorProfileState() {
 
 async function openCreatorProfile(feedId, { replaceHistory = false } = {}) {
   if (!feedId) return;
+  if (!creatorFeedId) captureFocusForModal();
+  if (readerState) closeReaderState();
   if (searchOpen) {
     searchOpen = false;
     clearTimeout(searchDebounceTimer);
     searchDebounceTimer = null;
     searchRequestToken += 1;
     searchLoading = false;
+    searchLoadingMore = false;
+    searchBlogsLoadingMore = false;
   }
   if (moreSheetArticleId) moreSheetArticleId = null;
   if (savedShelfOpen) savedShelfOpen = false;
-  if (tuneDrawerOpen) {
-    tuneDrawerOpen = false;
-    tuneOpenToken += 1;
-    stopStatusPolling();
-  }
-  if (!creatorFeedId) captureFocusForModal();
+  if (browseOpen) browseOpen = false;
+  if (accountOpen) accountOpen = false;
+  if (tuneDrawerOpen) closeTuneDrawerState();
   pushOrReplaceUiLayer('creator', `/feeds/${encodeURIComponent(feedId)}`, {
     replace: replaceHistory
   });
@@ -2681,7 +2917,6 @@ async function openCreatorProfile(feedId, { replaceHistory = false } = {}) {
   creatorRelatedBlogs = [];
   creatorArchive = [];
   creatorArchiveCursor = null;
-  creatorProfileLoading = true;
   creatorProfileError = '';
   creatorArchiveLoading = false;
   creatorArchiveError = '';
@@ -2720,7 +2955,6 @@ async function openCreatorProfile(feedId, { replaceHistory = false } = {}) {
   } else {
     creatorArchiveError = 'Could not load posts from this blog.';
   }
-  creatorProfileLoading = false;
   creatorArchiveLoading = false;
   if (creatorFeedId === feedId) {
     renderSheet();
@@ -3009,6 +3243,27 @@ function localSearchTokens(q) {
   return String(q || '').toLowerCase().split(/\s+/).filter(Boolean);
 }
 
+function dedupeArticleResults(items, existing = []) {
+  const seenIds = new Set(
+    existing.map((item) => item?.id).filter(Boolean)
+  );
+  const seenUrls = new Set(
+    existing
+      .map((item) => String(item?.canonicalUrl || '').trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const output = [];
+  for (const item of items || []) {
+    if (!item || !item.id) continue;
+    const url = String(item.canonicalUrl || '').trim().toLowerCase();
+    if (seenIds.has(item.id) || (url && seenUrls.has(url))) continue;
+    seenIds.add(item.id);
+    if (url) seenUrls.add(url);
+    output.push(item);
+  }
+  return output;
+}
+
 function localCachedArticleResults(q, tokens) {
   if (!tokens.length) return [];
   const seen = new Set();
@@ -3184,11 +3439,41 @@ function patchSearchResults() {
 
 async function runSearch(query, { append = false } = {}) {
   const q = String(query || '').trim();
+  if (append) {
+    if (searchLoadingMore || !searchHasMore) return;
+    const token = searchRequestToken;
+    const appendToken = ++searchArticleAppendToken;
+    searchLoadingMore = true;
+    searchError = '';
+    patchSearchResults();
+    const offset = searchArticleOffset;
+    try {
+      const data = await searchArticles(q, { limit: 20, offset });
+      if (token !== searchRequestToken || appendToken !== searchArticleAppendToken || !searchOpen) return;
+      const results = Array.isArray(data) ? data : data?.results || [];
+      results.forEach((item) => {
+        if (item && item.id) registerArticle(item);
+      });
+      searchArticleOffset += results.length;
+      searchResults = [...searchResults, ...dedupeArticleResults(results, searchResults)];
+      searchHasMore = Boolean(data?.hasMore);
+    } catch {
+      if (token !== searchRequestToken || appendToken !== searchArticleAppendToken || !searchOpen) return;
+      searchError = 'Could not load more results right now. Please try again.';
+    } finally {
+      if (token === searchRequestToken && appendToken === searchArticleAppendToken && searchOpen) {
+        searchLoadingMore = false;
+        patchSearchResults();
+      }
+    }
+    return;
+  }
   const token = ++searchRequestToken;
   if (!q) {
     searchLoading = false;
     searchLoadingMore = false;
     searchHasMore = false;
+    searchArticleOffset = 0;
     searchBlogsHasMore = false;
     searchBlogsLoadingMore = false;
     searchError = '';
@@ -3196,36 +3481,6 @@ async function runSearch(query, { append = false } = {}) {
     searchResults = [];
     searchBlogResults = [];
     patchSearchResults();
-    return;
-  }
-  if (append) {
-    if (searchLoadingMore || !searchHasMore) return;
-    searchLoadingMore = true;
-    searchError = '';
-    patchSearchResults();
-    const offset = searchResults.length;
-    try {
-      const data = await searchArticles(q, { limit: 20, offset });
-      if (token !== searchRequestToken || !searchOpen) return;
-      const results = Array.isArray(data) ? data : data?.results || [];
-      results.forEach((item) => {
-        if (item && item.id) registerArticle(item);
-      });
-      const seen = new Set(searchResults.map((item) => item.id));
-      searchResults = [
-        ...searchResults,
-        ...results.filter((item) => item && item.id && !seen.has(item.id))
-      ];
-      searchHasMore = Boolean(data?.hasMore);
-    } catch {
-      if (token !== searchRequestToken || !searchOpen) return;
-      searchError = 'Could not load more results right now. Please try again.';
-    } finally {
-      if (token === searchRequestToken && searchOpen) {
-        searchLoadingMore = false;
-        patchSearchResults();
-      }
-    }
     return;
   }
   searchLoading = true;
@@ -3252,11 +3507,13 @@ async function runSearch(query, { append = false } = {}) {
     results.forEach((item) => {
       if (item && item.id) registerArticle(item);
     });
-    articles = results.filter((item) => item && item.id);
+    searchArticleOffset = results.length;
+    articles = dedupeArticleResults(results);
     searchHasMore = Boolean(data?.hasMore);
   } else if (isNetworkSearchFailure(articlesRes.reason)) {
-    articles = localCachedArticleResults(q, tokens);
+    articles = dedupeArticleResults(localCachedArticleResults(q, tokens));
     offlineFallback = true;
+    searchArticleOffset = 0;
   }
   if (blogsRes.status === 'fulfilled') {
     const data = blogsRes.value;
@@ -3288,14 +3545,15 @@ async function loadMoreSearchBlogs() {
   if (searchBlogsLoadingMore || !searchBlogsHasMore) return;
   const q = searchQuery.trim();
   if (!q) return;
-  const token = ++searchRequestToken;
+  const token = searchRequestToken;
+  const appendToken = ++searchBlogAppendToken;
   searchBlogsLoadingMore = true;
   searchBlogsError = '';
   patchSearchResults();
   const offset = searchBlogResults.length;
   try {
     const data = await searchFeeds(q, 12, offset);
-    if (token !== searchRequestToken || !searchOpen) return;
+    if (token !== searchRequestToken || appendToken !== searchBlogAppendToken || !searchOpen) return;
     const feeds = Array.isArray(data) ? data : data?.feeds || [];
     feeds.forEach((feed) => {
       if (feed && feed.id) registerBlog(feed);
@@ -3307,10 +3565,10 @@ async function loadMoreSearchBlogs() {
     ];
     searchBlogsHasMore = Boolean(data?.hasMore);
   } catch {
-    if (token !== searchRequestToken || !searchOpen) return;
+    if (token !== searchRequestToken || appendToken !== searchBlogAppendToken || !searchOpen) return;
     searchBlogsError = 'Could not load more blogs right now. Please try again.';
   } finally {
-    if (token === searchRequestToken && searchOpen) {
+    if (token === searchRequestToken && appendToken === searchBlogAppendToken && searchOpen) {
       searchBlogsLoadingMore = false;
       patchSearchResults();
     }
@@ -3325,6 +3583,7 @@ function scheduleSearch() {
   searchLoading = Boolean(q);
   searchLoadingMore = false;
   searchHasMore = false;
+  searchArticleOffset = 0;
   searchBlogsHasMore = false;
   searchBlogsLoadingMore = false;
   searchOffline = false;
@@ -3351,13 +3610,14 @@ function syncSearchViewportHeight() {
   panel.style.maxHeight = `${Math.min(760, available)}px`;
 }
 
-function openSearchSheet() {
+function openSearchSheet(initialQuery = '') {
   if (!isAuthenticatedStreamActive()) return;
   captureFocusForModal();
   pushOrReplaceUiLayer('search');
   searchOpen = true;
-  searchQuery = '';
+  searchQuery = String(initialQuery || '');
   searchResults = [];
+  searchArticleOffset = 0;
   searchBlogResults = [];
   searchBlogsError = '';
   searchLoading = false;
@@ -3373,6 +3633,7 @@ function openSearchSheet() {
   renderSheet();
   syncBackgroundInert();
   focusInsideModal(sheetMount);
+  if (searchQuery.trim()) scheduleSearch();
   requestAnimationFrame(() => {
     syncSearchViewportHeight();
     const input = document.getElementById('search-input');
@@ -3383,13 +3644,14 @@ function openSearchSheet() {
 function openSearchResult(articleId) {
   const article = articleById.get(articleId);
   if (!article) return;
+  const returnToSearchQuery = searchQuery.trim();
   clearTimeout(searchDebounceTimer);
   searchDebounceTimer = null;
   searchRequestToken += 1;
   searchOpen = false;
   searchLoading = false;
   renderSheet();
-  openReaderFor(article, null);
+  openReaderFor(article, null, { returnToSearchQuery });
 }
 
 function toggleLike(articleId, { withBurst = false } = {}) {
@@ -3416,9 +3678,25 @@ function toggleLike(articleId, { withBurst = false } = {}) {
       stage.appendChild(burst);
       setTimeout(() => burst.remove(), 700);
     }
+  } else if (exists) {
+    showToast('Removed Like', {
+      undoLabel: 'Undo',
+      onUndo: () => toggleLike(articleId)
+    });
   } else {
-    showToast(exists ? 'Removed Like' : 'Liked post');
+    showToast('Liked post');
   }
+  const nowLiked = state.likedIds.includes(articleId);
+  readerMount
+    .querySelectorAll(
+      `.reader-action-item[data-action="toggle-like"][data-article-id="${CSS.escape(articleId)}"]`
+    )
+    .forEach((btn) => {
+      const label = btn.querySelector('span');
+      if (label) label.textContent = nowLiked ? 'Liked' : 'Like';
+      const svg = btn.querySelector('svg');
+      if (svg) svg.outerHTML = icon(nowLiked ? 'heartFilled' : 'heart', { size: 17 });
+    });
   if (savedShelfOpen && savedView === 'liked') {
     if (exists) {
       likedItemsList = likedItemsList.filter((item) => (item.id || item.articleId) !== articleId);
@@ -3569,10 +3847,23 @@ async function toggleFollowBlog(feedId) {
     const nowFollowing = !exists;
     btn.classList.toggle('is-following', nowFollowing);
     btn.setAttribute('aria-pressed', nowFollowing ? 'true' : 'false');
+    const isReaderAction = btn.classList.contains('reader-action-item');
     const label = btn.querySelector('span');
-    if (label) label.textContent = nowFollowing ? 'Following' : 'Follow';
+    if (label) {
+      label.textContent = isReaderAction
+        ? nowFollowing
+          ? 'Following blog'
+          : 'Follow blog'
+        : nowFollowing
+        ? 'Following'
+        : 'Follow';
+    }
     const svg = btn.querySelector('svg');
-    if (svg) svg.outerHTML = icon(nowFollowing ? 'following' : 'follow', { size: 14 });
+    if (svg) {
+      svg.outerHTML = icon(nowFollowing ? 'following' : 'follow', {
+        size: isReaderAction ? 17 : 14
+      });
+    }
   });
   if (tuneDrawerOpen) renderSheet();
   if (creatorFeedId) renderSheet();
@@ -3994,9 +4285,15 @@ function continueEntriesRaw() {
     .map(([articleId, entry]) => ({
       articleId,
       ratio: Math.max(0, Math.min(1, Number(entry?.ratio) || 0)),
-      updatedAt: Number(entry?.updatedAt) || 0
+      updatedAt: Number(entry?.updatedAt) || 0,
+      title: String(entry?.title || ''),
+      canonicalUrl: String(entry?.canonicalUrl || ''),
+      feedTitle: String(entry?.feedTitle || ''),
+      feedDomain: String(entry?.feedDomain || '')
     }))
-    .filter((entry) => entry.articleId)
+    .filter(
+      (entry) => entry.articleId && entry.ratio > 0.02 && entry.ratio < 0.98
+    )
     .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
@@ -4096,23 +4393,25 @@ function renderContinuePageItemsHtml() {
     return `<p class="saved-empty">${
       savedQuery.trim()
         ? `No reading positions match “${esc(savedQuery.trim())}”.`
-        : 'Nothing in progress yet. Open an article in Full Reader and your place will appear here.'
+        : 'Nothing in progress yet. Open an article in Full Reader and your place will appear here. Reading positions stay on this device.'
     }</p>`;
   }
-  return `<div class="saved-grid">${entries
+  return `<p class="saved-note">Reading positions are saved on this device.</p><div class="saved-grid">${entries
     .map((entry) => {
       const article = articleById.get(entry.articleId);
       const b = article ? resolveBlogForArticle(article) : null;
       const pct = Math.round(entry.ratio * 100);
       const updated = entry.updatedAt ? formatRelativeTime(new Date(entry.updatedAt).toISOString()) : '';
-      const safeUrl = article ? safeHttpUrl(article.canonicalUrl) : null;
+      const title = article?.title || entry.title || 'Saved reading position';
+      const blogTitle = b?.title || entry.feedTitle || article?.feedTitle || 'Reading position';
+      const safeUrl = safeHttpUrl(article?.canonicalUrl || entry.canonicalUrl);
       return `
         <article class="saved-card continue-card">
           <div class="saved-card-top">
-            <span class="saved-card-blog">${esc(b?.title || article?.feedTitle || 'Reading position')}</span>
+            <span class="saved-card-blog">${esc(blogTitle)}</span>
             <span class="saved-card-meta">${pct}% read${updated ? ` · ${esc(updated)}` : ''}</span>
           </div>
-          <h3 class="saved-card-title" dir="auto">${esc(article?.title || 'Saved reading position')}</h3>
+          <h3 class="saved-card-title" dir="auto">${esc(title)}</h3>
           <div class="continue-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Reading progress">
             <span class="continue-progress-fill" style="width: ${pct}%"></span>
           </div>
@@ -4146,12 +4445,12 @@ async function refreshLikedShelf() {
   } catch (err) {
     if (token !== likedShelfToken) return;
     const fallback = state.likedIds.map((id) => articleById.get(id)).filter(Boolean);
-    if (fallback.length > 0 || !err?.status || err.status >= 500) {
-      likedItemsList = fallback;
-      likedError = '';
-    } else {
-      likedError = 'Could not load liked articles. Try again when online.';
-    }
+    likedItemsList = fallback;
+    likedError = fallback.length > 0
+      ? ''
+      : err?.status && err.status < 500
+      ? 'Could not load liked articles. Try again.'
+      : 'Liked articles are unavailable. Reconnect and try again.';
   } finally {
     if (token === likedShelfToken) {
       likedLoading = false;
@@ -4166,19 +4465,21 @@ async function refreshLikedShelf() {
 async function refreshContinueShelf() {
   const token = ++continueShelfToken;
   const entries = continueEntriesRaw();
-  const missing = entries
-    .filter((entry) => !articleById.has(entry.articleId))
-    .slice(0, 12);
-  continueLoading = missing.length > 0;
+  const queue = entries.filter((entry) => !articleById.has(entry.articleId));
+  continueLoading = queue.length > 0;
   if (savedShelfOpen && savedView === 'continue') renderSheet();
-  if (missing.length > 0) {
-    await Promise.allSettled(
-      missing.map(async (entry) => {
+  if (queue.length > 0) {
+    const worker = async () => {
+      while (queue.length > 0 && token === continueShelfToken) {
+        const entry = queue.shift();
         try {
           const full = await getArticle(entry.articleId);
           if (full && token === continueShelfToken) registerArticle(full);
         } catch {}
-      })
+      }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(6, queue.length) }, () => worker())
     );
   }
   if (token !== continueShelfToken) return;
@@ -4201,7 +4502,9 @@ function renderSavedPageItemsHtml() {
     return `<p class="saved-empty">${
       savedQuery.trim()
         ? `No saved articles match “${esc(savedQuery.trim())}”.`
-        : 'No saved articles match this filter yet. Tap Save on any card to keep it here.'
+        : savedFilter !== 'all'
+        ? `No ${savedFilter === 'quick' ? 'quick' : 'deep'} saved articles yet.`
+        : 'No saved articles yet. Tap Save on any card to keep it here.'
     }</p>`;
   }
   return `<div class="saved-grid">${items
@@ -4325,13 +4628,29 @@ async function refreshHighlightsShelf() {
   const token = ++highlightsShelfToken;
   savedHighlightsLoading = true;
   savedHighlightsError = '';
+  const pending = loadPendingHighlights().map(pendingToHighlight);
   try {
     const items = await getHighlights();
     if (token !== highlightsShelfToken) return;
-    savedHighlights = Array.isArray(items) ? items : [];
+    const serverItems = Array.isArray(items) ? items : [];
+    const pendingKeys = new Set(
+      pending.map((item) => `${item.articleId}\u0000${normalizeHighlightText(item.quote)}`)
+    );
+    savedHighlights = [
+      ...pending,
+      ...serverItems.filter(
+        (item) =>
+          !pendingKeys.has(`${item.articleId}\u0000${normalizeHighlightText(item.quote)}`)
+      )
+    ];
   } catch {
     if (token !== highlightsShelfToken) return;
-    savedHighlightsError = 'Could not load highlights. Try again when online.';
+    if (pending.length > 0) {
+      savedHighlights = pending;
+      savedHighlightsError = '';
+    } else {
+      savedHighlightsError = 'Could not load highlights. Try again when online.';
+    }
   } finally {
     if (token === highlightsShelfToken) {
       savedHighlightsLoading = false;
@@ -4449,11 +4768,11 @@ function openSavedPage(view = 'articles', { replaceHistory = false } = {}) {
   renderSheet();
   syncBackgroundInert();
   focusInsideModal(sheetMount);
-  refreshSavedShelf();
-  refreshHighlightsShelf();
-  refreshLikedShelf();
-  if (nextView === 'continue') refreshContinueShelf();
-  if (nextView === 'history') refreshHistoryShelf();
+  if (nextView === 'highlights') refreshHighlightsShelf();
+  else if (nextView === 'liked') refreshLikedShelf();
+  else if (nextView === 'continue') refreshContinueShelf();
+  else if (nextView === 'history') refreshHistoryShelf();
+  else refreshSavedShelf();
 }
 
 function safeDecodeRouteSegment(raw) {
@@ -4550,11 +4869,14 @@ async function refreshSavedShelf() {
       registerArticle(item);
       return item;
     });
-  } catch {
+  } catch (err) {
     if (token !== savedShelfToken) return;
     savedItemsList = state.savedIds.map((id) => articleById.get(id)).filter(Boolean);
     if (savedItemsList.length === 0) {
-      savedError = 'Saved articles are unavailable offline. Reconnect to load them.';
+      savedError =
+        err?.status && err.status < 500
+          ? 'Could not load saved articles. Try again.'
+          : 'Saved articles are unavailable. Reconnect and try again.';
     }
   } finally {
     if (token === savedShelfToken) {
@@ -4597,6 +4919,7 @@ function renderAuthScreen(mode = 'login') {
   moreSheetArticleId = null;
   searchOpen = false;
   browseOpen = false;
+  accountOpen = false;
   readerMount.innerHTML = '';
   sheetMount.innerHTML = '';
   streamMount.hidden = true;
@@ -4658,6 +4981,14 @@ function renderAuthScreen(mode = 'login') {
                  </label>`
               : ''
           }
+          ${
+            isSetup && authState.setupTokenRequired
+              ? `<label class="auth-field">
+                   <span>Setup token</span>
+                   <input id="auth-setup-token" name="setupToken" type="password" autocomplete="off" maxlength="256" />
+                 </label>`
+              : ''
+          }
           <p id="auth-error" class="auth-error" role="alert" ${authError ? '' : 'hidden'}>${esc(authError)}</p>
           <button type="submit" class="btn-primary auth-submit" ${authBusy ? 'disabled' : ''}>
             ${isSetup ? 'Create admin account' : 'Sign in'}
@@ -4692,6 +5023,7 @@ async function handleAuthSubmit(event) {
   const password = document.getElementById('auth-password')?.value || '';
   const displayName = document.getElementById('auth-display-name')?.value?.trim() || '';
   const confirm = document.getElementById('auth-confirm')?.value || '';
+  const setupToken = document.getElementById('auth-setup-token')?.value?.trim() || '';
   if (!username || !password) {
     showAuthError('Enter your username and password.');
     return;
@@ -4716,7 +5048,7 @@ async function handleAuthSubmit(event) {
       readLastUserId() || String(readCachedAuthUser()?.id || authState.user?.id || '');
     const result =
       mode === 'setup'
-        ? await setupAccount({ username, displayName, password })
+        ? await setupAccount({ username, displayName, password, setupToken })
         : await loginAccount({ username, password });
     const nextUser = result?.user || null;
     const nextUserId = nextUser?.id ? String(nextUser.id) : '';
@@ -4737,6 +5069,7 @@ async function initializeAuth() {
     const status = await getAuthStatus();
     authState.checked = true;
     authState.needsSetup = Boolean(status?.needsSetup);
+    authState.setupTokenRequired = Boolean(status?.setupTokenRequired);
     authState.user = status?.authenticated ? status.user : null;
     if (authState.needsSetup) {
       authView = 'setup';
@@ -5031,7 +5364,11 @@ function renderHeroSlide(card, blog) {
         ${coverHtml}
         <div class="hero-text-stack">
           <div class="hero-kicker">${esc(kickerText)}</div>
-          <h1 class="hero-headline ${isTech ? 'is-technical' : 'is-editorial'}" dir="auto">${esc(card.title)}</h1>
+          <h1 class="hero-headline ${isTech ? 'is-technical' : 'is-editorial'}" dir="auto">
+            <button type="button" class="hero-headline-btn" data-action="open-reader">
+              ${esc(card.title)}
+            </button>
+          </h1>
           ${author ? `<div class="hero-author">${esc(author)}</div>` : ''}
           <div class="hero-accent-rule" style="background: ${accent};" aria-hidden="true"></div>
           ${renderHeroExcerptHtml(card)}
@@ -5184,32 +5521,12 @@ function renderCarouselSlide(card, blog, slide, slideNum) {
   }
 
   const isPageOne = slideNum === 1 && !isTechnical;
-  const shortFooterHtml = slide.isShortFinalPage
-    ? `
-      <div class="short-post-inline-footer">
-        <span class="short-post-inline-label">Enjoyed ${esc(blog.title)}?</span>
-        <div style="display: flex; align-items: center; gap: 8px;">
-          <button
-            type="button"
-            class="btn-secondary ${isFollowing ? 'is-following' : ''}"
-            data-action="follow-blog"
-            data-blog-id="${esc(blog.id)}"
-            aria-pressed="${isFollowing ? 'true' : 'false'}"
-          >
-            ${icon(isFollowing ? 'following' : 'follow', { size: 14 })}
-            <span>${isFollowing ? 'Following' : `Follow ${esc(blog.title)}`}</span>
-          </button>
-        </div>
-      </div>
-    `
-    : '';
 
   return `
     <div class="carousel-slide ${isPageOne ? 'is-page-one' : ''}" data-page="${slideNum}">
       <div class="carousel-content">
         <div class="carousel-inner">
           ${renderSlideBlocks(slide.blocks || [], isTechnical)}
-          ${shortFooterHtml}
         </div>
       </div>
     </div>
@@ -5394,6 +5711,14 @@ function activeTopicsLabel() {
   return `${selected.length} topics`;
 }
 
+function searchShortcutLabel() {
+  const platform =
+    typeof navigator !== 'undefined'
+      ? `${navigator.platform || ''} ${navigator.userAgent || ''}`
+      : '';
+  return /Mac|iPhone|iPad|iPod/i.test(platform) ? '⌘K' : 'Ctrl K';
+}
+
 function renderTopChromeHtml(scopedBlog) {
   if (scopedBlog) {
     const isFollowing = state.followedFeedIds.includes(scopedBlog.id);
@@ -5506,7 +5831,7 @@ function renderTopChromeHtml(scopedBlog) {
       <button type="button" class="chrome-pill search-trigger" data-action="open-search">
         ${icon('search', { size: 15 })}
         <span class="search-trigger-label">Search...</span>
-        <kbd class="search-kbd" aria-hidden="true">⌘K</kbd>
+        <kbd class="search-kbd" aria-hidden="true">${searchShortcutLabel()}</kbd>
         <span class="sr-only">Search articles, blogs, and topics</span>
       </button>
       <div class="top-chrome-actions">
@@ -5522,6 +5847,10 @@ function renderTopChromeHtml(scopedBlog) {
           ${icon('tune', { size: 15 })}
           <span class="pill-label">Tune</span>
           <span class="tune-dot" aria-hidden="true"></span>
+        </button>
+        <button type="button" class="chrome-pill account-pill" data-action="open-account" aria-label="Account menu">
+          ${icon('user', { size: 15 })}
+          <span class="pill-label">Account</span>
         </button>
       </div>
     </header>
@@ -6368,6 +6697,8 @@ function queuePendingHighlight(selection) {
 }
 
 function pendingToHighlight(item) {
+  const article = articleById.get(item.articleId);
+  const blog = article ? resolveBlogForArticle(article) : null;
   return {
     id: item.tempId,
     articleId: item.articleId,
@@ -6377,6 +6708,9 @@ function pendingToHighlight(item) {
     note: item.note || '',
     blockId: item.blockId || '',
     createdAt: item.createdAt,
+    articleTitle: item.articleTitle || article?.title || '',
+    feedTitle: item.feedTitle || blog?.title || '',
+    feedDomain: item.feedDomain || blog?.domain || '',
     pending: true
   };
 }
@@ -6407,10 +6741,8 @@ async function restoreDeletedHighlight(highlight) {
     if (!restored) throw new Error('missing_highlight');
     restoreHighlightLocally(restored);
     showToast('Highlight restored');
-    announce('Highlight restored');
   } catch {
     showToast('Could not restore highlight');
-    announce('Could not restore highlight');
   }
 }
 
@@ -6423,7 +6755,6 @@ function restorePendingHighlight(item) {
   }
   restoreHighlightLocally(pendingToHighlight(item));
   showToast('Highlight restored');
-  announce('Highlight restored');
 }
 
 let pendingHighlightsFlush = null;
@@ -6479,15 +6810,25 @@ function flushPendingHighlights() {
 }
 
 function markArticleSavedLocally(articleId) {
-  if (!articleId || state.savedIds.includes(articleId)) return;
-  state = normalizeTaste({ ...state, savedIds: [articleId, ...state.savedIds] });
-  saveLocalTaste(state);
+  if (!articleId) return;
+  if (!state.savedIds.includes(articleId)) {
+    state = normalizeTaste({ ...state, savedIds: [articleId, ...state.savedIds] });
+    saveLocalTaste(state);
+  }
   const saveBtn = document.getElementById('reader-save-btn');
   if (saveBtn) {
     saveBtn.classList.add('is-saved');
     saveBtn.setAttribute('aria-pressed', 'true');
     saveBtn.setAttribute('aria-label', 'Remove from Saved');
     saveBtn.innerHTML = icon('bookmarkFilled', { size: 16 });
+  }
+  updateDockStates();
+  if (savedItemsList.length > 0 && !savedItemsList.some((item) => (item.id || item.articleId) === articleId)) {
+    const art = articleById.get(articleId);
+    if (art) {
+      savedItemsList = [art, ...savedItemsList];
+      if (savedShelfOpen && savedView === 'articles') patchSavedResultsAndCount();
+    }
   }
 }
 
@@ -6728,7 +7069,6 @@ function applyReaderDropCap() {
 function renderReader() {
   syncDocumentTitle();
   if (!readerState) {
-    document.body.classList.remove('reader-open');
     readerMoreOpen = false;
     readerLightbox = null;
     readerNoteEditingId = null;
@@ -6743,11 +7083,9 @@ function renderReader() {
     readerMoreOpen = false;
     readerLightbox = null;
     readerNoteEditingId = null;
-    document.body.classList.remove('reader-open');
     readerMount.innerHTML = '';
     return;
   }
-  document.body.classList.add('reader-open');
   const blog = resolveBlogForArticle(article);
   const accent = safeAccentHex(state.theme === 'dark' ? blog.accentDark : blog.accentLight);
   const isSaved = state.savedIds.includes(article.id);
@@ -6787,26 +7125,27 @@ function renderReader() {
   readerHeadings = headings;
   const articleLang = String(article.language || 'en').trim() || 'en';
   const articleDir = languageDirection(articleLang);
+  const contentsButtonsHtml = headings
+    .map(
+      (h) => `
+        <button
+          type="button"
+          class="reader-contents-item level-${h.level}"
+          data-action="jump-reader-heading"
+          data-anchor-id="${esc(h.id)}"
+        >
+          ${esc(h.text)}
+        </button>
+      `
+    )
+    .join('');
   const mobileContentsHtml =
     headings.length >= 3
       ? `
         <details class="reader-contents-mobile">
           <summary>Contents</summary>
           <nav class="reader-contents-nav" aria-label="Article sections">
-            ${headings
-              .map(
-                (h) => `
-              <button
-                type="button"
-                class="reader-contents-item level-${h.level}"
-                data-action="jump-reader-heading"
-                data-anchor-id="${esc(h.id)}"
-              >
-                ${esc(h.text)}
-              </button>
-            `
-              )
-              .join('')}
+            ${contentsButtonsHtml}
           </nav>
         </details>
       `
@@ -6832,20 +7171,7 @@ function renderReader() {
         <aside class="reader-contents" aria-label="Contents" lang="${esc(articleLang)}" dir="${articleDir}">
           <div class="reader-contents-title">Contents</div>
           <nav class="reader-contents-nav" aria-label="Article sections">
-            ${headings
-              .map(
-                (h) => `
-              <button
-                type="button"
-                class="reader-contents-item level-${h.level}"
-                data-action="jump-reader-heading"
-                data-anchor-id="${esc(h.id)}"
-              >
-                ${esc(h.text)}
-              </button>
-            `
-              )
-              .join('')}
+            ${contentsButtonsHtml}
           </nav>
         </aside>
       `
@@ -6874,7 +7200,7 @@ function renderReader() {
               <span class="reader-crumb-title" dir="auto">${esc(article.title)}</span>
               <span aria-hidden="true"> · </span>
             </span>
-            <span id="reader-percent">0%</span> read
+            <span id="reader-percent">0%</span><span class="reader-read-word"> read</span>
           </div>
           <div class="top-chrome-actions reader-actions">
             <button
@@ -7191,6 +7517,14 @@ function patchReaderLightbox() {
   if (slot) slot.innerHTML = renderReaderLightboxHtml();
   const overlay = readerMount.querySelector('.reader-overlay');
   if (overlay) overlay.classList.toggle('is-lightbox-open', Boolean(readerLightbox));
+  const lightboxOpen = Boolean(readerLightbox);
+  ['.reader-header', '.reader-scroll'].forEach((selector) => {
+    const el = readerMount.querySelector(selector);
+    if (!el) return;
+    el.inert = lightboxOpen;
+    if (lightboxOpen) el.setAttribute('aria-hidden', 'true');
+    else el.removeAttribute('aria-hidden');
+  });
 }
 
 function openReaderLightbox(trigger) {
@@ -7431,20 +7765,130 @@ function captureTuneUiState() {
   )
     .filter((details) => details.open)
     .map((details) => details.querySelector('summary')?.textContent?.trim() || '');
-  return { scrollTop: body.scrollTop, openDetails };
+  const adminSelect = sheetMount.querySelector('#tune-admin-backfill-feed');
+  return {
+    scrollTop: body.scrollTop,
+    openDetails,
+    adminFeedId: adminSelect instanceof HTMLSelectElement ? adminSelect.value : ''
+  };
 }
 
 function restoreTuneUiState(state) {
   if (!state) return;
   const body = sheetMount.querySelector('.sheet-body');
   if (body) body.scrollTop = state.scrollTop;
-  if (!state.openDetails.length) return;
-  sheetMount
-    .querySelectorAll('details.auth-admin-details, details.tune-add-topics')
-    .forEach((details) => {
-      const summary = details.querySelector('summary')?.textContent?.trim() || '';
-      if (state.openDetails.includes(summary)) details.open = true;
-    });
+  if (state.openDetails.length) {
+    sheetMount
+      .querySelectorAll('details.auth-admin-details, details.tune-add-topics')
+      .forEach((details) => {
+        const summary = details.querySelector('summary')?.textContent?.trim() || '';
+        if (state.openDetails.includes(summary)) details.open = true;
+      });
+  }
+  if (state.adminFeedId) {
+    const adminSelect = document.getElementById('tune-admin-backfill-feed');
+    if (adminSelect instanceof HTMLSelectElement) {
+      const exists = Array.from(adminSelect.options).some(
+        (option) => option.value === state.adminFeedId
+      );
+      if (exists) adminSelect.value = state.adminFeedId;
+    }
+  }
+}
+
+function renderPasswordChangeSectionHtml({ open = false } = {}) {
+  return `<details class="auth-admin-details"${open ? ' open' : ''}>
+    <summary>Change password</summary>
+    <form class="auth-admin-form" data-account-form="change-password" novalidate>
+      <label class="auth-field">
+        <span>Current password</span>
+        <input id="current-password" type="password" autocomplete="current-password" maxlength="128" />
+      </label>
+      <label class="auth-field">
+        <span>New password</span>
+        <input id="new-password" type="password" autocomplete="new-password" minlength="8" maxlength="128" />
+      </label>
+      <label class="auth-field">
+        <span>Confirm new password</span>
+        <input id="confirm-password" type="password" autocomplete="new-password" minlength="8" maxlength="128" />
+      </label>
+      <button type="submit" class="btn-secondary">Update password</button>
+      <p id="password-change-status" class="list-row-sub" role="${passwordChangeMessageKind}">${esc(passwordChangeMessage)}</p>
+    </form>
+  </details>`;
+}
+
+function renderAccountSheetHtml() {
+  const user = authState.user || {};
+  const username = String(user.username || '');
+  const displayName = user.displayName && user.displayName !== username ? user.displayName : '';
+  return `
+    <div class="sheet-backdrop" data-action="close-backdrop">
+      <section class="sheet-panel account-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-account-title">
+        <header class="sheet-header">
+          <div class="saved-page-heading">
+            <h2 id="sheet-account-title" class="sheet-title">Account</h2>
+            <span class="browse-count">${esc(username)}</span>
+          </div>
+          <button type="button" class="sheet-close-btn" data-action="close-account" aria-label="Close account menu">
+            ${icon('close', { size: 18 })}
+          </button>
+        </header>
+        <div class="sheet-body account-sheet-body">
+          <section class="tune-box account-box">
+            <strong dir="auto">${esc(displayName || username || 'Signed in')}</strong>
+            <div class="list-row-sub">Signed in as ${esc(username)}${displayName ? ` · ${esc(displayName)}` : ''}</div>
+            <div class="account-actions">
+              <button type="button" class="btn-secondary" data-action="logout">Log out</button>
+              <button type="button" class="btn-secondary" data-action="logout-all">Log out everywhere</button>
+              <a class="btn-secondary" href="/api/export" download="riffle-export.json">Export my data</a>
+            </div>
+          </section>
+          ${renderPasswordChangeSectionHtml({ open: true })}
+          <section class="tune-box">
+            <div>
+              <strong>Reading &amp; feed settings</strong>
+              <div class="list-row-sub">Manage topics, feeds, sync, and ${user.isAdmin ? 'accounts' : 'reading preferences'} in Tune.</div>
+            </div>
+            <button type="button" class="btn-secondary" data-action="open-account-settings">
+              Open Tune account settings
+            </button>
+          </section>
+        </div>
+      </section>
+    </div>
+  `;
+}
+
+function focusTuneAccountBox() {
+  const box = document.getElementById('tune-account-box');
+  if (!box) return;
+  box.scrollIntoView({ block: 'start', behavior: scrollBehavior() });
+  const firstAction = box.querySelector('button:not([disabled]), a[href], summary');
+  if (firstAction instanceof HTMLElement) firstAction.focus({ preventScroll: true });
+}
+
+function openAccountSheet({ replaceHistory = false } = {}) {
+  if (!isAuthenticatedStreamActive()) return;
+  captureFocusForModal();
+  if (searchOpen) {
+    searchOpen = false;
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+    searchRequestToken += 1;
+    searchLoading = false;
+    searchBlogsLoadingMore = false;
+  }
+  if (moreSheetArticleId) moreSheetArticleId = null;
+  if (savedShelfOpen) savedShelfOpen = false;
+  if (creatorFeedId) clearCreatorProfileState();
+  if (browseOpen) browseOpen = false;
+  if (tuneDrawerOpen) closeTuneDrawerState();
+  pushOrReplaceUiLayer('account', null, { replace: replaceHistory });
+  accountOpen = true;
+  renderSheet();
+  syncBackgroundInert();
+  focusInsideModal(sheetMount);
 }
 
 function renderSheet() {
@@ -7452,7 +7896,10 @@ function renderSheet() {
   const focusDesc = captureFocusDescriptor();
   const tuneUiState = tuneDrawerOpen ? captureTuneUiState() : null;
   renderSheetInner();
-  if (tuneUiState) restoreTuneUiState(tuneUiState);
+  if (tuneUiState) {
+    restoreTuneUiState(tuneUiState);
+    patchBackfillStatuses();
+  }
   if (focusDesc && focusDesc.rootId === 'overlay-sheet' && !restoreFocusDescriptor(focusDesc)) {
     const fallback = sheetMount.querySelector(
       '.sheet-panel button:not([disabled]), .sheet-panel [href], .sheet-panel input:not([disabled])'
@@ -7464,6 +7911,10 @@ function renderSheet() {
 function renderSheetInner() {
   if (creatorFeedId) {
     sheetMount.innerHTML = renderCreatorProfileSheetHtml();
+    return;
+  }
+  if (accountOpen) {
+    sheetMount.innerHTML = renderAccountSheetHtml();
     return;
   }
   if (browseOpen) {
@@ -7802,7 +8253,7 @@ function renderSheetInner() {
             </div>
             <div class="tune-box">
               <div class="sync-status-row">
-                <strong>Stream variety</strong>
+                <strong>Familiar ↔ Surprise me</strong>
                 <output id="exploration-value" for="exploration-slider">${explorationPct}% exploration</output>
               </div>
               <input
@@ -7972,7 +8423,14 @@ function renderSheetInner() {
                 <button type="button" class="btn-secondary" data-action="import-opml">Import OPML</button>
                 <a class="btn-secondary" href="${esc(exportOpmlUrl())}" download="riffle-feeds.opml">Export OPML</a>
               </div>
+              <p class="list-row-sub">${
+                state.followedFeedIds.length === 0 && tuneFeeds.length === 0
+                  ? 'Follow or import feeds to include them in OPML export.'
+                  : 'OPML export includes followed and imported feeds.'
+              }</p>
             </div>
+
+            ${renderTuneHealthHtml()}
 
             <div id="sync-status-box" class="tune-box">
               <strong>Feed &amp; Sync Status</strong>
@@ -8004,25 +8462,7 @@ function renderSheetInner() {
                 <button type="button" class="btn-secondary" data-action="logout-all">Log out everywhere</button>
                 <a class="btn-secondary" href="/api/export" download="riffle-export.json">Export my data</a>
               </div>
-              <details class="auth-admin-details">
-                <summary>Change password</summary>
-                <form class="auth-admin-form" data-account-form="change-password" novalidate>
-                  <label class="auth-field">
-                    <span>Current password</span>
-                    <input id="current-password" type="password" autocomplete="current-password" maxlength="128" />
-                  </label>
-                  <label class="auth-field">
-                    <span>New password</span>
-                    <input id="new-password" type="password" autocomplete="new-password" minlength="8" maxlength="128" />
-                  </label>
-                  <label class="auth-field">
-                    <span>Confirm new password</span>
-                    <input id="confirm-password" type="password" autocomplete="new-password" minlength="8" maxlength="128" />
-                  </label>
-                  <button type="submit" class="btn-secondary">Update password</button>
-                  <p id="password-change-status" class="list-row-sub" role="${passwordChangeMessageKind}">${esc(passwordChangeMessage)}</p>
-                </form>
-              </details>
+              ${renderPasswordChangeSectionHtml()}
               ${
                 authState.user?.isAdmin
                   ? `<details class="auth-admin-details">
@@ -8096,7 +8536,7 @@ streamMount.addEventListener(
     if (!(img instanceof HTMLImageElement)) return;
     const cardId = img.dataset.heroCardId;
     if (!cardId) return;
-    const frame = img.closest('.hero-cover-frame, .hero-media-frame, .hero-photo-essay-stage');
+    const frame = img.closest('.hero-cover-frame');
     const validImage = img.naturalWidth >= 120 && img.naturalHeight >= 80;
     if (validImage) {
       if (frame) {
@@ -8123,7 +8563,12 @@ streamMount.addEventListener(
     const img = e.target;
     if (!(img instanceof HTMLImageElement)) return;
     const cardId = img.dataset.heroCardId;
-    if (!cardId || failedImageIds.has(cardId)) return;
+    if (!cardId) {
+      const figure = img.closest('.slide-figure');
+      if (figure) figure.hidden = true;
+      return;
+    }
+    if (failedImageIds.has(cardId)) return;
     failedImageIds.add(cardId);
 
     const card = articleById.get(cardId);
@@ -8135,7 +8580,7 @@ streamMount.addEventListener(
   true
 );
 
-window.addEventListener('popstate', async () => {
+window.addEventListener('popstate', async (event) => {
   if (ignoreNextHistoryPopstate) {
     ignoreNextHistoryPopstate = false;
     return;
@@ -8157,6 +8602,57 @@ window.addEventListener('popstate', async () => {
       }
     }
     return;
+  }
+  const layer =
+    event.state && typeof event.state.riffleLayer === 'string'
+      ? event.state.riffleLayer
+      : 'base';
+  const articleMatch = location.pathname.match(/^\/articles\/([^/]+)$/);
+  const feedMatch = location.pathname.match(/^\/feeds\/([^/]+)$/);
+  if (layer === 'reader' && articleMatch) {
+    const articleId = safeDecodeRouteSegment(articleMatch[1]);
+    if (articleId) {
+      let article = articleById.get(articleId) || null;
+      if (!article) {
+        try {
+          article = await getArticle(articleId);
+          if (article) registerArticle(article);
+        } catch {
+          article = null;
+        }
+      }
+      if (article) {
+        openReaderFor(article, null, { replaceHistory: true });
+        return;
+      }
+    }
+  } else if (layer === 'creator' && feedMatch) {
+    const feedId = safeDecodeRouteSegment(feedMatch[1]);
+    if (feedId) {
+      await openCreatorProfile(feedId, { replaceHistory: true });
+      return;
+    }
+  } else if (layer === 'saved') {
+    openSavedPage(savedViewFromPath(location.pathname), { replaceHistory: true });
+    return;
+  } else if (layer === 'tune') {
+    openTuneDrawer();
+    return;
+  } else if (layer === 'search') {
+    openSearchSheet();
+    return;
+  } else if (layer === 'browse') {
+    openBrowseSheet();
+    return;
+  } else if (layer === 'account') {
+    openAccountSheet({ replaceHistory: true });
+    return;
+  } else if (layer === 'blog' && feedMatch && location.search.includes('stream=1')) {
+    const feedId = safeDecodeRouteSegment(feedMatch[1]);
+    if (feedId) {
+      await enterBlogStream(feedId, { replaceHistory: true });
+      return;
+    }
   }
   if (scopedBlogId) {
     suppressHistoryBackOnClose = true;
@@ -8414,15 +8910,6 @@ appEl.addEventListener('click', async (e) => {
       await loadActiveDeck();
       break;
     }
-    case 'dismiss-gesture-cue': {
-      gestureCueDismissed = true;
-      try {
-        localStorage.setItem(GESTURE_CUE_KEY, '1');
-      } catch {}
-      document.querySelectorAll('.gesture-cue').forEach((cue) => cue.remove());
-      announce('Gesture tips dismissed');
-      break;
-    }
     case 'dismiss-insecure-notice': {
       insecureNoticeDismissed = true;
       try {
@@ -8436,9 +8923,6 @@ appEl.addEventListener('click', async (e) => {
       await switchStreamMode(mode);
       break;
     }
-    case 'load-following-stream':
-      await loadActiveDeck();
-      break;
     case 'next-post':
       goNextPost();
       break;
@@ -8460,7 +8944,7 @@ appEl.addEventListener('click', async (e) => {
       const clamped = Math.max(0, Math.min(slides.length, idx));
       if (clamped === slideIndex) break;
       scrollToSlide(clamped);
-      announce(clamped === 0 ? 'Cover' : `Page ${clamped} of ${slides.length}`);
+      announce(slideAriaLabel(slides, clamped));
       break;
     }
     case 'open-reader': {
@@ -8634,7 +9118,6 @@ appEl.addEventListener('click', async (e) => {
       if (!article) break;
       const ok = await copyTextToClipboard(readerArticleUrl(article));
       showToast(ok ? 'Link copied' : 'Could not copy link');
-      announce(ok ? 'Link copied' : 'Could not copy link');
       break;
     }
     case 'share-article': {
@@ -8745,6 +9228,7 @@ appEl.addEventListener('click', async (e) => {
       else if (savedView === 'liked') refreshLikedShelf();
       else if (savedView === 'continue') refreshContinueShelf();
       else if (savedView === 'history') refreshHistoryShelf();
+      else refreshSavedShelf();
       break;
     }
     case 'clear-history': {
@@ -8758,11 +9242,13 @@ appEl.addEventListener('click', async (e) => {
       if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
       try {
         await clearHistory();
+        try {
+          localStorage.removeItem(READER_POSITIONS_KEY);
+        } catch {}
         historyItemsList = [];
         savedQuery = '';
         renderSheet();
         showToast('History cleared');
-        announce('History cleared');
       } catch {
         if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
         showToast('Could not clear history');
@@ -8809,18 +9295,9 @@ appEl.addEventListener('click', async (e) => {
         if (readerState?.articleId === selection.articleId && hl) {
           readerHighlights = [hl, ...readerHighlights.filter((item) => item.id !== hl.id)];
           markArticleSavedLocally(selection.articleId);
-          const savedList = savedItemsList;
-          if (savedList.length > 0 && !savedList.some((item) => (item.id || item.articleId) === selection.articleId)) {
-            const art = articleById.get(selection.articleId);
-            if (art) {
-              savedItemsList = [art, ...savedList];
-              if (savedShelfOpen) patchSavedResultsAndCount();
-            }
-          }
           patchReaderHighlights();
           applyReaderHighlights();
           showToast('Highlight saved · Article kept in Saved');
-          announce('Highlight saved');
         }
         pendingHighlightSelection = null;
         window.getSelection?.()?.removeAllRanges?.();
@@ -8833,13 +9310,11 @@ appEl.addEventListener('click', async (e) => {
           patchReaderHighlights();
           applyReaderHighlights();
           showToast('Saved offline · will sync when back online');
-          announce('Highlight saved offline');
           pendingHighlightSelection = null;
           window.getSelection?.()?.removeAllRanges?.();
           hideHighlightSelectionBar();
         } else {
           showToast(err?.status === 401 ? 'Sign in to save highlights' : 'Could not save highlight');
-          announce('Could not save highlight');
         }
       } finally {
         highlightSaving = false;
@@ -8883,7 +9358,6 @@ appEl.addEventListener('click', async (e) => {
         patchReaderHighlights();
         if (savedShelfOpen && savedView === 'highlights') patchSavedResultsAndCount();
         showToast(note ? 'Note saved offline' : 'Note cleared offline');
-        announce('Highlight note saved offline');
         break;
       }
       highlightNoteSaving = true;
@@ -8903,11 +9377,9 @@ appEl.addEventListener('click', async (e) => {
         patchReaderHighlights();
         if (savedShelfOpen && savedView === 'highlights') patchSavedResultsAndCount();
         showToast(updated?.note ? 'Note saved' : 'Note cleared');
-        announce('Highlight note saved');
       } catch {
         if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
         showToast('Could not save note');
-        announce('Could not save note');
       } finally {
         highlightNoteSaving = false;
       }
@@ -8930,7 +9402,6 @@ appEl.addEventListener('click', async (e) => {
           undoLabel: pendingItem ? 'Undo' : null,
           onUndo: () => restorePendingHighlight(pendingItem)
         });
-        announce('Queued highlight removed');
         break;
       }
       const removed =
@@ -8949,11 +9420,9 @@ appEl.addEventListener('click', async (e) => {
           undoLabel: removed ? 'Undo' : null,
           onUndo: () => restoreDeletedHighlight(removed)
         });
-        announce('Highlight removed');
       } catch {
         if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
         showToast('Could not remove highlight');
-        announce('Could not remove highlight');
       }
       break;
     }
@@ -8976,7 +9445,6 @@ appEl.addEventListener('click', async (e) => {
           undoLabel: pendingItem ? 'Undo' : null,
           onUndo: () => restorePendingHighlight(pendingItem)
         });
-        announce('Queued highlight removed');
         break;
       }
       const removed =
@@ -8997,11 +9465,9 @@ appEl.addEventListener('click', async (e) => {
           undoLabel: removed ? 'Undo' : null,
           onUndo: () => restoreDeletedHighlight(removed)
         });
-        announce('Highlight removed');
       } catch {
         if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
         showToast('Could not remove highlight');
-        announce('Could not remove highlight');
       }
       break;
     }
@@ -9051,16 +9517,20 @@ appEl.addEventListener('click', async (e) => {
       });
       break;
     }
-    case 'jump-tune-account': {
-      const box = document.getElementById('tune-account-box');
-      if (!box) break;
-      box.scrollIntoView({ block: 'start', behavior: scrollBehavior() });
-      const firstAction = box.querySelector(
-        'button:not([disabled]), a[href], summary'
-      );
-      if (firstAction instanceof HTMLElement) firstAction.focus({ preventScroll: true });
+    case 'jump-tune-account':
+      focusTuneAccountBox();
       break;
-    }
+    case 'open-account':
+      openAccountSheet();
+      break;
+    case 'close-account':
+      closeActiveModal();
+      break;
+    case 'open-account-settings':
+      accountOpen = false;
+      openTuneDrawer();
+      requestAnimationFrame(focusTuneAccountBox);
+      break;
     case 'close-tune':
       closeActiveModal();
       break;
@@ -9136,23 +9606,13 @@ appEl.addEventListener('click', async (e) => {
       break;
     }
     case 'start-backfill': {
-      const feedId = trigger.getAttribute('data-feed-id');
-      if (!feedId) break;
-      if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
-      try {
-        const res = await startBackfill(feedId, { maxItems: 20 });
-        if (res?.run) backfillRunsByFeed.set(feedId, res.run);
-        showToast('Backfill started');
-        await refreshBackfillRuns([feedId]);
-        const latest = latestBackfillRun(feedId);
-        scheduleBackfillPoll(
-          Boolean(latest && (latest.status === 'queued' || latest.status === 'running'))
-        );
-      } catch (err) {
-        showToast(err?.payload?.error || 'Could not start backfill');
-      } finally {
-        patchBackfillStatuses();
-      }
+      await startBackfillForFeed(trigger.getAttribute('data-feed-id'), trigger);
+      break;
+    }
+    case 'start-backfill-selected': {
+      const select = document.getElementById('tune-admin-backfill-feed');
+      const feedId = select instanceof HTMLSelectElement ? select.value : '';
+      await startBackfillForFeed(feedId, trigger);
       break;
     }
     case 'discover-feed': {
@@ -9163,6 +9623,7 @@ appEl.addEventListener('click', async (e) => {
       const siteUrl = urlInput instanceof HTMLInputElement ? urlInput.value.trim() : '';
       discoverCandidates = [];
       discoverCandidateIndex = 0;
+      discoverSiteUrl = '';
       patchDiscoverCandidates();
       if (!siteUrl) {
         if (errorEl) {
@@ -9187,6 +9648,7 @@ appEl.addEventListener('click', async (e) => {
         } else {
           discoverCandidates = candidates;
           discoverCandidateIndex = 0;
+          discoverSiteUrl = typeof data?.url === 'string' ? data.url : '';
           const first = candidates[0];
           if (urlInput instanceof HTMLInputElement && first.feedUrl) urlInput.value = first.feedUrl;
           if (
@@ -9202,7 +9664,6 @@ appEl.addEventListener('click', async (e) => {
               ? 'Feed found. Review and click Add feed.'
               : `Found ${candidates.length} feeds. Pick one, then click Add feed.`;
           if (statusEl) statusEl.textContent = message;
-          announce(message);
         }
       } catch (err) {
         if (statusEl) statusEl.textContent = '';
@@ -9211,8 +9672,6 @@ appEl.addEventListener('click', async (e) => {
           errorEl.textContent = message;
           errorEl.hidden = false;
         }
-        showToast(message);
-        announce(message);
       } finally {
         if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
       }
@@ -9239,7 +9698,6 @@ appEl.addEventListener('click', async (e) => {
       const message = `Using ${candidate.title || candidate.feedUrl}. Review and click Add feed.`;
       const statusEl = document.getElementById('add-feed-status');
       if (statusEl) statusEl.textContent = message;
-      announce(message);
       break;
     }
     case 'add-feed': {
@@ -9261,12 +9719,17 @@ appEl.addEventListener('click', async (e) => {
       }
       if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
       try {
-        const res = await addFeed({ feedUrl, title, topics: selectedTopics });
+        const res = await addFeed({
+          feedUrl,
+          title,
+          topics: selectedTopics,
+          siteUrl: discoverSiteUrl || ''
+        });
         discoverCandidates = [];
         discoverCandidateIndex = 0;
+        discoverSiteUrl = '';
         patchDiscoverCandidates();
         showToast(`Added ${res?.feed?.title || 'feed'}`);
-        announce('Feed added and syncing');
         await refreshTuneFeeds();
       } catch (err) {
         const message = errorMessageForAction(
@@ -9277,8 +9740,6 @@ appEl.addEventListener('click', async (e) => {
           errorEl.textContent = message;
           errorEl.hidden = false;
         }
-        showToast(message);
-        announce(message);
         if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
       }
       break;
@@ -9296,14 +9757,17 @@ appEl.addEventListener('click', async (e) => {
           tuneFeeds[idx] = { ...tuneFeeds[idx], ...res.feed };
           registerBlog(tuneFeeds[idx]);
         }
+        if (res?.feed) {
+          tuneAllFeeds = tuneAllFeeds.map((feed) =>
+            feed.id === feedId ? { ...feed, ...res.feed } : feed
+          );
+        }
         showToast(nextStatus === 'paused' ? 'Feed paused' : 'Feed resumed');
-        announce(nextStatus === 'paused' ? 'Feed paused' : 'Feed resumed');
         if (tuneDrawerOpen) renderSheet();
       } catch (err) {
         if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
         const message = err?.payload?.error || 'Could not update feed.';
         showToast(message);
-        announce(message);
       }
       break;
     }
@@ -9324,6 +9788,8 @@ appEl.addEventListener('click', async (e) => {
       try {
         await deleteFeed(feedId);
         tuneFeeds = tuneFeeds.filter((item) => item.id !== feedId);
+        tuneAllFeeds = tuneAllFeeds.filter((item) => item.id !== feedId);
+        backfillTrackedFeedIds.delete(feedId);
         if (feed) {
           state = normalizeTaste({
             ...state,
@@ -9335,7 +9801,6 @@ appEl.addEventListener('click', async (e) => {
         }
         invalidateStreamCaches();
         showToast('Feed removed');
-        announce('Feed removed');
         if (tuneDrawerOpen) renderSheet();
         const card = currentCard();
         loadActiveDeck({ restorePostId: card?.id || null, restoreSlide: slideIndex }).catch(() => {});
@@ -9343,7 +9808,6 @@ appEl.addEventListener('click', async (e) => {
         if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
         const message = err?.payload?.error || 'Could not remove feed.';
         showToast(message);
-        announce(message);
       }
       break;
     }
@@ -9387,6 +9851,15 @@ sheetMount.addEventListener('input', (e) => {
   if (target.id === 'browse-search') {
     browseQuery = target.value;
     patchBrowseResults();
+  }
+  if (target.id === 'add-feed-url') {
+    discoverSiteUrl = '';
+  }
+});
+
+sheetMount.addEventListener('change', (e) => {
+  if (e.target instanceof HTMLSelectElement && e.target.id === 'tune-admin-backfill-feed') {
+    patchBackfillStatuses();
   }
 });
 
@@ -9462,7 +9935,6 @@ opmlFileInput.addEventListener('change', async (e) => {
       message = 'No new feeds imported';
     }
     showToast(message);
-    announce(message);
     if (!state.onboardingComplete) {
       const boot = await getBootstrap().catch(() => null);
       if (boot) ingestBootstrapPayload(boot);
@@ -9474,7 +9946,6 @@ opmlFileInput.addEventListener('change', async (e) => {
   } catch (err) {
     const message = errorMessageForAction(err, 'Could not import that OPML file.');
     showToast(message);
-    announce(message);
   } finally {
     e.target.value = '';
   }
@@ -9517,7 +9988,7 @@ function seekFromSlideRail(clientX, rail) {
   const target = Math.round(ratio * slides.length);
   if (target === slideIndex) return;
   scrollToSlide(target);
-  announce(target === 0 ? 'Cover' : `Page ${target} of ${slides.length}`);
+  announce(slideAriaLabel(slides, target));
 }
 
 appEl.addEventListener('pointerdown', (e) => {

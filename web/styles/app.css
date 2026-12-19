@@ -197,20 +197,6 @@ button {
   gap: 4px;
 }
 
-.btn-inline-quiet {
-  min-height: 44px;
-  padding: 6px 10px;
-  color: var(--ink-secondary);
-  font-weight: 600;
-  font-size: 0.86rem;
-  text-decoration: underline;
-  text-decoration-color: var(--border-subtle);
-  text-underline-offset: 4px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  white-space: nowrap;
-}
 
 .auth-form {
   display: flex;
@@ -466,9 +452,6 @@ button {
   gap: 8px;
 }
 
-.top-chrome-spacer {
-  display: none;
-}
 
 .top-brand {
   display: inline-flex;
@@ -765,8 +748,7 @@ button {
 }
 
 .next-card-peek,
-.desktop-side-controls,
-.keyboard-hint {
+.desktop-side-controls {
   display: none !important;
 }
 
@@ -1251,13 +1233,19 @@ button {
   gap: 10px;
 }
 
-.segmented-row.saved-view-tabs {
-  grid-template-columns: repeat(5, minmax(0, 1fr));
+.saved-view-tabs {
+  display: flex;
+  gap: 4px;
+  overflow-x: auto;
+  padding-bottom: 2px;
+  scrollbar-width: thin;
 }
 
 .saved-view-tabs .seg-btn {
-  padding: 6px 2px;
-  font-size: 0.72rem;
+  flex: 1 0 auto;
+  min-width: 62px;
+  padding: 6px 9px;
+  font-size: 0.74rem;
 }
 
 .saved-clear-history-btn {
@@ -1269,8 +1257,9 @@ button {
 
 @media (max-width: 420px) {
   .saved-view-tabs .seg-btn {
-    font-size: 0.64rem;
-    padding: 6px 1px;
+    font-size: 0.72rem;
+    padding: 6px 8px;
+    min-width: 58px;
   }
 }
 
@@ -1456,9 +1445,7 @@ button {
   100% { background-position: -200% 0; }
 }
 
-.hero-cover-frame.is-loading,
-.hero-media-frame.is-loading,
-.hero-photo-essay-stage.is-loading {
+.hero-cover-frame.is-loading {
   background-image: linear-gradient(
     100deg,
     var(--bg-elevated) 25%,
@@ -1470,9 +1457,7 @@ button {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .hero-cover-frame.is-loading,
-  .hero-media-frame.is-loading,
-  .hero-photo-essay-stage.is-loading {
+  .hero-cover-frame.is-loading {
     animation: none;
     background-image: none;
   }
@@ -1611,36 +1596,8 @@ button {
   gap: 12px;
 }
 
-.slide-folio {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 10px;
-  padding-bottom: 10px;
-  border-bottom: 1px solid var(--border-subtle);
-}
 
-.slide-folio-title {
-  font-family: var(--font-serif);
-  font-size: 0.82rem;
-  font-style: italic;
-  color: var(--ink-secondary);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  min-width: 0;
-}
 
-.slide-folio-page {
-  font-family: var(--font-sans);
-  font-size: 0.68rem;
-  font-weight: 700;
-  text-transform: uppercase;
-  letter-spacing: 0.09em;
-  color: var(--accent);
-  white-space: nowrap;
-  flex-shrink: 0;
-}
 
 .slide-eyebrow {
   font-family: var(--font-sans);
@@ -1736,24 +1693,7 @@ button {
   color: var(--ink-secondary);
 }
 
-.short-post-inline-footer {
-  margin-top: 10px;
-  padding: 14px 16px;
-  border-radius: 18px;
-  background: var(--glass-bg-soft);
-  border: 1px solid var(--glass-edge);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  flex-wrap: wrap;
-}
 
-.short-post-inline-label {
-  font-family: var(--font-serif);
-  font-size: 0.92rem;
-  color: var(--ink-secondary);
-}
 
 /* Handoff & outtro */
 .handoff-box,
@@ -2510,15 +2450,6 @@ button {
   text-decoration-thickness: 2px;
 }
 
-.reader-article .reader-original-link {
-  text-decoration: none;
-  min-height: 44px;
-  padding: 4px 8px;
-  font-weight: 600;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-}
 
 .reader-article pre {
   margin: 20px 0;
@@ -3525,12 +3456,6 @@ a.list-row:hover {
   gap: 14px;
 }
 
-.creator-hero {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-}
 
 .creator-avatar {
   width: 52px;
@@ -4574,4 +4499,174 @@ button.chrome-scope-meta:focus-visible .chrome-scope-title {
   min-height: 44px;
   padding: 6px 10px;
   font-size: 0.78rem;
+}
+
+/* ============================================================
+   ACCOUNT MENU, FEED HEALTH & REMAINING RESPONSIVE POLISH
+   ============================================================ */
+.account-panel {
+  max-width: 560px;
+}
+
+.account-sheet-body {
+  gap: 8px;
+}
+
+.account-sheet-body .tune-box:first-child {
+  padding-top: 4px;
+}
+
+.account-sheet-body .auth-admin-details {
+  margin: 0;
+  padding: 4px 0 8px;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.saved-note {
+  margin: 0 2px;
+  font-family: var(--font-sans);
+  font-size: 0.78rem;
+  color: var(--ink-secondary);
+}
+
+.auth-field select {
+  width: 100%;
+  min-height: 44px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--glass-bg-strong);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 0.9rem;
+}
+
+.auth-field select:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.tune-health-box {
+  gap: 10px;
+}
+
+.tune-health-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.tune-health-item {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px 0;
+  border-top: 1px solid var(--border-subtle);
+}
+
+.tune-health-item:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.tune-health-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.tune-health-head .btn-secondary {
+  min-height: 44px;
+  padding: 6px 12px;
+  font-size: 0.78rem;
+}
+
+.tune-health-error {
+  font-family: var(--font-sans);
+  font-size: 0.78rem;
+  color: var(--like);
+  overflow-wrap: anywhere;
+}
+
+.admin-backfill-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 6px;
+}
+
+.admin-backfill-form .btn-secondary {
+  min-height: 44px;
+}
+
+@media (max-width: 719px) {
+  .top-chrome-actions .pill-label {
+    display: none;
+  }
+
+  .top-chrome-actions .chrome-pill,
+  .top-chrome-actions .browse-pill {
+    width: 44px;
+    min-width: 44px;
+    padding: 0;
+  }
+}
+
+@media (min-width: 720px) {
+  .top-chrome-actions .chrome-pill,
+  .top-chrome-actions .browse-pill {
+    width: auto;
+    min-width: 44px;
+    padding: 6px 10px;
+  }
+
+  .top-chrome-actions .pill-label {
+    display: inline;
+  }
+}
+
+@media (max-width: 480px) {
+  .browse-pill {
+    display: none;
+  }
+
+  .top-brand .brand-name {
+    display: none;
+  }
+}
+
+@media (max-width: 380px) {
+  .reader-read-word {
+    display: none;
+  }
+}
+
+.slide-figure[hidden] {
+  display: none;
+}
+
+.hero-headline-btn {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  letter-spacing: inherit;
+  line-height: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.hero-headline-btn:hover {
+  color: var(--accent);
+}
+
+.hero-headline-btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: 4px;
 }
