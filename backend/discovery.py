@@ -25,6 +25,17 @@ FEED_LINK_TYPES = frozenset({
     "application/xml",
     "text/xml",
 })
+GENERIC_FEED_TITLES = frozenset({
+    "atom",
+    "atom 1.0",
+    "feed",
+    "feeds",
+    "json feed",
+    "rss",
+    "rss 2.0",
+    "rss2",
+    "xml",
+})
 
 
 def _safe_urljoin(base: str, ref: str) -> str | None:
@@ -79,7 +90,8 @@ def _extract_link_candidates(html: str, base_url: str) -> list[dict[str, str]]:
         if "alternate" not in rels:
             continue
         ctype = str(link.get("type") or "").split(";", 1)[0].strip().lower()
-        if ctype not in FEED_LINK_TYPES:
+        # Generic application/json links are usually site APIs (e.g. wp-json), not JSON Feeds.
+        if ctype not in FEED_LINK_TYPES or ctype == "application/json":
             continue
         href = str(link.get("href") or "").strip()
         if not href:
@@ -89,6 +101,8 @@ def _extract_link_candidates(html: str, base_url: str) -> list[dict[str, str]]:
             continue
         seen.add(absolute)
         title = str(link.get("title") or "").strip()[:120]
+        if title.casefold() in GENERIC_FEED_TITLES:
+            title = ""
         candidates.append({"feedUrl": absolute, "title": title, "type": ctype})
         if len(candidates) >= MAX_DISCOVERY_CANDIDATES:
             break
