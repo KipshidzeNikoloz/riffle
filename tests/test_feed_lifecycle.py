@@ -165,6 +165,15 @@ def test_feed_update_pause_resume_ownership_and_due_skip(tmp_path, monkeypatch):
         assert feed_id in {f["id"] for f in database.get_feeds_due_for_sync(limit=500)}
         assert len(started) >= 2
 
+        # A sync finishing after a pause must not silently re-activate the feed.
+        database.update_feed_metadata(feed_id, {"status": "paused"})
+        database.update_feed_sync_state(
+            feed_id, {"status": "active", "lastFetchedAt": "2026-12-19T12:00:00Z"}
+        )
+        preserved = database.get_feed(feed_id)
+        assert preserved["status"] == "paused"
+        assert preserved["lastFetchedAt"] == "2026-12-19T12:00:00Z"
+
 
 def test_feed_soft_delete_preserves_saved_and_cleans_taste(tmp_path, monkeypatch):
     _configure(tmp_path, monkeypatch)
@@ -224,6 +233,10 @@ def test_feed_soft_delete_preserves_saved_and_cleans_taste(tmp_path, monkeypatch
         assert feed_id not in {f["id"] for f in database.get_feeds_due_for_sync(limit=500)}
         assert database.get_feed(feed_id)["status"] == "removed"
 
+        # A sync finishing after removal must not resurrect the feed.
+        database.update_feed_sync_state(feed_id, {"status": "active"})
+        assert database.get_feed(feed_id)["status"] == "removed"
+
         saved = client.get("/api/saved").json()["items"]
         assert any(item["id"] == "art-private-1" for item in saved)
         highlights = client.get("/api/highlights").json()["items"]
@@ -239,6 +252,17 @@ def test_feed_soft_delete_preserves_saved_and_cleans_taste(tmp_path, monkeypatch
         )
         assert feed_id not in taste.get("followedFeedIds", [])
         assert feed_id not in taste.get("mutedFeedIds", [])
+
+        # Removing a feed does not reserve its URL forever.
+        assert not database.feed_url_exists("https://example.org/private.xml", user_id=1)
+        readded = client.post(
+            "/api/feeds",
+            json={"feedUrl": "https://example.org/private.xml", "title": "Re-added"},
+            headers=headers,
+        )
+        assert readded.status_code == 201
+        assert readded.json()["feed"]["id"] == feed_id
+        assert readded.json()["feed"]["status"] == "active"
 
 
 def test_opml_export_includes_followed_and_imported_only(tmp_path, monkeypatch):
