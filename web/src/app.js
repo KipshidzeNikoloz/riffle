@@ -218,7 +218,7 @@ function writeLastUserId(userId) {
 }
 
 // Overlays
-let readerState = null; // { articleId, resumeAnchorId, openedAt, loading, restoreRatio, restored }
+let readerState = null; // { articleId, resumeAnchorId, loading, restoreRatio, restored }
 const READER_POSITIONS_KEY = 'riffle_reader_positions_v1';
 const READER_POSITIONS_MAX = 200;
 let readerPositionSaveTimer = null;
@@ -800,6 +800,19 @@ function slideContentPageNumber(slides, idx) {
   return slides
     .slice(0, idx)
     .filter((slide) => slide && slide.kind === 'content').length;
+}
+
+function folioCounterLabel(slides, idx) {
+  const totalSlides = (Array.isArray(slides) ? slides.length : 0) + 1;
+  if (idx <= 0) return `COVER · 01/${String(totalSlides).padStart(2, '0')}`;
+  const slide = slides[idx - 1];
+  if (slide?.kind === 'outtro') return 'FINISHED';
+  if (slide?.kind === 'reader-handoff') return 'CONTINUE';
+  const total = Math.max(
+    1,
+    slides.filter((item) => item && item.kind === 'content').length
+  );
+  return `PAGE ${Math.max(1, slideContentPageNumber(slides, idx))} OF ${total}`;
 }
 
 function slideAriaLabel(slides, idx) {
@@ -1640,9 +1653,6 @@ function syncCarouselChrome(newIdx, card, slides) {
     else bar.removeAttribute('aria-current');
   });
 
-  const contentTotal = slides.filter((s) => s.kind === 'content').length;
-  const activeSlide = clamped === 0 ? null : slides[clamped - 1];
-
   const rail = document.querySelector('#card-stage .slide-rail');
   if (rail) {
     const railLabel = slideAriaLabel(slides, clamped);
@@ -1654,19 +1664,8 @@ function syncCarouselChrome(newIdx, card, slides) {
     });
   }
 
-  const pad2 = (n) => String(n).padStart(2, '0');
-  const totalSlides = maxIdx + 1;
-  const counterLabel =
-    clamped === 0
-      ? `COVER · 01/${pad2(totalSlides)}`
-      : activeSlide?.kind === 'outtro'
-      ? 'FINISHED'
-      : activeSlide?.kind === 'reader-handoff'
-      ? 'CONTINUE'
-      : `PAGE ${Math.max(1, slideContentPageNumber(slides, clamped))} OF ${Math.max(1, contentTotal)}`;
-
   const counterEl = document.querySelector('#card-stage .card-folio-counter');
-  if (counterEl) counterEl.textContent = counterLabel;
+  if (counterEl) counterEl.textContent = folioCounterLabel(slides, clamped);
 
   const sourceEl = document.querySelector('#card-stage .card-folio-source');
   if (sourceEl) {
@@ -2253,7 +2252,6 @@ async function openReaderFor(
   readerState = {
     articleId: article.id,
     resumeAnchorId,
-    openedAt: performance.now(),
     loading: needsFetch,
     restoreRatio: resumeAnchorId ? null : getReaderPositionRatio(article.id),
     restored: false,
@@ -4352,6 +4350,35 @@ function filteredContinueEntries() {
   });
 }
 
+function renderSavedArticleCard({
+  blogTitle,
+  metaText,
+  title,
+  hook = '',
+  progressHtml = '',
+  actionsHtml,
+  className = ''
+}) {
+  const trimmedHook = String(hook || '').replace(/\s+/g, ' ').trim();
+  const excerpt = trimmedHook
+    ? trimmedHook.length > 190
+      ? `${trimmedHook.slice(0, 190).trim()}…`
+      : trimmedHook
+    : '';
+  return `
+    <article class="saved-card${className ? ` ${className}` : ''}">
+      <div class="saved-card-top">
+        <span class="saved-card-blog">${esc(blogTitle)}</span>
+        <span class="saved-card-meta">${esc(metaText)}</span>
+      </div>
+      <h3 class="saved-card-title" dir="auto">${esc(title || 'Untitled')}</h3>
+      ${excerpt ? `<p class="saved-card-excerpt" dir="auto">${esc(excerpt)}</p>` : ''}
+      ${progressHtml}
+      <div class="saved-card-actions">${actionsHtml}</div>
+    </article>
+  `;
+}
+
 function renderLikedPageItemsHtml() {
   if (likedLoading && likedItemsList.length === 0) {
     return `<p class="saved-empty" role="status">Loading liked articles…</p>`;
@@ -4371,31 +4398,27 @@ function renderLikedPageItemsHtml() {
       const artId = a.id || a.articleId;
       const safeUrl = safeHttpUrl(a.canonicalUrl);
       const mins = Number(a.estimatedReadMinutes) || 1;
-      const hook = String(a.hookExcerpt || '').replace(/\s+/g, ' ').trim();
-      return `
-        <article class="saved-card">
-          <div class="saved-card-top">
-            <span class="saved-card-blog">${esc(b?.title || a.feedTitle || 'Liked article')}</span>
-            <span class="saved-card-meta">${mins} min read</span>
-          </div>
-          <h3 class="saved-card-title" dir="auto">${esc(a.title || 'Untitled')}</h3>
-          ${hook ? `<p class="saved-card-excerpt" dir="auto">${esc(hook.length > 190 ? `${hook.slice(0, 190).trim()}…` : hook)}</p>` : ''}
-          <div class="saved-card-actions">
-            <button type="button" class="btn-primary saved-open-btn" data-action="open-article-from-saved" data-article-id="${esc(artId)}">
-              Open
-            </button>
-            ${
-              safeUrl
-                ? `<a class="btn-secondary" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">Original</a>`
-                : ''
-            }
-            <button type="button" class="btn-secondary" data-action="toggle-like" data-article-id="${esc(artId)}" aria-label="Remove ${esc(a.title || 'article')} from liked" aria-pressed="true">
-              ${icon('heartFilled', { size: 14 })}
-              <span>Liked</span>
-            </button>
-          </div>
-        </article>
+      const actionsHtml = `
+        <button type="button" class="btn-primary saved-open-btn" data-action="open-article-from-saved" data-article-id="${esc(artId)}">
+          Open
+        </button>
+        ${
+          safeUrl
+            ? `<a class="btn-secondary" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">Original</a>`
+            : ''
+        }
+        <button type="button" class="btn-secondary" data-action="toggle-like" data-article-id="${esc(artId)}" aria-label="Remove ${esc(a.title || 'article')} from liked" aria-pressed="true">
+          ${icon('heartFilled', { size: 14 })}
+          <span>Liked</span>
+        </button>
       `;
+      return renderSavedArticleCard({
+        blogTitle: b?.title || a.feedTitle || 'Liked article',
+        metaText: `${mins} min read`,
+        title: a.title || 'Untitled',
+        hook: a.hookExcerpt,
+        actionsHtml
+      });
     })
     .join('')}</div>`;
 }
@@ -4418,31 +4441,30 @@ function renderContinuePageItemsHtml() {
       const b = article ? resolveBlogForArticle(article) : null;
       const pct = Math.round(entry.ratio * 100);
       const updated = entry.updatedAt ? formatRelativeTime(new Date(entry.updatedAt).toISOString()) : '';
-      const title = article?.title || entry.title || 'Saved reading position';
-      const blogTitle = b?.title || entry.feedTitle || article?.feedTitle || 'Reading position';
       const safeUrl = safeHttpUrl(article?.canonicalUrl || entry.canonicalUrl);
-      return `
-        <article class="saved-card continue-card">
-          <div class="saved-card-top">
-            <span class="saved-card-blog">${esc(blogTitle)}</span>
-            <span class="saved-card-meta">${pct}% read${updated ? ` · ${esc(updated)}` : ''}</span>
-          </div>
-          <h3 class="saved-card-title" dir="auto">${esc(title)}</h3>
-          <div class="continue-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Reading progress">
-            <span class="continue-progress-fill" style="width: ${pct}%"></span>
-          </div>
-          <div class="saved-card-actions">
-            <button type="button" class="btn-primary saved-open-btn" data-action="open-continue-article" data-article-id="${esc(entry.articleId)}">
-              Continue
-            </button>
-            ${
-              safeUrl
-                ? `<a class="btn-secondary" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">Original</a>`
-                : ''
-            }
-          </div>
-        </article>
+      const actionsHtml = `
+        <button type="button" class="btn-primary saved-open-btn" data-action="open-continue-article" data-article-id="${esc(entry.articleId)}">
+          Continue
+        </button>
+        ${
+          safeUrl
+            ? `<a class="btn-secondary" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">Original</a>`
+            : ''
+        }
       `;
+      const progressHtml = `
+        <div class="continue-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Reading progress">
+          <span class="continue-progress-fill" style="width: ${pct}%"></span>
+        </div>
+      `;
+      return renderSavedArticleCard({
+        blogTitle: b?.title || entry.feedTitle || article?.feedTitle || 'Reading position',
+        metaText: `${pct}% read${updated ? ` · ${updated}` : ''}`,
+        title: article?.title || entry.title || 'Saved reading position',
+        progressHtml,
+        actionsHtml,
+        className: 'continue-card'
+      });
     })
     .join('')}</div>`;
 }
@@ -4529,43 +4551,39 @@ function renderSavedPageItemsHtml() {
       const artId = a.id || a.articleId;
       const safeUrl = safeHttpUrl(a.canonicalUrl);
       const mins = Number(a.estimatedReadMinutes) || 1;
-      const hook = String(a.hookExcerpt || '').replace(/\s+/g, ' ').trim();
       const savedAt = Date.parse(a.savedAt || '');
       const savedLabel = Number.isFinite(savedAt) ? formatAge(new Date(savedAt).toISOString()) : '';
-      return `
-        <article class="saved-card">
-          <div class="saved-card-top">
-            <span class="saved-card-blog">${esc(b?.title || a.feedTitle || 'Saved article')}</span>
-            <span class="saved-card-meta">${mins} min read${savedLabel ? ` · ${esc(savedLabel)}` : ''}</span>
-          </div>
-          <h3 class="saved-card-title" dir="auto">${esc(a.title || 'Untitled')}</h3>
-          ${hook ? `<p class="saved-card-excerpt" dir="auto">${esc(hook.length > 190 ? `${hook.slice(0, 190).trim()}…` : hook)}</p>` : ''}
-          <div class="saved-card-actions">
-            <button
-              type="button"
-              class="btn-primary saved-open-btn"
-              data-action="open-article-from-saved"
-              data-article-id="${esc(artId)}"
-            >
-              Open
-            </button>
-            ${
-              safeUrl
-                ? `<a class="btn-secondary" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">Original</a>`
-                : ''
-            }
-            <button
-              type="button"
-              class="btn-secondary"
-              data-action="toggle-save"
-              data-article-id="${esc(artId)}"
-              aria-label="Remove ${esc(a.title || 'article')} from saved"
-            >
-              Remove
-            </button>
-          </div>
-        </article>
+      const actionsHtml = `
+        <button
+          type="button"
+          class="btn-primary saved-open-btn"
+          data-action="open-article-from-saved"
+          data-article-id="${esc(artId)}"
+        >
+          Open
+        </button>
+        ${
+          safeUrl
+            ? `<a class="btn-secondary" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">Original</a>`
+            : ''
+        }
+        <button
+          type="button"
+          class="btn-secondary"
+          data-action="toggle-save"
+          data-article-id="${esc(artId)}"
+          aria-label="Remove ${esc(a.title || 'article')} from saved"
+        >
+          Remove
+        </button>
       `;
+      return renderSavedArticleCard({
+        blogTitle: b?.title || a.feedTitle || 'Saved article',
+        metaText: `${mins} min read${savedLabel ? ` · ${savedLabel}` : ''}`,
+        title: a.title || 'Untitled',
+        hook: a.hookExcerpt,
+        actionsHtml
+      });
     })
     .join('')}</div>`;
 }
@@ -4709,30 +4727,27 @@ function renderHistoryPageItemsHtml() {
       const b = resolveBlogForArticle(a);
       const artId = a.id || a.articleId;
       const mins = Number(a.estimatedReadMinutes) || 1;
-      const hook = String(a.hookExcerpt || '').replace(/\s+/g, ' ').trim();
       const stamp = a.openedAt || a.viewedAt;
       const rel = stamp ? formatRelativeTime(stamp) : '';
       const mode = a.openedAt ? 'Opened' : 'Viewed';
-      return `
-        <article class="saved-card history-card">
-          <div class="saved-card-top">
-            <span class="saved-card-blog">${esc(b?.title || a.feedTitle || 'Article')}</span>
-            <span class="saved-card-meta">${mode}${rel ? ` ${esc(rel)}` : ''} · ${mins} min read</span>
-          </div>
-          <h3 class="saved-card-title" dir="auto">${esc(a.title || 'Untitled')}</h3>
-          ${hook ? `<p class="saved-card-excerpt" dir="auto">${esc(hook.length > 190 ? `${hook.slice(0, 190).trim()}…` : hook)}</p>` : ''}
-          <div class="saved-card-actions">
-            <button
-              type="button"
-              class="btn-primary saved-open-btn"
-              data-action="open-article-from-saved"
-              data-article-id="${esc(artId)}"
-            >
-              Open
-            </button>
-          </div>
-        </article>
+      const actionsHtml = `
+        <button
+          type="button"
+          class="btn-primary saved-open-btn"
+          data-action="open-article-from-saved"
+          data-article-id="${esc(artId)}"
+        >
+          Open
+        </button>
       `;
+      return renderSavedArticleCard({
+        blogTitle: b?.title || a.feedTitle || 'Article',
+        metaText: `${mode}${rel ? ` ${rel}` : ''} · ${mins} min read`,
+        title: a.title || 'Untitled',
+        hook: a.hookExcerpt,
+        actionsHtml,
+        className: 'history-card'
+      });
     })
     .join('')}</div>`;
 }
@@ -6154,18 +6169,7 @@ function renderStream() {
   const totalSlides = 1 + slides.length;
   if (slideIndex >= totalSlides) slideIndex = 0;
 
-  const contentTotal = slides.filter((s) => s.kind === 'content').length;
-  const activeSlide = slideIndex === 0 ? null : slides[slideIndex - 1];
-  const pad2 = (n) => String(n).padStart(2, '0');
-  const counterLabel =
-    slideIndex === 0
-      ? `COVER · 01/${pad2(totalSlides)}`
-      : activeSlide?.kind === 'outtro'
-      ? 'FINISHED'
-      : activeSlide?.kind === 'reader-handoff'
-      ? 'CONTINUE'
-      : `PAGE ${Math.max(1, slideContentPageNumber(slides, slideIndex))} OF ${Math.max(1, contentTotal)}`;
-
+  const counterLabel = folioCounterLabel(slides, slideIndex);
   const isLiked = state.likedIds.includes(card.id);
   const isSaved = state.savedIds.includes(card.id);
   const initialLetter = esc((blog.title || '?').trim()[0] || '?');

@@ -193,4 +193,48 @@ const fontRes = await runFetch(
 assert.equal(await fontRes.text(), 'cached-font');
 await new Promise((resolve) => setTimeout(resolve, 0));
 
+
+// Offline navigation falls back to the cached shell.
+store.set(
+  'https://app.example/index.html',
+  new Response('<!doctype html><title>Riffle</title>', { status: 200 })
+);
+const offlineNavigation = await runFetch(
+  {
+    method: 'GET',
+    mode: 'navigate',
+    url: 'https://app.example/saved/history'
+  },
+  async () => {
+    throw new Error('offline');
+  }
+);
+assert.equal(offlineNavigation.status, 200);
+assert.match(await offlineNavigation.text(), /Riffle/);
+
+// API and non-GET requests are left to the network.
+let bypassResponded = false;
+listeners.get('fetch')({
+  request: {
+    method: 'GET',
+    mode: 'cors',
+    url: 'https://app.example/api/deck'
+  },
+  respondWith() {
+    bypassResponded = true;
+  }
+});
+assert.equal(bypassResponded, false);
+listeners.get('fetch')({
+  request: {
+    method: 'POST',
+    mode: 'cors',
+    url: 'https://app.example/src/app.js'
+  },
+  respondWith() {
+    bypassResponded = true;
+  }
+});
+assert.equal(bypassResponded, false);
+
 console.log('frontend PWA tests passed');
