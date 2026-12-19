@@ -30,6 +30,7 @@ def test_ssrf_url_guard_blocks_private_and_non_http(monkeypatch):
     assert config.is_safe_public_url("http://192.168.1.1/router") is False
     assert config.is_safe_public_url("http://10.0.0.5/internal") is False
     assert config.is_safe_public_url("http://169.254.169.254/latest/meta-data/") is False
+    assert config.is_safe_public_url("http://:@example.com/") is False
     assert config.is_safe_public_url("file:///etc/passwd") is False
     assert config.is_safe_public_url("javascript:alert(1)") is False
 

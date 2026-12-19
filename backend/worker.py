@@ -79,7 +79,7 @@ def _safe_http_url(raw: Any) -> str | None:
         return None
     if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
         return None
-    if parsed.username or parsed.password:
+    if "@" in parsed.netloc or parsed.username or parsed.password:
         return None
     try:
         hostname = parsed.hostname
@@ -801,7 +801,7 @@ async def _run_sync(
             failures = int(feed.get("consecutiveFailures") or 0) + 1
             # Keep long-failing feeds recoverable with capped backoff instead of a permanent "dead" lock.
             status = "degraded"
-            backoff_hours = min(48, 2 ** min(failures, 5))
+            backoff_hours = min(48, 2 ** min(failures, 6))
             error_message = str(exc).strip()[:500] or "Feed sync failed"
             async with db_lock:
                 degraded_in_run += 1

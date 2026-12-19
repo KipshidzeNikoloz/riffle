@@ -74,6 +74,8 @@ def _safe_http_url(raw: Any) -> str | None:
         parsed = urlparse(trimmed)
     except ValueError:
         return None
+    if "@" in parsed.netloc or parsed.username or parsed.password:
+        return None
     if parsed.scheme.lower() in ("http", "https") and parsed.netloc:
         return trimmed
     return None

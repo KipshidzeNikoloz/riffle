@@ -29,7 +29,7 @@ Every post begins on **Slide 0 — the Hero Card**. It acts as the trailer: big 
    │  SLIDE 0: HERO CARD (Current Post)       │◄──►│  SLIDE 1: CAROUSEL PAGE │◄──►│  SLIDE N: OUTTRO / CTA  │
    │  • Blog badge + topic pill               │    │  • ~90–140 clean words  │    │  • "Finished in 2 min"  │
    │  • Hero image OR typographic poster      │    │  • Paragraph-safe split │    │  • More from this blog  │
-   │  • Headline + 2–3 sentence hook          │    │  • Inline images/quotes │    │  • Save / Boost / Open  │
+   │  • Headline + 2–3 sentence hook          │    │  • Inline images/quotes │    │  • Save / Like / Open   │
    │  • "4 slides · 2 min" + [Read Full]      │    │  • Thin top progress    │    │  • "Swipe up for next"  │
    └────────────────────┬─────────────────────┘    └─────────────────────────┘    └─────────────────────────┘
                         │   (Tap "Read Full")
@@ -109,7 +109,7 @@ Half of the best independent blogs on the web have **no cover images at all**—
 └────────────────────────────────────┘
 ```
 
-- **No sign-up wall.** Everything saves immediately to local storage / IndexedDB.
+- **Closed registration:** First run creates the self-hosted admin account; onboarding follows immediately and state is saved to server taste plus local storage caches (no third-party sign-up wall).
 - Tapping **Start Reading** drops the user straight onto a high-confidence, pre-warmed Hero Card—never a loading spinner wall.
 
 ---
@@ -224,7 +224,7 @@ Slides in cleanly over the stream when tapping `[≡ Tune]`:
 2. **Active Topics:** Toggleable chips (add/remove genres at any time).
 3. **Reading Style Default:** *Auto (recommended)* · *Always Carousel* · *Always Full Reader*.
 4. **Your Feeds & Taste:**
-   - View **Boosted blogs** and **Muted blogs** (one-tap undo).
+   - View **Followed blogs** and **Muted blogs** (one-tap undo).
    - **Import / Export OPML** (bring your existing RSS feeds or take your newly discovered favorites anywhere).
 5. **Feed & Sync Status (Transparent Background Work):**
    - Honest, calm readout—never hidden, never alarming:
@@ -287,14 +287,16 @@ When a writer hooks you, you shouldn't have to leave the app and hunt through th
 
 | Token | Light Mode (*Warm Paper*) | Dark Mode (*Warm Charcoal*) | Contrast / Role |
 | :--- | :--- | :--- | :--- |
-| `--bg-canvas` | `#F3EFE7` | `#161618` | Outer app backdrop (soft matte, never harsh black) |
-| `--bg-card` | `#FAF8F4` | `#202024` | Primary card & reader surface |
-| `--bg-elevated` | `#EDE8DE` | `#2A2A30` | Code blocks, quote callouts, drawers |
-| `--ink-primary` | `#1C1B18` | `#ECEAE4` | Headlines & body prose (`> 12:1` contrast) |
-| `--ink-secondary` | `#57534A` | `#A9A59C` | Metadata, domain, reading time (`> 5.5:1` contrast) |
-| `--border-subtle` | `#DFD9CD` | `#33333B` | Hairline card frames & dividers |
-| `--accent-default` | `#A33E1E` *(Terracotta)* | `#E2835F` *(Warm Clay)* | Primary buttons, active slide bar, focus highlights |
-| `--state-saved` | `#2B6A4F` *(Deep Sage)* | `#6FC29B` *(Soft Sage)* | Saved confirmation & healthy sync badge |
+| `--bg-canvas` | `#F4EEE3` | `#17130F` | Outer app backdrop |
+| `--bg-card` | `#FBF8F1` | `#211B16` | Primary card & reader surface |
+| `--bg-elevated` | `#EFE7D9` | `#2B241D` | Code blocks, quote callouts, drawers |
+| `--ink-primary` | `#211C16` | `#F1EAE0` | Headlines & body prose |
+| `--ink-secondary` | `#6B6052` | `#B3A797` | Metadata, domain, reading time |
+| `--border-subtle` | `rgba(62,44,24,.12)` | `rgba(244,233,220,.11)` | Hairline card frames & dividers |
+| `--accent` | `#A9502A` | `#E8956C` | Primary buttons, active slide bar, focus highlights |
+| `--accent-ink` | `#FFF9F0` | `#1A1410` | Text on accent fills |
+| `--accent-strong` | `#7A3618` | `#F2B08D` | Accent text on soft accent surfaces (AA contrast) |
+| `--state-saved` | `#2B6A4F` | `#6FC29B` | Saved confirmation & healthy sync badge |
 
 - **Per-blog accent tinting:** Each blog may supply a subtle accent color (from favicon palette or genre defaults), automatically clamped in HSL/OKLCH so foreground text always meets WCAG AA (`>= 4.5:1`).
 - **No illegible fading:** Completed slides, visited pills, or secondary buttons never rely on faint `opacity: 0.3`; they use clear contrast shifts, checkmarks, and border/weight changes.
@@ -310,8 +312,8 @@ Cards subtly echo the character of the blog they come from:
   - `↓` / `j` — Next post · `↑` / `k` — Previous post
   - `→` / `l` — Next carousel slide · `←` / `h` — Previous carousel slide
   - `Enter` / `Space` — Open Full Reader · `Esc` — Close Reader / Drawer
-  - `s` — Save post · `b` — Boost blog · `m` — Mute blog · `t` — Open Tune Drawer
+  - `s` — Save post · `b`/`f` — Like post · `m` — Mute blog · `t` — Open Tune Drawer
 - **Focus visibility:** Clear 2px offset `:focus-visible` ring on every interactive control—never stripped with `outline: none`.
-- **Touch target floor:** All buttons, chips, and dock controls sized at `>= 44×44px` (minimum `38px` for compact metadata pills) with generous spacing to prevent accidental taps.
+- **Touch target floor:** All buttons, chips, and dock controls sized at `>= 44×44px` with generous spacing to prevent accidental taps.
 - **Reduced motion (`prefers-reduced-motion`):** Replaces spring slide physics with crisp, fast crossfades (`120ms`).
 - **Narrow mobile resilience (`320px–390px`):** Single-column card layout, responsive `clamp()` font sizing, zero horizontal page overflow outside the intentional carousel container.

@@ -252,7 +252,7 @@ def _validate_url(raw_url: str | None, *, allow_svg_data: bool = False) -> str |
         parsed = urlparse(cleaned)
     except ValueError:
         return None
-    if parsed.username or parsed.password:
+    if "@" in parsed.netloc or parsed.username or parsed.password:
         return None
     if parsed.scheme.lower() in ("http", "https") and parsed.netloc:
         try:
