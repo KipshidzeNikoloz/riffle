@@ -1234,12 +1234,22 @@ class Database:
         with self._connect() as conn:
             conn.execute(f"UPDATE feeds SET {', '.join(assignments)} WHERE id = ?", values)
 
-    def count_degraded_feeds(self) -> int:
-        """Return count of feeds currently marked degraded or dead."""
+    def count_degraded_feeds(self, user_id: int | None = None) -> int:
+        """Return count of feeds currently marked degraded or dead, optionally scoped."""
         with self._connect() as conn:
-            row = conn.execute(
-                "SELECT COUNT(*) FROM feeds WHERE status IN ('degraded', 'dead')"
-            ).fetchone()
+            if user_id is None:
+                row = conn.execute(
+                    "SELECT COUNT(*) FROM feeds WHERE status IN ('degraded', 'dead')"
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT COUNT(*) FROM feeds
+                    WHERE status IN ('degraded', 'dead')
+                      AND (owner_user_id IS NULL OR owner_user_id = ?)
+                    """,
+                    (int(user_id),),
+                ).fetchone()
             return int(row[0]) if row else 0
 
     def _row_to_backfill_run(self, row: sqlite3.Row) -> dict[str, Any]:

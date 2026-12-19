@@ -3,6 +3,8 @@ import base64
 import os
 from pathlib import Path
 import socket
+import threading
+import time
 
 import httpx
 import pytest
@@ -629,6 +631,65 @@ def test_worker_selects_unseen_entries_beyond_first_fifty(tmp_path):
     assert result["articlesUpserted"] == 5
     for i in range(5):
         assert database.has_stored_article(feed_id, f"https://example.org/new-{i}") is True
+
+
+def test_worker_bounds_extraction_and_records_sync_failures(tmp_path, monkeypatch):
+    database = _fresh_db(tmp_path)
+    feed_id = _add_feed(database, "feed-sem")
+    body = " ".join(["Substantial article body words written for this test."] * 20)
+    entries = [
+        {
+            "external_id": f"ext-{i}",
+            "url": f"https://example.org/ext-{i}",
+            "title": f"Entry {i}",
+            "published_at": "2026-12-01T00:00:00Z",
+            "content_html": f"<p>{body} Entry {i}.</p>",
+        }
+        for i in range(12)
+    ]
+
+    active = {"count": 0, "max": 0}
+    lock = threading.Lock()
+    real_extract = worker.extract_article_from_html
+
+    def slow_extract(*args, **kwargs):
+        with lock:
+            active["count"] += 1
+            active["max"] = max(active["max"], active["count"])
+        time.sleep(0.02)
+        try:
+            return real_extract(*args, **kwargs)
+        finally:
+            with lock:
+                active["count"] -= 1
+
+    monkeypatch.setattr(worker, "extract_article_from_html", slow_extract)
+
+    async def fetcher(client, feed):
+        return {"status": "ok", "entries": entries}
+
+    result = asyncio.run(worker.sync_once(database, limit=1, feed_fetcher=fetcher))
+    assert result["articlesUpserted"] == 12
+    assert active["max"] <= 4
+
+    def fail_record(**kwargs):
+        raise RuntimeError("recording unavailable")
+
+    monkeypatch.setattr(database, "record_sync_run", fail_record)
+
+    async def empty_fetcher(client, feed):
+        return {"status": "ok", "entries": []}
+
+    second = asyncio.run(worker.sync_once(database, limit=1, feed_fetcher=empty_fetcher))
+    assert second["status"] == "idle"
+
+
+def test_worker_safe_http_url_rejects_userinfo_and_controls():
+    assert worker._safe_http_url("https://example.org/post") == "https://example.org/post"
+    assert worker._safe_http_url("https://user:pass@example.org/post") is None
+    assert worker._safe_http_url("https://example.org/post\nX: y") is None
+    assert worker._safe_http_url("https://exa%mple.org/post") is None
+    assert worker._safe_http_url("http://[bad") is None
 
 
 def test_worker_feed_dict_preserves_author_and_bio():

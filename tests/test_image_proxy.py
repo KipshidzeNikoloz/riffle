@@ -132,16 +132,22 @@ def test_fetch_image_guardrails_with_mock_transport(monkeypatch):
             return httpx.Response(200, headers={"content-type": "image/svg+xml"}, content=b"<svg/>")
         if request.url.path == "/empty":
             return httpx.Response(200, headers={"content-type": "image/png"}, content=b"")
+        if request.url.path == "/fake-png":
+            return httpx.Response(
+                200, headers={"content-type": "image/png"}, content=b"not really a png"
+            )
         return httpx.Response(
-            200, headers={"content-type": "image/png; charset=binary"}, content=b"PNGDATA"
+            200,
+            headers={"content-type": "image/png; charset=binary"},
+            content=b"\x89PNG\r\n\x1a\nPNGDATA",
         )
 
     data, ctype = run(ok_handler)
-    assert data == b"PNGDATA"
+    assert data == b"\x89PNG\r\n\x1a\nPNGDATA"
     assert ctype == "image/png"
 
     redirected, ctype = run(ok_handler, url="https://allowed.example/redirect")
-    assert redirected == b"PNGDATA"
+    assert redirected == b"\x89PNG\r\n\x1a\nPNGDATA"
 
     with pytest.raises(images.ImageProxyError) as exc:
         run(ok_handler, url="https://blocked.example/pic.png")
@@ -160,6 +166,7 @@ def test_fetch_image_guardrails_with_mock_transport(monkeypatch):
         ("/html", 415),
         ("/svg", 415),
         ("/empty", 502),
+        ("/fake-png", 415),
     ):
         with pytest.raises(images.ImageProxyError) as exc:
             run(ok_handler, url=f"https://allowed.example{path}")
@@ -168,3 +175,52 @@ def test_fetch_image_guardrails_with_mock_transport(monkeypatch):
     with pytest.raises(images.ImageProxyError) as exc:
         run(ok_handler, max_bytes=3)
     assert exc.value.status_code == 413
+
+
+def test_image_proxy_singleflight_and_semaphore(monkeypatch):
+    from types import SimpleNamespace
+
+    png = b"\x89PNG\r\n\x1a\nDATA"
+    state = SimpleNamespace(image_semaphore=asyncio.Semaphore(2), image_inflight={})
+    request = SimpleNamespace(app=SimpleNamespace(state=state))
+
+    async def main():
+        calls = []
+
+        async def fake_fetch(url, **kwargs):
+            calls.append(url)
+            await asyncio.sleep(0.02)
+            return png, "image/png"
+
+        monkeypatch.setattr(image_mod, "fetch_image", fake_fetch)
+        shared = await asyncio.gather(
+            *(
+                app_mod._fetch_image_shared(request, "https://images.example/same.png")
+                for _ in range(5)
+            )
+        )
+        assert shared == [(png, "image/png")] * 5
+        assert calls == ["https://images.example/same.png"]
+
+        calls.clear()
+        active = {"count": 0, "max": 0}
+
+        async def tracked_fetch(url, **kwargs):
+            calls.append(url)
+            active["count"] += 1
+            active["max"] = max(active["max"], active["count"])
+            await asyncio.sleep(0.02)
+            active["count"] -= 1
+            return png, "image/png"
+
+        monkeypatch.setattr(image_mod, "fetch_image", tracked_fetch)
+        await asyncio.gather(
+            *(
+                app_mod._fetch_image_shared(request, f"https://images.example/{i}.png")
+                for i in range(6)
+            )
+        )
+        assert len(calls) == 6
+        assert active["max"] <= 2
+
+    asyncio.run(main())
