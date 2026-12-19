@@ -7,6 +7,8 @@ from datetime import datetime, timezone
 import json
 import logging
 import os
+import hmac
+import sqlite3
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlparse
@@ -38,6 +40,8 @@ logger = logging.getLogger(__name__)
 _SYNC_BATCH_LIMIT_ENV = "RIFFLE_SYNC_BATCH_LIMIT"
 _DEFAULT_SYNC_BATCH_LIMIT = 200
 _SYNC_BATCH_LIMIT_MAX = 500
+_SETUP_TOKEN_ENV = "RIFFLE_SETUP_TOKEN"
+_DUMMY_PASSWORD_HASH = auth_mod.hash_password("riffle-dummy-password-for-timing")
 
 CSP_HEADER = (
     "default-src 'self'; "
@@ -87,6 +91,12 @@ def _first_header_value(raw: str | None) -> str:
     return raw.split(",", 1)[0].strip()
 
 
+def _last_header_value(raw: str | None) -> str:
+    if not raw:
+        return ""
+    return raw.split(",")[-1].strip()
+
+
 def _origin_is_allowed(scope: dict[str, Any], headers: dict[str, str], origin: str) -> bool:
     origin_norm = _normalize_origin(origin)
     if not origin_norm:
@@ -100,12 +110,11 @@ def _origin_is_allowed(scope: dict[str, Any], headers: dict[str, str], origin: s
         return True
 
     trust_proxy = os.environ.get(_TRUST_PROXY_HEADERS_ENV, "").strip().lower() in ("1", "true", "yes", "on")
-    forwarded_proto = _first_header_value(headers.get("x-forwarded-proto")).lower() if trust_proxy else ""
+    forwarded_proto = _last_header_value(headers.get("x-forwarded-proto")).lower() if trust_proxy else ""
     scheme = forwarded_proto if forwarded_proto in ("http", "https") else str(scope.get("scheme") or "http").lower()
+    # Never trust client-supplied forwarded host headers for CSRF origin matching:
+    # use the request Host only (or explicit RIFFLE_ALLOWED_ORIGINS above).
     host_candidates: list[str] = []
-    forwarded_host = _first_header_value(headers.get("x-forwarded-host")) if trust_proxy else ""
-    if forwarded_host:
-        host_candidates.append(forwarded_host)
     host_header = headers.get("host", "").strip()
     if host_header:
         host_candidates.append(host_header)
@@ -242,7 +251,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
 def _request_is_https(request: Request) -> bool:
     trust_proxy = os.environ.get(_TRUST_PROXY_HEADERS_ENV, "").strip().lower() in ("1", "true", "yes", "on")
     if trust_proxy:
-        forwarded = _first_header_value(request.headers.get("x-forwarded-proto")).lower()
+        forwarded = _last_header_value(request.headers.get("x-forwarded-proto")).lower()
         if forwarded in ("http", "https"):
             return forwarded == "https"
     return request.url.scheme == "https"
@@ -260,8 +269,14 @@ def _set_session_cookie(response: JSONResponse, token: str, request: Request) ->
     )
 
 
-def _clear_session_cookie(response: JSONResponse) -> None:
-    response.delete_cookie(auth_mod.SESSION_COOKIE, path="/")
+def _clear_session_cookie(response: JSONResponse, request: Request | None = None) -> None:
+    response.delete_cookie(
+        auth_mod.SESSION_COOKIE,
+        path="/",
+        httponly=True,
+        samesite="lax",
+        secure=_request_is_https(request) if request is not None else False,
+    )
 
 
 def _request_user_from_cookie(request: Request) -> dict[str, Any] | None:
@@ -282,9 +297,17 @@ def _issue_session(database: db_mod.Database, user_id: int, request: Request, re
     _set_session_cookie(response, token, request)
 
 
+def _client_ip(request: Request) -> str:
+    trust_proxy = os.environ.get(_TRUST_PROXY_HEADERS_ENV, "").strip().lower() in ("1", "true", "yes", "on")
+    if trust_proxy:
+        forwarded = _last_header_value(request.headers.get("x-forwarded-for"))
+        if forwarded:
+            return forwarded
+    return request.client.host if request.client else "unknown"
+
+
 def _login_rate_key(request: Request, username: str) -> str:
-    host = request.client.host if request.client else "unknown"
-    return f"{host}:{username[:64]}"
+    return f"{_client_ip(request)}:{username[:64]}"
 
 
 async def _json_object(request: Request) -> dict[str, Any] | None:
@@ -362,6 +385,21 @@ def _feed_visible_to_user(feed: dict[str, Any] | None, user_id: int) -> bool:
         return False
     owner = feed.get("ownerUserId")
     return owner is None or int(owner) == int(user_id)
+
+
+def _scoped_sync_status(request: Request) -> dict[str, Any]:
+    sync_mgr: worker.SyncManager = request.app.state.sync_manager
+    status = sync_mgr.get_status()
+    user = getattr(request.state, "user", None)
+    if not isinstance(user, dict) or user.get("isAdmin"):
+        return status
+    try:
+        database: db_mod.Database = request.app.state.db
+        count = database.count_articles(user_id=int(user["id"]))
+        status = {**status, "cachedArticleCount": count, "cachedDeckCount": count}
+    except Exception:
+        pass
+    return status
 
 
 def _clean_http_url(raw: Any) -> str | None:
@@ -584,6 +622,11 @@ async def api_auth_setup(request: Request) -> JSONResponse:
     payload = await _json_object(request)
     if payload is None:
         return JSONResponse({"error": "JSON body must be an object"}, status_code=400)
+    setup_token = os.environ.get(_SETUP_TOKEN_ENV, "")
+    if setup_token:
+        supplied = payload.get("setupToken") or request.headers.get("x-setup-token") or ""
+        if not isinstance(supplied, str) or not hmac.compare_digest(supplied, setup_token):
+            return JSONResponse({"error": "Invalid setup token"}, status_code=403)
     username = auth_mod.normalize_username(payload.get("username"))
     if username is None:
         return JSONResponse(
@@ -597,12 +640,14 @@ async def api_auth_setup(request: Request) -> JSONResponse:
             status_code=400,
         )
     display_name = str(payload.get("displayName") or "").strip()[:80]
-    user = database.create_user(
+    password_hash = await asyncio.to_thread(auth_mod.hash_password, password)
+    user = database.create_first_admin(
         username,
-        auth_mod.hash_password(password),
+        password_hash,
         display_name=display_name,
-        is_admin=True,
     )
+    if user is None:
+        return JSONResponse({"error": "Setup already completed"}, status_code=403)
     database.adopt_legacy_data(user["id"])
     response = JSONResponse({"user": user})
     _issue_session(database, user["id"], request, response)
@@ -624,7 +669,9 @@ async def api_auth_login(request: Request) -> JSONResponse:
     if database.auth_lock_until(rate_key):
         return JSONResponse({"error": "Too many attempts. Try again later."}, status_code=429)
     user_row = database.get_user_by_username(username, include_hash=True)
-    if not user_row or not auth_mod.verify_password(password, user_row.get("passwordHash")):
+    stored_hash = user_row.get("passwordHash") if user_row else _DUMMY_PASSWORD_HASH
+    verified = await asyncio.to_thread(auth_mod.verify_password, password, stored_hash)
+    if not user_row or not verified:
         database.record_auth_failure(rate_key)
         return JSONResponse({"error": "Invalid username or password"}, status_code=401)
     database.clear_auth_attempts(rate_key)
@@ -640,7 +687,7 @@ async def api_auth_logout(request: Request) -> JSONResponse:
     if token:
         database.delete_session(auth_mod.hash_session_token(token))
     response = JSONResponse({"ok": True})
-    _clear_session_cookie(response)
+    _clear_session_cookie(response, request)
     return response
 
 
@@ -653,20 +700,24 @@ async def api_auth_password(request: Request) -> JSONResponse:
     current_password = payload.get("currentPassword")
     new_password = payload.get("newPassword")
     row = database.get_user_by_username(user["username"], include_hash=True)
-    if not row or not auth_mod.verify_password(current_password, row.get("passwordHash")):
+    verified = (
+        await asyncio.to_thread(auth_mod.verify_password, current_password, row.get("passwordHash"))
+        if row
+        else False
+    )
+    if not row or not verified:
         return JSONResponse({"error": "Current password is incorrect"}, status_code=403)
     if not auth_mod.validate_password(new_password):
         return JSONResponse(
             {"error": f"Password must be {auth_mod.MIN_PASSWORD_LENGTH}-{auth_mod.MAX_PASSWORD_LENGTH} characters."},
             status_code=400,
         )
-    database.update_user_password(user["id"], auth_mod.hash_password(new_password))
-    token = request.cookies.get(auth_mod.SESSION_COOKIE)
-    database.delete_user_sessions(
-        user["id"],
-        keep_token_hash=auth_mod.hash_session_token(token) if token else None,
-    )
-    return JSONResponse({"ok": True})
+    new_hash = await asyncio.to_thread(auth_mod.hash_password, new_password)
+    database.update_user_password(user["id"], new_hash)
+    database.delete_user_sessions(user["id"])
+    response = JSONResponse({"ok": True})
+    _issue_session(database, user["id"], request, response)
+    return response
 
 
 async def api_auth_logout_all(request: Request) -> JSONResponse:
@@ -674,7 +725,7 @@ async def api_auth_logout_all(request: Request) -> JSONResponse:
     user = request.state.user
     database.delete_user_sessions(user["id"])
     response = JSONResponse({"ok": True})
-    _clear_session_cookie(response)
+    _clear_session_cookie(response, request)
     return response
 
 
@@ -707,10 +758,11 @@ async def api_users_create(request: Request) -> JSONResponse:
             status_code=400,
         )
     display_name = str(payload.get("displayName") or "").strip()[:80]
+    password_hash = await asyncio.to_thread(auth_mod.hash_password, password)
     try:
         created = database.create_user(
             username,
-            auth_mod.hash_password(password),
+            password_hash,
             display_name=display_name,
             is_admin=bool(payload.get("isAdmin")),
         )
@@ -741,9 +793,8 @@ async def api_bootstrap(request: Request) -> JSONResponse:
     user_id = int(request.state.user["id"])
     taste = _merged_taste(database, user_id)
     feeds = database.get_feeds(user_id=user_id)
-    articles = database.get_articles(limit=500, user_id=user_id)
-    article_count = database.count_articles() if hasattr(database, "count_articles") else len(articles)
-    article_feed_ids = {a["feedId"] for a in articles}
+    article_count = database.count_articles(user_id=user_id)
+    article_feed_ids = database.get_feed_ids_with_articles(user_id=user_id)
     ordered_feeds = sorted(feeds, key=lambda f: f["id"] not in article_feed_ids)
     selected_topics = {
         t for t in (taste.get("selectedTopics") or []) if isinstance(t, str) and t
@@ -777,7 +828,7 @@ async def api_bootstrap(request: Request) -> JSONResponse:
         {
             "topics": request.app.state.topics,
             "taste": taste,
-            "syncStatus": sync_mgr.get_status(),
+            "syncStatus": _scoped_sync_status(request),
             "stats": {
                 "feedCount": len(feeds),
                 "articleCount": article_count,
@@ -820,7 +871,7 @@ async def api_deck(request: Request) -> JSONResponse:
         page = rows[:limit]
         result = ranking.compose_deck("blog", taste, page, feeds, blog_id=blog_id, limit=limit)
         result["nextCursor"] = _encode_archive_cursor(page[-1]) if has_more and page else None
-        result["syncStatus"] = sync_mgr.get_status()
+        result["syncStatus"] = _scoped_sync_status(request)
         return JSONResponse(_decorate_deck_items(result))
     if mode == "following":
         followed_ids = [
@@ -853,7 +904,7 @@ async def api_deck(request: Request) -> JSONResponse:
             # Graceful fallback so an exhausted unseen pool still recycles seen cards.
             articles = database.get_articles(limit=400, user_id=user_id)
     result = ranking.compose_deck(mode, taste, articles, feeds, blog_id=blog_id, limit=limit)
-    result["syncStatus"] = sync_mgr.get_status()
+    result["syncStatus"] = _scoped_sync_status(request)
     return JSONResponse(_decorate_deck_items(result))
 
 
@@ -953,7 +1004,7 @@ async def api_feed_create(request: Request) -> JSONResponse:
     if payload.get("topics") is not None and not isinstance(payload.get("topics"), list):
         return JSONResponse({"error": "topics must be a list"}, status_code=400)
     topics = _sanitize_topics(payload.get("topics") or [], _valid_topic_ids(request))
-    if database.feed_url_exists(feed_url):
+    if database.feed_url_exists(feed_url, user_id=user_id):
         return JSONResponse({"error": "Feed already exists"}, status_code=409)
 
     ok, probe_error = await _probe_feed_url(feed_url)
@@ -967,17 +1018,20 @@ async def api_feed_create(request: Request) -> JSONResponse:
         urlparse(site_url).hostname or parsed_feed.hostname or ""
     ).lower().removeprefix("www.")
     clean_title = (title or "").strip()[:120] or domain or feed_url
-    feed = database.upsert_feed(
-        {
-            "title": clean_title,
-            "domain": domain,
-            "feedUrl": feed_url,
-            "siteUrl": site_url,
-            "sourceTier": "imported",
-            "topics": topics,
-            "ownerUserId": user_id,
-        }
-    )
+    try:
+        feed = database.upsert_feed(
+            {
+                "title": clean_title,
+                "domain": domain,
+                "feedUrl": feed_url,
+                "siteUrl": site_url,
+                "sourceTier": "imported",
+                "topics": topics,
+                "ownerUserId": user_id,
+            }
+        )
+    except (ValueError, sqlite3.IntegrityError):
+        return JSONResponse({"error": "Feed could not be added"}, status_code=409)
     taste = _merged_taste(database, user_id)
     imported = taste.get("importedFeeds")
     if not isinstance(imported, list):
@@ -993,7 +1047,7 @@ async def api_feed_create(request: Request) -> JSONResponse:
     database.save_taste(user_id, taste)
     _start_sync_task(request.app)
     sync_mgr: worker.SyncManager = request.app.state.sync_manager
-    return JSONResponse({"feed": feed, "syncStatus": sync_mgr.get_status()}, status_code=201)
+    return JSONResponse({"feed": feed, "syncStatus": _scoped_sync_status(request)}, status_code=201)
 
 
 async def api_feed_update(request: Request) -> JSONResponse:
@@ -1194,7 +1248,7 @@ async def api_article_detail(request: Request) -> JSONResponse:
     if not article:
         return JSONResponse({"error": "Article not found"}, status_code=404)
     feed = database.get_feed(article["feedId"])
-    if feed and feed.get("ownerUserId") is not None and int(feed["ownerUserId"]) != user_id:
+    if not _feed_visible_to_user(feed, user_id):
         return JSONResponse({"error": "Article not found"}, status_code=404)
     return JSONResponse(_with_proxied_media({**article, "blog": feed}))
 
@@ -1223,18 +1277,30 @@ async def api_events(request: Request) -> JSONResponse:
         signal = ev.get("signal")
         if not isinstance(signal, str):
             continue
-        article_id = ev.get("articleId")
-        feed_id = ev.get("feedId")
-        article = database.get_article(article_id) if article_id else None
-        if not feed_id and article:
-            feed_id = article.get("feedId")
+        article_id = ev.get("articleId") if isinstance(ev.get("articleId"), str) else None
+        feed_id = ev.get("feedId") if isinstance(ev.get("feedId"), str) else None
+        article = None
+        if article_id:
+            candidate = database.get_article(article_id)
+            if candidate:
+                candidate_feed = database.get_feed(candidate["feedId"])
+                if _feed_visible_to_user(candidate_feed, user_id):
+                    article = candidate
+                    feed_id = candidate["feedId"]
+            if article is None:
+                continue
+        else:
+            if not feed_id or feed_id not in feeds_by_id:
+                continue
         blog = feeds_by_id.get(feed_id) if feed_id else None
+        if feed_id and blog is None:
+            continue
 
         taste = ranking.apply_event(taste, signal, article, blog)
         if signal in ("save", "unsave"):
-            if article_id and article is not None:
+            if article is not None:
                 try:
-                    database.toggle_save(user_id, article_id, signal == "save")
+                    database.toggle_save(user_id, article["id"], signal == "save")
                 except ValueError:
                     pass
 
@@ -1355,7 +1421,9 @@ async def api_liked(request: Request) -> JSONResponse:
     feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)}
     articles_by_id = {
         article["id"]: article
-        for article in (database.get_articles_by_ids(liked_ids) if liked_ids else [])
+        for article in (
+            database.get_articles_by_ids(liked_ids, user_id=user_id) if liked_ids else []
+        )
     }
     items = []
     for aid in liked_ids:
@@ -1375,7 +1443,10 @@ async def api_saved(request: Request) -> JSONResponse:
     feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)}
     saved_rows = database.get_saved_rows(user_id)
     article_map = {
-        a["id"]: a for a in database.get_articles_by_ids([row["articleId"] for row in saved_rows])
+        a["id"]: a
+        for a in database.get_articles_by_ids(
+            [row["articleId"] for row in saved_rows], user_id=user_id
+        )
     }
 
     items = []
@@ -1441,7 +1512,7 @@ async def api_highlight_create(request: Request) -> JSONResponse:
     if not article:
         return JSONResponse({"error": "Article not found"}, status_code=404)
     feed = database.get_feed(article["feedId"])
-    if feed and feed.get("ownerUserId") is not None and int(feed["ownerUserId"]) != user_id:
+    if not _feed_visible_to_user(feed, user_id):
         return JSONResponse({"error": "Article not found"}, status_code=404)
 
     try:
@@ -1514,7 +1585,7 @@ async def api_opml_import(request: Request) -> JSONResponse:
         return JSONResponse({"error": "No valid HTTP/HTTPS RSS outlines found"}, status_code=400)
 
     user_id = int(request.state.user["id"])
-    feeds = database.get_feeds()
+    feeds = database.get_feeds(user_id=user_id)
     existing_urls = {f["feedUrl"] for f in feeds}
     imported_source_urls = {
         f["feedUrl"] for f in feeds if f.get("sourceTier") == "imported"
@@ -1603,15 +1674,19 @@ async def api_opml_import(request: Request) -> JSONResponse:
             continue
         site_url = item.get("siteUrl") or feed_url
         domain = (urlparse(site_url).hostname or urlparse(feed_url).hostname or "").lower().removeprefix("www.")
-        database.upsert_feed({
-            "title": item.get("title") or domain or feed_url,
-            "domain": domain,
-            "feedUrl": feed_url,
-            "siteUrl": site_url,
-            "sourceTier": "imported",
-            "topics": [],
-            "ownerUserId": user_id,
-        })
+        try:
+            database.upsert_feed({
+                "title": item.get("title") or domain or feed_url,
+                "domain": domain,
+                "feedUrl": feed_url,
+                "siteUrl": site_url,
+                "sourceTier": "imported",
+                "topics": [],
+                "ownerUserId": user_id,
+            })
+        except (ValueError, sqlite3.IntegrityError):
+            skipped_items.append({"feedUrl": feed_url, "reason": "conflict"})
+            continue
         existing_urls.add(feed_url)
         imported_list.append(item)
         imported_urls.add(feed_url)
@@ -1621,9 +1696,7 @@ async def api_opml_import(request: Request) -> JSONResponse:
     database.save_taste(user_id, taste)
 
     if added:
-        task = request.app.state.sync_task
-        if task is None or task.done():
-            request.app.state.sync_task = asyncio.create_task(sync_mgr.sync_once(limit=30))
+        _start_sync_task(request.app)
 
     return JSONResponse({
         "ok": True,
@@ -1631,7 +1704,7 @@ async def api_opml_import(request: Request) -> JSONResponse:
         "skippedCount": len(skipped_items),
         "skipped": skipped_items,
         "feeds": imported_list,
-        "syncStatus": sync_mgr.get_status(),
+        "syncStatus": _scoped_sync_status(request),
     })
 
 
@@ -1693,14 +1766,12 @@ async def api_image(request: Request) -> Response:
 
 
 async def api_status(request: Request) -> JSONResponse:
-    sync_mgr: worker.SyncManager = request.app.state.sync_manager
-    return JSONResponse(sync_mgr.get_status())
+    return JSONResponse(_scoped_sync_status(request))
 
 
 async def api_sync_refresh(request: Request) -> JSONResponse:
-    sync_mgr: worker.SyncManager = request.app.state.sync_manager
     _start_sync_task(request.app)
-    return JSONResponse({"ok": True, "status": sync_mgr.get_status()})
+    return JSONResponse({"ok": True, "status": _scoped_sync_status(request)})
 
 
 routes = [
@@ -1757,7 +1828,7 @@ app = Starlette(
     lifespan=lifespan,
     middleware=[
         Middleware(SecurityHeadersMiddleware),
-        Middleware(ApiGuardMiddleware),
         Middleware(AuthMiddleware),
+        Middleware(ApiGuardMiddleware),
     ],
 )

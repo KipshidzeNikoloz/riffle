@@ -229,7 +229,7 @@ def test_feed_soft_delete_preserves_saved_and_cleans_taste(tmp_path, monkeypatch
         highlights = client.get("/api/highlights").json()["items"]
         assert len(highlights) == 1
         assert client.get("/api/search?q=Zebras").json()["results"] == []
-        assert client.get("/api/articles/art-private-1").status_code == 200
+        assert client.get("/api/articles/art-private-1").status_code == 404
 
         taste = database.get_taste(1)
         assert not any(

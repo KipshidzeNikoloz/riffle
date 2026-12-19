@@ -280,7 +280,89 @@ _MIGRATION_7_SQL = """
 ALTER TABLE highlights ADD COLUMN block_id TEXT NOT NULL DEFAULT '';
 """
 
-SCHEMA_VERSION = 7
+_MIGRATION_8_SQL = """
+PRAGMA foreign_keys=OFF;
+PRAGMA legacy_alter_table=ON;
+BEGIN;
+DROP TRIGGER IF EXISTS articles_fts_ai;
+DROP TRIGGER IF EXISTS articles_fts_au;
+DROP TRIGGER IF EXISTS articles_fts_ad;
+ALTER TABLE feeds RENAME TO feeds_v7;
+CREATE TABLE feeds (
+    id TEXT PRIMARY KEY,
+    title TEXT NOT NULL,
+    domain TEXT NOT NULL,
+    feed_url TEXT NOT NULL,
+    site_url TEXT NOT NULL,
+    author TEXT NOT NULL DEFAULT '',
+    bio TEXT NOT NULL DEFAULT '',
+    accent_light TEXT NOT NULL DEFAULT '#A33E1E',
+    accent_dark TEXT NOT NULL DEFAULT '#E2835F',
+    typography_style TEXT NOT NULL DEFAULT 'editorial',
+    topics_json TEXT NOT NULL DEFAULT '[]',
+    posts_per_week_avg REAL NOT NULL DEFAULT 1.0,
+    source_tier TEXT NOT NULL DEFAULT 'curated',
+    quality_score REAL NOT NULL DEFAULT 0.9,
+    is_full_text INTEGER NOT NULL DEFAULT 1,
+    etag TEXT,
+    last_modified TEXT,
+    last_fetched_at TEXT,
+    next_fetch_at TEXT,
+    consecutive_failures INTEGER NOT NULL DEFAULT 0,
+    last_error TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    owner_user_id INTEGER
+);
+INSERT INTO feeds (
+    id, title, domain, feed_url, site_url, author, bio,
+    accent_light, accent_dark, typography_style, topics_json,
+    posts_per_week_avg, source_tier, quality_score, is_full_text,
+    etag, last_modified, last_fetched_at, next_fetch_at,
+    consecutive_failures, last_error, status, created_at, updated_at, owner_user_id
+)
+SELECT
+    id, title, domain, feed_url, site_url, author, bio,
+    accent_light, accent_dark, typography_style, topics_json,
+    posts_per_week_avg, source_tier, quality_score, is_full_text,
+    etag, last_modified, last_fetched_at, next_fetch_at,
+    consecutive_failures, last_error, status, created_at, updated_at, owner_user_id
+FROM feeds_v7;
+DROP TABLE feeds_v7;
+CREATE UNIQUE INDEX idx_feeds_owner_feed_url ON feeds(COALESCE(owner_user_id, 0), feed_url);
+CREATE INDEX idx_feeds_status_next_fetch ON feeds(status, next_fetch_at);
+COMMIT;
+PRAGMA legacy_alter_table=OFF;
+CREATE TRIGGER IF NOT EXISTS articles_fts_ai AFTER INSERT ON articles BEGIN
+    INSERT INTO articles_fts (
+        article_id, title, hook_excerpt, author, blog_title, blog_domain, topics, body
+    )
+    SELECT
+        NEW.id, COALESCE(NEW.title, ''), COALESCE(NEW.hook_excerpt, ''),
+        COALESCE(NEW.author, ''), COALESCE(f.title, ''), COALESCE(f.domain, ''),
+        COALESCE(NEW.topics_json, ''), COALESCE(NEW.reader_html, '')
+    FROM feeds f WHERE f.id = NEW.feed_id;
+END;
+CREATE TRIGGER IF NOT EXISTS articles_fts_ad AFTER DELETE ON articles BEGIN
+    DELETE FROM articles_fts WHERE article_id = OLD.id;
+END;
+CREATE TRIGGER IF NOT EXISTS articles_fts_au
+AFTER UPDATE OF title, hook_excerpt, author, topics_json, reader_html, feed_id ON articles BEGIN
+    DELETE FROM articles_fts WHERE article_id = OLD.id;
+    INSERT INTO articles_fts (
+        article_id, title, hook_excerpt, author, blog_title, blog_domain, topics, body
+    )
+    SELECT
+        NEW.id, COALESCE(NEW.title, ''), COALESCE(NEW.hook_excerpt, ''),
+        COALESCE(NEW.author, ''), COALESCE(f.title, ''), COALESCE(f.domain, ''),
+        COALESCE(NEW.topics_json, ''), COALESCE(NEW.reader_html, '')
+    FROM feeds f WHERE f.id = NEW.feed_id;
+END;
+PRAGMA foreign_keys=ON;
+"""
+
+SCHEMA_VERSION = 8
 
 # Ordered, append-only schema migrations. Each entry runs once and bumps
 # PRAGMA user_version, so existing deployed databases gain new schema safely.
@@ -292,6 +374,7 @@ _MIGRATIONS: tuple[tuple[int, str], ...] = (
     (5, _MIGRATION_5_SQL),
     (6, _MIGRATION_6_SQL),
     (7, _MIGRATION_7_SQL),
+    (8, _MIGRATION_8_SQL),
 )
 
 
@@ -432,16 +515,40 @@ class Database:
     ) -> str:
         feed_url = feed.get("feedUrl") or feed.get("feed_url") or ""
         feed_id = feed.get("id")
+        owner_user_id = feed.get("ownerUserId", feed.get("owner_user_id"))
+        owner_key = int(owner_user_id) if owner_user_id is not None else None
         if not feed_id and feed_url:
-            existing_feed = conn.execute("SELECT id FROM feeds WHERE feed_url = ?", (feed_url,)).fetchone()
+            if owner_key is None:
+                existing_feed = conn.execute(
+                    "SELECT id FROM feeds WHERE feed_url = ? AND owner_user_id IS NULL",
+                    (feed_url,),
+                ).fetchone()
+            else:
+                existing_feed = conn.execute(
+                    "SELECT id FROM feeds WHERE feed_url = ? AND owner_user_id = ?",
+                    (feed_url, owner_key),
+                ).fetchone()
             if existing_feed is not None:
                 feed_id = existing_feed["id"]
         if not feed_id:
-            feed_id = _stable_id("feed", feed_url)
+            feed_id = _stable_id(
+                "feed",
+                feed_url if owner_key is None else f"{owner_key}:{feed_url}",
+            )
+        else:
+            existing_row = conn.execute(
+                "SELECT owner_user_id FROM feeds WHERE id = ?", (feed_id,)
+            ).fetchone()
+            if (
+                existing_row is not None
+                and existing_row["owner_user_id"] is not None
+                and owner_key is not None
+                and int(existing_row["owner_user_id"]) != owner_key
+            ):
+                raise ValueError("feed_owner_conflict")
         site_url = feed.get("siteUrl") or feed.get("site_url") or feed_url
         domain = feed.get("domain") or ""
         topics = feed.get("topics", [])
-        owner_user_id = feed.get("ownerUserId", feed.get("owner_user_id"))
 
         runtime_update_sql = (
             ""
@@ -689,8 +796,30 @@ class Database:
                 (password_hash, _utc_now_iso(), int(user_id)),
             )
 
+    def create_first_admin(
+        self, username: str, password_hash: str, *, display_name: str = ""
+    ) -> dict[str, Any] | None:
+        """Atomically create the first admin; returns None if already initialized."""
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            count_row = conn.execute("SELECT COUNT(*) FROM users").fetchone()
+            if count_row and int(count_row[0]) > 0:
+                return None
+            cur = conn.execute(
+                """
+                INSERT INTO users (
+                    username, display_name, password_hash, is_admin, created_at, updated_at
+                ) VALUES (?, ?, ?, 1, ?, ?)
+                """,
+                (username.strip().lower(), display_name, password_hash, now, now),
+            )
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (cur.lastrowid,)).fetchone()
+            return self._row_to_user(row) if row is not None else None
+
     def delete_user(self, user_id: int) -> bool:
         with self._connect() as conn:
+            conn.execute("DELETE FROM feeds WHERE owner_user_id = ?", (int(user_id),))
             cur = conn.execute("DELETE FROM users WHERE id = ?", (int(user_id),))
             return bool(cur.rowcount)
 
@@ -762,7 +891,8 @@ class Database:
         with self._connect() as conn:
             row = conn.execute(
                 """
-                SELECT u.* FROM sessions s
+                SELECT u.*, s.last_seen_at AS session_last_seen_at
+                FROM sessions s
                 JOIN users u ON u.id = s.user_id
                 WHERE s.token_hash = ? AND s.expires_at > ?
                 """,
@@ -774,10 +904,17 @@ class Database:
                     (token_hash, now),
                 )
                 return None
-            conn.execute(
-                "UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?",
-                (now, token_hash),
-            )
+            last_seen = str(row["session_last_seen_at"] or "")
+            try:
+                seen_dt = datetime.fromisoformat(last_seen.replace("Z", "+00:00"))
+                should_touch = (datetime.now(timezone.utc) - seen_dt).total_seconds() >= 300
+            except ValueError:
+                should_touch = True
+            if should_touch:
+                conn.execute(
+                    "UPDATE sessions SET last_seen_at = ? WHERE token_hash = ?",
+                    (now, token_hash),
+                )
             return self._row_to_user(row)
 
     def delete_session(self, token_hash: str) -> None:
@@ -825,8 +962,8 @@ class Database:
         lock_seconds: int = 900,
     ) -> None:
         now_dt = datetime.now(timezone.utc)
-        now = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
         with self._connect() as conn:
+            conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT * FROM auth_attempts WHERE key = ?", (key,)
             ).fetchone()
@@ -932,13 +1069,23 @@ class Database:
         with self._connect() as conn:
             conn.execute(f"UPDATE feeds SET {', '.join(assignments)} WHERE id = ?", values)
 
-    def feed_url_exists(self, feed_url: str) -> bool:
+    def feed_url_exists(self, feed_url: str, user_id: int | None = None) -> bool:
         if not feed_url:
             return False
         with self._connect() as conn:
-            row = conn.execute(
-                "SELECT 1 FROM feeds WHERE feed_url = ? LIMIT 1", (feed_url,)
-            ).fetchone()
+            if user_id is None:
+                row = conn.execute(
+                    "SELECT 1 FROM feeds WHERE feed_url = ? LIMIT 1", (feed_url,)
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT 1 FROM feeds
+                    WHERE feed_url = ? AND (owner_user_id IS NULL OR owner_user_id = ?)
+                    LIMIT 1
+                    """,
+                    (feed_url, int(user_id)),
+                ).fetchone()
             return row is not None
 
     def update_feed_metadata(self, feed_id: str, updates: dict[str, Any]) -> None:
@@ -1065,11 +1212,50 @@ class Database:
             ).fetchone()
             return int(row[0]) if row else 0
 
-    def count_articles(self) -> int:
-        """Return total number of cached articles."""
+    def count_articles(self, user_id: int | None = None) -> int:
+        """Return total visible non-removed cached articles, optionally scoped to a user."""
         with self._connect() as conn:
-            row = conn.execute("SELECT COUNT(*) FROM articles").fetchone()
+            if user_id is None:
+                row = conn.execute(
+                    """
+                    SELECT COUNT(*) FROM articles a
+                    JOIN feeds f ON f.id = a.feed_id
+                    WHERE f.status != 'removed'
+                    """
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    """
+                    SELECT COUNT(*) FROM articles a
+                    JOIN feeds f ON f.id = a.feed_id
+                    WHERE f.status != 'removed'
+                      AND (f.owner_user_id IS NULL OR f.owner_user_id = ?)
+                    """,
+                    (int(user_id),),
+                ).fetchone()
             return int(row[0]) if row else 0
+
+    def get_feed_ids_with_articles(self, user_id: int | None = None) -> set[str]:
+        with self._connect() as conn:
+            if user_id is None:
+                rows = conn.execute(
+                    """
+                    SELECT DISTINCT a.feed_id FROM articles a
+                    JOIN feeds f ON f.id = a.feed_id
+                    WHERE f.status != 'removed'
+                    """
+                ).fetchall()
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT DISTINCT a.feed_id FROM articles a
+                    JOIN feeds f ON f.id = a.feed_id
+                    WHERE f.status != 'removed'
+                      AND (f.owner_user_id IS NULL OR f.owner_user_id = ?)
+                    """,
+                    (int(user_id),),
+                ).fetchall()
+            return {str(row[0]) for row in rows if row[0]}
 
     def has_stored_article(self, feed_id: str, canonical_url: str) -> bool:
         """Return True if any article is already stored for (feed_id, canonical_url)."""
@@ -1387,8 +1573,10 @@ class Database:
             ]
             return eligible[:limit_val]
 
-    def get_articles_by_ids(self, ids: list[str]) -> list[dict[str, Any]]:
-        """Return articles for the given IDs (no global newest-N cap), ordered newest-first."""
+    def get_articles_by_ids(
+        self, ids: list[str], user_id: int | None = None
+    ) -> list[dict[str, Any]]:
+        """Return articles for IDs, optionally scoped to visible non-removed feeds."""
         clean: list[str] = []
         seen: set[str] = set()
         for raw in ids or []:
@@ -1402,12 +1590,26 @@ class Database:
             for start in range(0, len(clean), 500):
                 chunk = clean[start:start + 500]
                 placeholders = ", ".join(["?"] * len(chunk))
-                rows.extend(
-                    conn.execute(
-                        f"SELECT * FROM articles WHERE id IN ({placeholders})",
-                        chunk,
-                    ).fetchall()
-                )
+                if user_id is None:
+                    rows.extend(
+                        conn.execute(
+                            f"SELECT * FROM articles WHERE id IN ({placeholders})",
+                            chunk,
+                        ).fetchall()
+                    )
+                else:
+                    rows.extend(
+                        conn.execute(
+                            f"""
+                            SELECT a.* FROM articles a
+                            JOIN feeds f ON f.id = a.feed_id
+                            WHERE a.id IN ({placeholders})
+                              AND f.status != 'removed'
+                              AND (f.owner_user_id IS NULL OR f.owner_user_id = ?)
+                            """,
+                            (*chunk, int(user_id)),
+                        ).fetchall()
+                    )
             rows.sort(key=lambda r: r["published_at"] or "", reverse=True)
             return [self._row_to_article(r) for r in rows]
 
@@ -1591,14 +1793,22 @@ class Database:
         row = conn.execute(
             """
             SELECT a.title, a.canonical_url, a.estimated_read_minutes, a.hook_excerpt,
-                   a.hero_image_json, f.title AS feed_title, f.domain AS feed_domain
+                   a.hero_image_json, f.title AS feed_title, f.domain AS feed_domain,
+                   f.owner_user_id AS feed_owner_id, f.status AS feed_status
             FROM articles a
             JOIN feeds f ON f.id = a.feed_id
             WHERE a.id = ?
             """,
             (article_id,),
         ).fetchone()
-        if row is None:
+        if (
+            row is None
+            or row["feed_status"] == "removed"
+            or (
+                row["feed_owner_id"] is not None
+                and int(row["feed_owner_id"]) != int(user_id)
+            )
+        ):
             raise ValueError(f"Article not found: {article_id}")
 
         snapshot = {
@@ -1676,7 +1886,16 @@ class Database:
         cleaned_block_id = str(block_id or "").strip()[:64]
         now = _utc_now_iso()
         with self._connect() as conn:
-            article = conn.execute("SELECT id FROM articles WHERE id = ?", (article_id,)).fetchone()
+            article = conn.execute(
+                """
+                SELECT a.id FROM articles a
+                JOIN feeds f ON f.id = a.feed_id
+                WHERE a.id = ?
+                  AND f.status != 'removed'
+                  AND (f.owner_user_id IS NULL OR f.owner_user_id = ?)
+                """,
+                (article_id, int(user_id)),
+            ).fetchone()
             if article is None:
                 raise ValueError("article_not_found")
             existing = conn.execute(
