@@ -416,6 +416,9 @@ def _without_reader_html(article: Any) -> Any:
         return article
     cleaned = dict(article)
     cleaned.pop("readerHtml", None)
+    # Complete-mode slides duplicate the Block AST; only highlight trailers need slides.
+    if cleaned.get("carouselMode") != "highlight-trailer":
+        cleaned.pop("slides", None)
     return cleaned
 
 

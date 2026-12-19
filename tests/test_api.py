@@ -100,6 +100,11 @@ def test_api_bootstrap_deck_following_blog_and_opml(tmp_path, monkeypatch):
         items = deck_json["items"]
         assert len(items) >= 2
         assert all("readerHtml" not in item for item in items)
+        assert all(
+            "slides" not in item
+            for item in items
+            if item.get("carouselMode") != "highlight-trailer"
+        )
         first_art = items[0]
         detail = client.get(f"/api/articles/{first_art['id']}")
         assert detail.status_code == 200
