@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import hashlib
+import html
 import ipaddress
 import re
 import socket
@@ -12,6 +13,15 @@ from urllib.parse import unquote, urljoin, urlparse
 
 from bs4 import BeautifulSoup, Comment, NavigableString, Tag
 import trafilatura
+
+from . import config as _config
+
+MAX_SVG_DATA_URI_CHARS = 64 * 1024
+MAX_BLOCKS = 500
+MAX_TABLE_CELLS = 160
+MAX_WALK_DEPTH = 64
+SURROGATE_RE = re.compile(r"[\ud800-\udfff]")
+LANG_ATTR_RE = re.compile(r"^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*$")
 
 FORBIDDEN_TAGS = frozenset({
     "script", "style", "iframe", "object", "embed", "form", "svg",
@@ -91,6 +101,22 @@ YOAST_FOOTER_RE = re.compile(
     re.IGNORECASE,
 )
 
+BOILERPLATE_LINE_RE = re.compile(
+    r"^\s*(?:"
+    r"(?:share|post|pin|email)\s+this(?:\s+post|\s+article)?\s*[:!]?$|"
+    r"(?:subscribe|sign\s+up|join)\s+(?:to|for)\s+(?:get\s+)?(?:my|our|the|free|new)?\s*"
+    r"(?:newsletter|updates?|blog|latest\s+posts?).{0,80}$|"
+    r"(?:thanks?\s+for\s+reading|thank\s+you\s+for\s+reading).{0,120}(?:subscribe|share|comment|support).{0,80}$|"
+    r"(?:this\s+post\s+is\s+public\s+so\s+feel\s+free\s+to\s+share\s+it\.?$)|"
+    r"(?:read\s+more|continue\s+reading)\s*[→›»]?$|"
+    r"(?:powered\s+by\s+(?:ghost|wordpress|substack))|"
+    r"(?:this\s+site\s+is\s+protected\s+by\s+recaptcha.{0,120}$)|"
+    r"(?:leave\s+a\s+reply\s*$)|"
+    r"(?:you\s+might\s+also\s+like.{0,80}$)"
+    r")",
+    re.IGNORECASE,
+)
+
 BOILERPLATE_BLOCK_RE = re.compile(
     r"^\s*(?:"
     r"(?:thanks?\s+for\s+reading\b.{0,120}\b(?:subscribe|newsletter))|"
@@ -124,6 +150,21 @@ SENTENCE_END_RE = re.compile(r"[.!?][\"'”’)\]]*(?=\s|$)")
 NUMERIC_HOST_PART_RE = re.compile(r"(?:0x[0-9a-f]+|[0-9]+)", re.IGNORECASE)
 
 
+def _scrub_text(text: Any) -> str:
+    if not isinstance(text, str):
+        return ""
+    return SURROGATE_RE.sub("\ufffd", text)
+
+
+def _safe_urljoin(base: str, ref: Any) -> str:
+    if not isinstance(ref, str):
+        return ""
+    try:
+        return urljoin(base, ref.strip())
+    except ValueError:
+        return ""
+
+
 def _normalize_ws(text: str) -> str:
     return WS_RE.sub(" ", text or "").strip()
 
@@ -135,6 +176,8 @@ def _word_count(text: str) -> int:
 
 
 def _is_safe_svg_data_uri(uri: str) -> bool:
+    if not isinstance(uri, str) or len(uri) > MAX_SVG_DATA_URI_CHARS:
+        return False
     if not uri.lower().startswith("data:image/svg+xml"):
         return False
     comma_idx = uri.find(",")
@@ -144,14 +187,24 @@ def _is_safe_svg_data_uri(uri: str) -> bool:
     payload = uri[comma_idx + 1 :]
     if ";base64" in header:
         try:
-            decoded = base64.b64decode(payload, validate=False).decode("utf-8", errors="ignore")
+            raw_bytes = base64.b64decode(payload, validate=False)
         except Exception:
             return False
+        if len(raw_bytes) > MAX_SVG_DATA_URI_CHARS:
+            return False
+        decoded = raw_bytes.decode("utf-8", errors="ignore")
     else:
         decoded = unquote(payload)
-    if SVG_DANGER_RE.search(decoded):
+    if "\x00" in decoded or "\x00" in payload:
         return False
-    return "<svg" in decoded.lower()
+    normalized = html.unescape(decoded)
+    if SVG_DANGER_RE.search(normalized) or re.search(
+        r"<\s*(?:use|animate|animatemotion|animatetransform|set)\b",
+        normalized,
+        re.IGNORECASE,
+    ):
+        return False
+    return "<svg" in normalized.lower()
 
 
 def _looks_numeric_host(host: str) -> bool:
@@ -174,15 +227,13 @@ def _parse_ip_literal(host: str) -> ipaddress.IPv4Address | ipaddress.IPv6Addres
 
 def _is_private_host(hostname: str) -> bool:
     host = (hostname or "").strip().strip("[]").lower().rstrip(".")
-    if not host:
+    if not host or "%" in host:
         return True
     if host == "localhost" or host.endswith((".localhost", ".local", ".internal", ".arpa", ".localdomain")):
         return True
     ip = _parse_ip_literal(host)
     if ip is not None:
-        if isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is not None:
-            ip = ip.ipv4_mapped
-        return not ip.is_global
+        return not _config._is_public_ip(ip)
     if ":" in host or _looks_numeric_host(host):
         return True
     return "." not in host
@@ -200,6 +251,8 @@ def _validate_url(raw_url: str | None, *, allow_svg_data: bool = False) -> str |
     try:
         parsed = urlparse(cleaned)
     except ValueError:
+        return None
+    if parsed.username or parsed.password:
         return None
     if parsed.scheme.lower() in ("http", "https") and parsed.netloc:
         try:
@@ -330,8 +383,9 @@ def _promote_and_resolve_images(soup: BeautifulSoup, base_url: str = "") -> None
         if chosen:
             low = chosen.lower()
             if can_resolve and not low.startswith(("http://", "https://", "data:", "javascript:", "vbscript:", "mailto:")):
-                chosen = urljoin(base_url, chosen)
-            img["src"] = chosen
+                chosen = _safe_urljoin(base_url, chosen)
+            if chosen:
+                img["src"] = chosen
 
 
 def _resolve_relative_urls(raw_html: str, base_url: str) -> str:
@@ -351,7 +405,9 @@ def _resolve_relative_urls(raw_html: str, base_url: str) -> str:
             low = stripped.lower()
             if low.startswith(("http://", "https://", "data:", "javascript:", "vbscript:", "mailto:")):
                 continue
-            tag["href"] = urljoin(base_url, stripped)
+            joined = _safe_urljoin(base_url, stripped)
+            if joined:
+                tag["href"] = joined
     body = soup.body
     return body.decode_contents() if body else soup.decode_contents()
 
@@ -375,7 +431,8 @@ def _extract_language(tag: Tag) -> str:
 
 def sanitize_html(raw_html: str) -> str:
     """Strict allowlist HTML sanitizer preserving semantic reading markup and resume anchors."""
-    if not isinstance(raw_html, str) or not raw_html.strip():
+    raw_html = _scrub_text(raw_html)
+    if not raw_html.strip():
         return ""
 
     soup = BeautifulSoup(raw_html, "html.parser")
@@ -464,13 +521,14 @@ def sanitize_html(raw_html: str) -> str:
         elif name in ("th", "td"):
             for span_attr in ("colspan", "rowspan"):
                 val = orig_attrs.get(span_attr)
-                if isinstance(val, str) and val.isdigit():
-                    new_attrs[span_attr] = val
+                if isinstance(val, str) and val.strip().isdigit():
+                    clamped = max(1, min(100, int(val.strip())))
+                    new_attrs[span_attr] = str(clamped)
 
         elif name == "ol":
             val = orig_attrs.get("start")
-            if isinstance(val, str) and val.isdigit():
-                new_attrs["start"] = val
+            if isinstance(val, str) and val.strip().isdigit():
+                new_attrs["start"] = str(max(1, min(999999, int(val.strip()))))
 
         elif name == "time":
             val = orig_attrs.get("datetime")
@@ -608,6 +666,16 @@ def _select_deep_dive_anchor_index(blocks: list[dict[str, Any]]) -> int | None:
     return anchor_idx if 0 <= anchor_idx < n else None
 
 
+def _strip_yoast_footer(text: str) -> str:
+    source = text or ""
+    tail_start = max(0, len(source) - 900)
+    tail = source[tail_start:]
+    match = YOAST_FOOTER_RE.search(tail)
+    if not match:
+        return source.strip()
+    return source[: tail_start + match.start()].strip()
+
+
 def _extract_inline_text(node: Tag | NavigableString) -> str:
     """Extract text preserving inline punctuation spacing while breaking on <br>/<td>/<th>."""
     if isinstance(node, NavigableString):
@@ -615,37 +683,45 @@ def _extract_inline_text(node: Tag | NavigableString) -> str:
 
     parts: list[str] = []
     block_sep_tags = {"p", "div", "li", "tr", "dt", "dd", "blockquote", "figcaption", "h1", "h2", "h3", "h4", "h5", "h6"}
+    sep_sentinel = object()
 
-    def _collect(el: Any, is_root: bool = False) -> None:
+    stack: list[Any] = [(node, True)]
+    while stack:
+        item = stack.pop()
+        if item is sep_sentinel:
+            parts.append(" ")
+            continue
+        el, is_root = item
         if isinstance(el, Comment):
-            return
+            continue
         if isinstance(el, NavigableString):
             parts.append(str(el))
-            return
+            continue
         if not isinstance(el, Tag):
-            return
+            continue
         lname = (el.name or "").lower()
         if lname == "br":
             parts.append(" ")
-            return
+            continue
+        children = list(el.children)
         if lname in ("td", "th") or (not is_root and lname in block_sep_tags):
             parts.append(" ")
-            for ch in el.children:
-                _collect(ch)
-            parts.append(" ")
-            return
-        for ch in el.children:
-            _collect(ch)
-
-    _collect(node, is_root=True)
+            stack.append(sep_sentinel)
+            for ch in reversed(children):
+                stack.append((ch, False))
+            continue
+        for ch in reversed(children):
+            stack.append((ch, False))
     return _normalize_ws("".join(parts))
 
 
 def _strip_boilerplate_text(text: str) -> str:
-    cleaned = YOAST_FOOTER_RE.sub("", text or "").strip()
+    cleaned = _strip_yoast_footer(text)
     if not cleaned:
         return ""
     if BOILERPLATE_BLOCK_RE.search(cleaned):
+        return ""
+    if _word_count(cleaned) <= 18 and BOILERPLATE_LINE_RE.search(cleaned):
         return ""
     if _word_count(cleaned) <= 14 and BYLINE_BOILERPLATE_RE.match(cleaned):
         return ""
@@ -653,7 +729,8 @@ def _strip_boilerplate_text(text: str) -> str:
 
 
 def _html_to_blocks_with_nodes(clean_html: str) -> tuple[list[dict[str, Any]], int, list[Tag], BeautifulSoup | None]:
-    if not isinstance(clean_html, str) or not clean_html.strip():
+    clean_html = _scrub_text(clean_html)
+    if not clean_html.strip():
         return [], 0, [], None
 
     soup = BeautifulSoup(clean_html, "html.parser")
@@ -666,11 +743,54 @@ def _html_to_blocks_with_nodes(clean_html: str) -> tuple[list[dict[str, Any]], i
 
     def emit(block: dict[str, Any], node: Tag) -> None:
         nonlocal pending_anchor
+        if len(blocks) >= MAX_BLOCKS:
+            return
         has_explicit = node.get("data-resume-anchor") == "true"
         block["isResumeAnchor"] = bool(pending_anchor or has_explicit)
         pending_anchor = False
         blocks.append(block)
         node_refs.append(node)
+
+    def _emit_paragraph(text: str, node: Tag) -> None:
+        if not text:
+            return
+        emit({
+            "type": "paragraph",
+            "text": text,
+            "wordCount": _word_count(text),
+            "highlightScore": 0.0,
+            "isResumeAnchor": False,
+        }, node)
+
+    def _emit_table(table: Tag) -> None:
+        parts: list[str] = []
+        cells = 0
+        rows = table.find_all("tr")
+        if rows:
+            for row in rows:
+                row_parts: list[str] = []
+                cell_nodes = row.find_all(["th", "td"], recursive=False)
+                if not cell_nodes:
+                    cell_nodes = row.find_all(["th", "td"])
+                for cell in cell_nodes:
+                    if cells >= MAX_TABLE_CELLS:
+                        break
+                    text = _extract_inline_text(cell)
+                    if text:
+                        row_parts.append(text)
+                        cells += 1
+                if row_parts:
+                    parts.append(" | ".join(row_parts))
+                if cells >= MAX_TABLE_CELLS:
+                    break
+        else:
+            for cell in table.find_all(["th", "td"])[:MAX_TABLE_CELLS]:
+                text = _extract_inline_text(cell)
+                if text:
+                    parts.append(text)
+        text = _strip_boilerplate_text(_normalize_ws(" ".join(parts)))
+        if text and _word_count(text) >= 3:
+            _emit_paragraph(text, table)
 
     def _emit_img(img_tag: Tag, node_for_ref: Tag, caption_override: str = "", *, from_figure: bool = False) -> bool:
         url = (img_tag.get("src") or "").strip()
@@ -697,9 +817,13 @@ def _html_to_blocks_with_nodes(clean_html: str) -> tuple[list[dict[str, Any]], i
         emit(blk, node_for_ref)
         return True
 
-    def walk(container: Tag) -> None:
+    def walk(container: Tag, depth: int = 0) -> None:
         nonlocal pending_anchor
+        if depth > MAX_WALK_DEPTH or len(blocks) >= MAX_BLOCKS:
+            return
         for child in container.children:
+            if len(blocks) >= MAX_BLOCKS:
+                return
             if isinstance(child, Comment):
                 continue
             if isinstance(child, NavigableString):
@@ -707,18 +831,15 @@ def _html_to_blocks_with_nodes(clean_html: str) -> tuple[list[dict[str, Any]], i
                 if text and _word_count(text) >= 3:
                     p_tag = soup.new_tag("p")
                     p_tag.string = text
-                    emit({
-                        "type": "paragraph",
-                        "text": text,
-                        "wordCount": _word_count(text),
-                        "highlightScore": 0.0,
-                        "isResumeAnchor": False,
-                    }, p_tag)
+                    _emit_paragraph(text, p_tag)
                 continue
             if not isinstance(child, Tag):
                 continue
 
             name = child.name.lower()
+            if depth >= MAX_WALK_DEPTH and name not in ("table", "pre"):
+                _emit_paragraph(_strip_boilerplate_text(_extract_inline_text(child)), child)
+                continue
 
             if child.get("data-resume-anchor") == "true" and name == "span" and not _normalize_ws(child.get_text("", strip=False)):
                 pending_anchor = True
@@ -793,6 +914,10 @@ def _html_to_blocks_with_nodes(clean_html: str) -> tuple[list[dict[str, Any]], i
                     }, child)
                 continue
 
+            if name == "table":
+                _emit_table(child)
+                continue
+
             if name == "figure":
                 img = child.find("img")
                 figcaption = child.find("figcaption")
@@ -800,7 +925,7 @@ def _html_to_blocks_with_nodes(clean_html: str) -> tuple[list[dict[str, Any]], i
                 if img and img.get("src"):
                     _emit_img(img, child, caption_override=caption, from_figure=True)
                 else:
-                    walk(child)
+                    walk(child, depth + 1)
                 continue
 
             if name == "img":
@@ -812,32 +937,18 @@ def _html_to_blocks_with_nodes(clean_html: str) -> tuple[list[dict[str, Any]], i
                 for img in imgs:
                     _emit_img(img, child)
                 text = _strip_boilerplate_text(_extract_inline_text(child))
-                if text:
-                    emit({
-                        "type": "paragraph",
-                        "text": text,
-                        "wordCount": _word_count(text),
-                        "highlightScore": 0.0,
-                        "isResumeAnchor": False,
-                    }, child)
+                _emit_paragraph(text, child)
                 continue
 
             if name in BLOCK_CONTAINER_TAGS or name in ("span", "picture", "tr"):
                 if child.get("data-resume-anchor") == "true":
                     pending_anchor = True
-                walk(child)
+                walk(child, depth + 1)
                 continue
 
             # Inline or remaining block-like fallback
             text = _strip_boilerplate_text(_extract_inline_text(child))
-            if text:
-                emit({
-                    "type": "paragraph",
-                    "text": text,
-                    "wordCount": _word_count(text),
-                    "highlightScore": 0.0,
-                    "isResumeAnchor": False,
-                }, child)
+            _emit_paragraph(text, child)
 
     walk(root)
 
@@ -1005,7 +1116,7 @@ def _is_acceptable_hero_image(
 def _resolve_candidate_url(candidate: str, base_url: str) -> str:
     cleaned = candidate.strip()
     if _validate_url(base_url) and not cleaned.lower().startswith(("http://", "https://", "data:")):
-        return urljoin(base_url, cleaned)
+        return _safe_urljoin(base_url, cleaned)
     return cleaned
 
 
@@ -1061,17 +1172,37 @@ def _extract_hero_image(
 
     # 3. Large <figure> / content image blocks (preferring cover photos over small inline icons)
     dim_map: dict[str, tuple[str | None, str | None, str | None, bool]] = {}
+
+    def _dim_rank(entry: tuple[str | None, str | None, str | None, bool]) -> tuple[int, int]:
+        w_str, h_str, style_str, in_figure = entry
+        w_val = _parse_px_dimension(w_str) if w_str is not None else None
+        h_val = _parse_px_dimension(h_str) if h_str is not None else None
+        if w_val is None and h_val is None:
+            return (2, 1 if in_figure else 0)
+        if (w_val is not None and w_val < 120) or (h_val is not None and h_val < 120):
+            return (0, 1 if in_figure else 0)
+        return (1, (w_val or 0) * (h_val or 0) + (w_val or 0) + (h_val or 0))
+
     for img in soup.find_all("img"):
         raw_src = img.get("src") or img.get("data-src") or img.get("data-lazy-src")
         if isinstance(raw_src, str) and raw_src.strip():
             resolved = _resolve_candidate_url(raw_src, base_url)
             in_figure = img.find_parent("figure") is not None
-            dim_map[resolved] = (
+            candidate_dim = (
                 str(img.get("width")) if img.get("width") is not None else None,
                 str(img.get("height")) if img.get("height") is not None else None,
                 str(img.get("style")) if img.get("style") is not None else None,
                 in_figure,
             )
+            existing = dim_map.get(resolved)
+            if existing is None:
+                dim_map[resolved] = candidate_dim
+            else:
+                existing_fig = existing[3] or in_figure
+                if _dim_rank(candidate_dim) > _dim_rank(existing):
+                    dim_map[resolved] = (*candidate_dim[:3], existing_fig)
+                elif existing_fig and not existing[3]:
+                    dim_map[resolved] = (*existing[:3], True)
 
     candidates: list[tuple[tuple[int, int, int, int], str, str]] = []
     for idx, b in enumerate(blocks):
@@ -1118,11 +1249,28 @@ def _strip_duplicate_hero_image(
             src = img.get("src")
             if not isinstance(src, str) or _resolve_candidate_url(src, base_url) != target:
                 continue
+            parent_p = img.find_parent("p")
             figure = img.find_parent("figure")
             img.decompose()
             if isinstance(figure, Tag) and figure.parent is not None:
                 if not figure.find("img") and not _normalize_ws(figure.get_text()):
+                    figure_parent_p = figure.find_parent("p")
                     figure.decompose()
+                    if (
+                        isinstance(figure_parent_p, Tag)
+                        and figure_parent_p.name == "p"
+                        and figure_parent_p.parent is not None
+                        and not _normalize_ws(figure_parent_p.get_text(" "))
+                        and not figure_parent_p.find(["img", "br"])
+                    ):
+                        figure_parent_p.decompose()
+            if (
+                isinstance(parent_p, Tag)
+                and parent_p.parent is not None
+                and not _normalize_ws(parent_p.get_text(" "))
+                and not parent_p.find(["img", "br"])
+            ):
+                parent_p.decompose()
         body = ast_soup.body
         reader_html = (body.decode_contents() if body else ast_soup.decode_contents()).strip()
 
@@ -1140,12 +1288,19 @@ def _strip_duplicate_hero_image(
 def _extract_outbound_domains(reader_html: str, article_url: str) -> list[str]:
     if not reader_html:
         return []
-    own_host = (urlparse(article_url).hostname or "").lower().removeprefix("www.")
+
+    def _host_of(value: str) -> str:
+        try:
+            return (urlparse(value).hostname or "").lower().removeprefix("www.")
+        except ValueError:
+            return ""
+
+    own_host = _host_of(article_url)
     soup = BeautifulSoup(reader_html, "html.parser")
     domains: list[str] = []
     seen: set[str] = set()
     for a in soup.find_all("a", href=True):
-        host = (urlparse(a["href"]).hostname or "").lower().removeprefix("www.")
+        host = _host_of(a["href"])
         if not host or host == own_host:
             continue
         if host in SOCIAL_GIANT_DOMAINS or any(host.endswith("." + d) for d in ("wikipedia.org", "amazon.com")):
@@ -1251,6 +1406,48 @@ def _build_slides(blocks: list[dict[str, Any]], carousel_mode: str, estimated_mi
     return slides
 
 
+def _detect_language_info(soup: BeautifulSoup) -> tuple[str, str]:
+    lang = ""
+    direction = ""
+    candidates = [soup.find("html"), soup.find("article"), soup.find("main"), soup.body]
+    for candidate in candidates:
+        if not isinstance(candidate, Tag):
+            continue
+        if not lang:
+            raw_lang = candidate.get("lang") or candidate.get("xml:lang")
+            if isinstance(raw_lang, str):
+                cleaned = raw_lang.strip()
+                if LANG_ATTR_RE.match(cleaned):
+                    lang = cleaned.lower()[:35]
+        if not direction:
+            raw_dir = candidate.get("dir")
+            if isinstance(raw_dir, str) and raw_dir.strip().lower() in ("ltr", "rtl", "auto"):
+                direction = raw_dir.strip().lower()
+        if lang and direction:
+            break
+    if not lang:
+        meta = soup.find("meta", attrs={"http-equiv": "content-language"})
+        if meta and isinstance(meta.get("content"), str):
+            cleaned = meta["content"].split(",", 1)[0].strip()
+            if LANG_ATTR_RE.match(cleaned):
+                lang = cleaned.lower()[:35]
+    return lang, direction
+
+
+def _apply_root_lang_dir(reader_html: str, lang: str, direction: str) -> str:
+    if not reader_html or not (lang or direction):
+        return reader_html
+    soup = BeautifulSoup(reader_html, "html.parser")
+    top = next((child for child in soup.contents if isinstance(child, Tag)), None)
+    if top is None:
+        return reader_html
+    if lang and not top.get("lang"):
+        top["lang"] = lang
+    if direction and not top.get("dir"):
+        top["dir"] = direction
+    return soup.decode_contents().strip()
+
+
 def extract_article_from_html(
     raw_html: str,
     url: str,
@@ -1259,7 +1456,13 @@ def extract_article_from_html(
     fallback_hero_image: str | None = None,
 ) -> dict[str, Any]:
     """Extract, sanitize, parse AST, and classify an article from raw HTML."""
+    raw_html = _scrub_text(raw_html)
+    url = _scrub_text(url)
+    fallback_title = _scrub_text(fallback_title)
+    fallback_html = _scrub_text(fallback_html)
+    fallback_hero_image = _scrub_text(fallback_hero_image) if fallback_hero_image else fallback_hero_image
     raw_soup = BeautifulSoup(raw_html or "", "html.parser")
+    detected_lang, detected_dir = _detect_language_info(raw_soup)
     _promote_and_resolve_images(raw_soup, url)
 
     title = (fallback_title or "").strip()
@@ -1324,6 +1527,7 @@ def extract_article_from_html(
                 body = ast_soup.body
                 reader_html = (body.decode_contents() if body else ast_soup.decode_contents()).strip()
 
+    reader_html = _apply_root_lang_dir(reader_html, detected_lang, detected_dir)
     outbound_domains = _extract_outbound_domains(reader_html, url)
     estimated_read_minutes = max(1, round(word_count / 210))
 
@@ -1345,6 +1549,7 @@ def extract_article_from_html(
     return {
         "title": title or "Untitled Post",
         "canonicalUrl": url,
+        "language": detected_lang or "en",
         "wordCount": word_count,
         "estimatedReadMinutes": estimated_read_minutes,
         "heroArchetype": hero_archetype,

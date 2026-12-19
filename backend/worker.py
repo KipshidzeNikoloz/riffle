@@ -682,7 +682,7 @@ async def _run_sync(
             "publishedAt": published_at,
             "ingestedAt": now_iso,
             "isEvergreen": bool(entry.get("isEvergreen", False)),
-            "language": entry.get("language") or "en",
+            "language": entry.get("language") or extracted.get("language") or "en",
             "topics": entry.get("topics") or feed.get("topics") or [],
             "outboundBlogUrls": [
                 f"https://{dom}" for dom in extracted.get("outboundDomains") or []
