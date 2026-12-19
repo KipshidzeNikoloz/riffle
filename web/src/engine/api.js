@@ -117,7 +117,15 @@ async function requestJson(url, options = {}) {
   }
 
   if (res.status === 204) return null;
-  return res.json();
+  const text = await res.text();
+  if (!text) return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    const err = new Error(`Invalid JSON response for ${url}`);
+    err.status = res.status;
+    throw err;
+  }
 }
 
 function isNetworkOrServerFailure(err) {
@@ -154,7 +162,7 @@ export async function getBootstrap() {
     }
     return data;
   } catch (err) {
-    if (isNetworkOrServerFailure(err)) {
+    if (!err?.status) {
       const cached = readCache(CACHE_KEYS.bootstrap);
       if (cached) return { ...cached, offline: true };
     }

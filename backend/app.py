@@ -326,7 +326,7 @@ def _proxied_media_url(raw: Any) -> str | None:
         return None
     if trimmed.startswith("data:"):
         return trimmed
-    if trimmed.startswith("/"):
+    if trimmed.startswith("/") and not trimmed.startswith("//") and not trimmed.startswith("/\\"):
         return trimmed
     try:
         parsed = urlparse(trimmed)

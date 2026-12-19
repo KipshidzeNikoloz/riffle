@@ -173,10 +173,30 @@ let endOfDeckFetchInFlight = false;
 
 // Auth state
 const AUTH_USER_CACHE_KEY = 'riffle_auth_user_v1';
+const LAST_USER_ID_KEY = 'riffle_last_user_id_v1';
 let authState = { checked: false, needsSetup: false, user: null };
 let authView = null; // 'setup' | 'login' | null
 let authError = '';
 let authBusy = false;
+
+function isAuthenticatedStreamActive() {
+  return !authView && Boolean(authState.user) && state.onboardingComplete;
+}
+
+function readLastUserId() {
+  try {
+    return localStorage.getItem(LAST_USER_ID_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function writeLastUserId(userId) {
+  try {
+    if (userId) localStorage.setItem(LAST_USER_ID_KEY, String(userId));
+    else localStorage.removeItem(LAST_USER_ID_KEY);
+  } catch {}
+}
 
 // Overlays
 let readerState = null; // { articleId, resumeAnchorId, openedAt, loading, restoreRatio, restored }
@@ -328,7 +348,7 @@ function safeMediaUrl(raw) {
   const trimmed = raw.trim();
   if (!trimmed) return '';
   if (trimmed.startsWith('data:image/')) return trimmed;
-  if (trimmed.startsWith('/')) return trimmed;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\')) return trimmed;
   return safeHttpUrl(trimmed) || '';
 }
 
@@ -404,7 +424,7 @@ function scrollBehavior() {
 
 function safeAccentHex(raw, fallback = 'var(--accent)') {
   if (typeof raw !== 'string') return fallback;
-  return /^#[0-9a-fA-F]{3,8}$/.test(raw.trim()) ? raw.trim() : fallback;
+  return /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(raw.trim()) ? raw.trim() : fallback;
 }
 
 function languageDirection(lang) {
@@ -1181,7 +1201,7 @@ function ingestDeckPayload(data, { avoidArticleId = null, restorePostId = null, 
 }
 
 async function loadActiveDeck({ avoidArticleId = null, restorePostId = null, restoreSlide = 0 } = {}) {
-  if (!state.onboardingComplete) return;
+  if (!isAuthenticatedStreamActive()) return;
   const targetMode = scopedBlogId ? 'blog' : streamMode;
   const targetBlogId = scopedBlogId;
   deckLoading = true;
@@ -1235,10 +1255,9 @@ async function initApp() {
     if (state.onboardingComplete) {
       await loadActiveDeck();
     }
-  } catch {
-    if (state.onboardingComplete) {
-      await loadActiveDeck();
-    }
+  } catch (err) {
+    renderBootFailure(err);
+    return;
   }
   await installRouteRestoreAfterBoot();
 }
@@ -2820,7 +2839,7 @@ function syncSearchViewportHeight() {
 }
 
 function openSearchSheet() {
-  if (!state.onboardingComplete) return;
+  if (!isAuthenticatedStreamActive()) return;
   captureFocusForModal();
   pushOrReplaceUiLayer('search');
   searchOpen = true;
@@ -4033,12 +4052,18 @@ async function handleAuthSubmit(event) {
   const submitBtn = form.querySelector('button[type="submit"]');
   if (submitBtn instanceof HTMLButtonElement) submitBtn.disabled = true;
   try {
+    const previousUserId =
+      readLastUserId() || String(readCachedAuthUser()?.id || authState.user?.id || '');
     const result =
       mode === 'setup'
         ? await setupAccount({ username, displayName, password })
         : await loginAccount({ username, password });
-    if (result?.user) cacheAuthUser(result.user);
-    await clearSessionLocalState();
+    const nextUser = result?.user || null;
+    const nextUserId = nextUser?.id ? String(nextUser.id) : '';
+    const sameUser = Boolean(previousUserId && nextUserId && previousUserId === nextUserId);
+    if (!sameUser) await clearSessionLocalState();
+    if (nextUserId) writeLastUserId(nextUserId);
+    if (nextUser) cacheAuthUser(nextUser);
     window.location.reload();
   } catch (err) {
     authBusy = false;
@@ -4066,6 +4091,7 @@ async function initializeAuth() {
     authView = null;
     authError = '';
     cacheAuthUser(authState.user);
+    writeLastUserId(authState.user?.id);
     return true;
   } catch (err) {
     const cached = readCachedAuthUser();
@@ -4076,6 +4102,7 @@ async function initializeAuth() {
       authState.needsSetup = false;
       authView = null;
       isOffline = true;
+      writeLastUserId(cached.id);
       return true;
     }
     authState.checked = true;
@@ -4085,6 +4112,29 @@ async function initializeAuth() {
     renderAuthScreen('login');
     return false;
   }
+}
+
+function renderBootFailure(err) {
+  stopFirstBootPolling();
+  readerMount.innerHTML = '';
+  sheetMount.innerHTML = '';
+  streamMount.hidden = true;
+  onboardingMount.hidden = false;
+  const detail = err?.status
+    ? `The server returned an error (${err.status}).`
+    : 'The server could not be reached right now.';
+  onboardingMount.innerHTML = `
+    <main class="onboarding-shell auth-shell">
+      <section class="onboarding-card auth-card" aria-labelledby="boot-error-title">
+        <div class="brand-wordmark">Riffle</div>
+        <div>
+          <h1 id="boot-error-title" class="onboarding-title">Could not load Riffle</h1>
+          <p class="onboarding-sub">${esc(detail)} Your reading data is safe.</p>
+        </div>
+        <button type="button" class="btn-primary" data-action="reload-app">Try again</button>
+      </section>
+    </main>
+  `;
 }
 
 function renderOnboarding() {
@@ -5122,13 +5172,113 @@ function buildFallbackReaderHtml(article) {
   return article.hookExcerpt ? `<p>${esc(article.hookExcerpt)}</p>` : '';
 }
 
+const READER_ALLOWED_TAGS = new Set([
+  'p', 'div', 'section', 'article', 'main', 'header', 'footer', 'aside',
+  'figure', 'figcaption', 'blockquote', 'pre', 'code',
+  'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
+  'ul', 'ol', 'li', 'dl', 'dt', 'dd', 'hr', 'br',
+  'a', 'em', 'i', 'strong', 'b', 'u', 's', 'del', 'ins', 'mark',
+  'small', 'sub', 'sup', 'q', 'cite', 'abbr', 'time', 'kbd', 'samp', 'var',
+  'span', 'bdi', 'img', 'picture',
+  'table', 'thead', 'tbody', 'tfoot', 'tr', 'th', 'td'
+]);
+const READER_DROP_TAGS = new Set([
+  'script', 'style', 'iframe', 'object', 'embed', 'form', 'input', 'button',
+  'select', 'textarea', 'option', 'optgroup', 'base', 'meta', 'link', 'template',
+  'noscript', 'svg', 'math', 'canvas', 'audio', 'video', 'source', 'track',
+  'frame', 'frameset', 'applet', 'portal', 'dialog'
+]);
+const SAFE_LANG_RE = /^[A-Za-z]{2,3}(?:-[A-Za-z0-9]{1,8})*$/;
+const SAFE_CODE_CLASS_RE = /^language-[A-Za-z0-9_+#.-]{1,40}$/;
+
+function unwrapElement(el) {
+  const parent = el.parentNode;
+  if (!parent) return;
+  while (el.firstChild) parent.insertBefore(el.firstChild, el);
+  el.remove();
+}
+
+function sanitizeReaderRoot(root) {
+  const elements = Array.from(root.querySelectorAll('*'));
+  for (const el of elements) {
+    if (!root.contains(el)) continue;
+    const name = el.tagName.toLowerCase();
+    if (READER_DROP_TAGS.has(name)) {
+      el.remove();
+      continue;
+    }
+    if (!READER_ALLOWED_TAGS.has(name)) {
+      unwrapElement(el);
+      continue;
+    }
+    const orig = {};
+    for (const attr of Array.from(el.attributes)) orig[attr.name.toLowerCase()] = attr.value;
+    for (const attr of Array.from(el.attributes)) el.removeAttribute(attr.name);
+
+    const lang = typeof orig.lang === 'string' ? orig.lang.trim() : '';
+    if (lang && SAFE_LANG_RE.test(lang) && lang.length <= 35) el.setAttribute('lang', lang);
+    const dir = typeof orig.dir === 'string' ? orig.dir.trim().toLowerCase() : '';
+    if (dir === 'ltr' || dir === 'rtl' || dir === 'auto') el.setAttribute('dir', dir);
+    if (orig['data-resume-anchor'] === 'true') el.setAttribute('data-resume-anchor', 'true');
+    if (
+      (name === 'pre' || name === 'code') &&
+      typeof orig.class === 'string' &&
+      SAFE_CODE_CLASS_RE.test(orig.class.trim())
+    ) {
+      el.setAttribute('class', orig.class.trim());
+    } else if (orig.class === 'reader-resume-banner') {
+      el.setAttribute('class', 'reader-resume-banner');
+    }
+
+    if (name === 'a') {
+      const href = safeHttpUrl(orig.href);
+      if (!href) {
+        unwrapElement(el);
+        continue;
+      }
+      el.setAttribute('href', href);
+      el.setAttribute('rel', 'noopener noreferrer');
+      el.setAttribute('target', '_blank');
+      if (typeof orig.title === 'string' && orig.title.trim()) {
+        el.setAttribute('title', orig.title.trim().slice(0, 200));
+      }
+    } else if (name === 'img') {
+      const src = safeMediaUrl(orig.src);
+      if (!src) {
+        el.remove();
+        continue;
+      }
+      el.setAttribute('src', src);
+      if (typeof orig.alt === 'string' && orig.alt.trim()) el.setAttribute('alt', orig.alt.slice(0, 300));
+      if (typeof orig.title === 'string' && orig.title.trim()) el.setAttribute('title', orig.title.trim().slice(0, 200));
+      for (const dim of ['width', 'height']) {
+        const val = typeof orig[dim] === 'string' ? orig[dim].trim() : '';
+        if (/^\d{1,5}$/.test(val)) el.setAttribute(dim, val);
+      }
+      if (orig.loading === 'lazy' || orig.loading === 'eager') el.setAttribute('loading', orig.loading);
+    } else if (name === 'th' || name === 'td') {
+      for (const span of ['colspan', 'rowspan']) {
+        const val = typeof orig[span] === 'string' ? orig[span].trim() : '';
+        if (/^\d{1,3}$/.test(val)) el.setAttribute(span, val);
+      }
+    } else if (name === 'ol') {
+      const start = typeof orig.start === 'string' ? orig.start.trim() : '';
+      if (/^\d{1,6}$/.test(start)) el.setAttribute('start', start);
+    } else if (name === 'time') {
+      const dt = typeof orig.datetime === 'string' ? orig.datetime.trim() : '';
+      if (dt && !/[\r\n]/.test(dt)) el.setAttribute('datetime', dt.slice(0, 64));
+    }
+  }
+}
+
 function prepareReaderBody(rawHtml) {
   const html = String(rawHtml || '');
-  if (typeof DOMParser === 'undefined') return { html, headings: [] };
+  if (typeof DOMParser === 'undefined') return { html: '', headings: [] };
   try {
     const doc = new DOMParser().parseFromString(`<div id="__reader_root">${html}</div>`, 'text/html');
     const root = doc.getElementById('__reader_root');
-    if (!root) return { html, headings: [] };
+    if (!root) return { html: '', headings: [] };
+    sanitizeReaderRoot(root);
     root.querySelectorAll('img').forEach((img) => {
       const rawSrc = img.getAttribute('src') || img.getAttribute('data-src') || '';
       const proxied = proxiedMediaUrl(rawSrc);
@@ -5150,25 +5300,18 @@ function prepareReaderBody(rawHtml) {
       }
     });
     const nodes = Array.from(root.querySelectorAll('h2, h3'));
-    const used = new Set();
     const headings = [];
-    nodes.forEach((node, idx) => {
+    nodes.forEach((node) => {
       const text = (node.textContent || '').replace(/\s+/g, ' ').trim();
       if (!text) return;
-      let id = node.getAttribute('id') || `reader-section-${idx + 1}`;
-      if (used.has(id)) {
-        let suffix = 2;
-        while (used.has(`${id}-${suffix}`)) suffix += 1;
-        id = `${id}-${suffix}`;
-      }
-      used.add(id);
+      const id = `reader-heading-${headings.length + 1}`;
       node.setAttribute('id', id);
       node.setAttribute('tabindex', '-1');
       headings.push({ id, text, level: node.tagName.toLowerCase() === 'h3' ? 3 : 2 });
     });
     return { html: root.innerHTML, headings };
   } catch {
-    return { html, headings: [] };
+    return { html: '', headings: [] };
   }
 }
 
@@ -6724,6 +6867,7 @@ window.addEventListener('popstate', async () => {
 });
 
 window.addEventListener('online', async () => {
+  if (authView || !authState.user) return;
   try {
     await flushPendingEvents();
   } catch {}
@@ -6797,6 +6941,7 @@ appEl.addEventListener('click', async (e) => {
   }
   if (!trigger) return;
   const action = trigger.getAttribute('data-action');
+  if (trigger.closest('.reader-article') && action !== 'open-reader-image') return;
 
   switch (action) {
     case 'toggle-topic': {
@@ -7364,6 +7509,9 @@ appEl.addEventListener('click', async (e) => {
       openReaderFor(art, null);
       break;
     }
+    case 'reload-app':
+      window.location.reload();
+      break;
     case 'open-tune':
       openTuneDrawer();
       break;
@@ -7394,8 +7542,12 @@ appEl.addEventListener('click', async (e) => {
       try {
         if (action === 'logout-all') await logoutAllAccounts();
         else await logoutAccount();
-      } catch {}
+      } catch {
+        showToast('Could not sign out — server unreachable');
+        break;
+      }
       cacheAuthUser(null);
+      writeLastUserId(null);
       authState.user = null;
       authView = 'login';
       await clearSessionLocalState();
@@ -7616,7 +7768,7 @@ window.addEventListener('keydown', (e) => {
   const isSearchShortcut =
     (e.metaKey || e.ctrlKey) && !e.altKey && (e.key === 'k' || e.key === 'K');
   if (!isSearchShortcut) return;
-  if (!state.onboardingComplete) return;
+  if (!isAuthenticatedStreamActive()) return;
   if (searchOpen) {
     e.preventDefault();
     closeActiveModal();
@@ -7676,7 +7828,7 @@ window.addEventListener('resize', () => {
     measuredSlideWidth = null;
     measuredSlideBudgetKey = '';
     slideCache.clear();
-    if (state.onboardingComplete && !isModalOpen()) {
+    if (isAuthenticatedStreamActive() && !isModalOpen()) {
       renderStream();
     }
   }, 150);
@@ -7792,7 +7944,7 @@ attachGestures({
   getStageEl: () => document.getElementById('card-stage'),
   getSlideBodyEl: () => document.getElementById('card-slides-track'),
   getSlidesTrackEl: () => document.getElementById('card-slides-track'),
-  isStreamActive: () => state.onboardingComplete,
+  isStreamActive: () => isAuthenticatedStreamActive(),
   isModalOpen,
   isAtFirstPost: () => postIndex === 0,
   isAtFirstSlide: () => slideIndex === 0,

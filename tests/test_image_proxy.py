@@ -87,6 +87,8 @@ def test_image_proxy_api_auth_cache_errors_media_and_csp(tmp_path, monkeypatch):
 
         assert app_mod._proxied_media_url("data:image/png;base64,abc") == "data:image/png;base64,abc"
         assert app_mod._proxied_media_url("/api/image?url=x") == "/api/image?url=x"
+        assert app_mod._proxied_media_url("//evil.example/pic.png") is None
+        assert app_mod._proxied_media_url("/\\evil.example/pic.png") is None
         assert app_mod._proxied_media_url("javascript:alert(1)") is None
 
         page = client.get("/")
