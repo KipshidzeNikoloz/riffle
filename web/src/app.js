@@ -658,6 +658,25 @@ function totalSlidesFor(card) {
   return 1 + getSlidesForCard(card, getCachedSlideLayout()).length;
 }
 
+function slideContentPageNumber(slides, idx) {
+  if (!Array.isArray(slides) || idx <= 0) return 0;
+  return slides
+    .slice(0, idx)
+    .filter((slide) => slide && slide.kind === 'content').length;
+}
+
+function slideAriaLabel(slides, idx) {
+  if (idx <= 0) return 'Cover page';
+  const slide = Array.isArray(slides) ? slides[idx - 1] : null;
+  if (slide?.kind === 'outtro') return 'Finished page';
+  if (slide?.kind === 'reader-handoff') return 'Continue reading page';
+  const total = Math.max(
+    1,
+    (Array.isArray(slides) ? slides : []).filter((item) => item && item.kind === 'content').length
+  );
+  return `Page ${Math.max(1, slideContentPageNumber(slides, idx))} of ${total}`;
+}
+
 function isStarterFollowVisible() {
   if (scopedBlogId || streamMode !== 'following') return false;
   return followingPickerOpen || state.followedFeedIds.length === 0;
@@ -1467,11 +1486,7 @@ function syncCarouselChrome(newIdx, card, slides) {
 
   const rail = document.querySelector('#card-stage .slide-rail');
   if (rail) {
-    const slideKind = activeSlide?.kind;
-    let railLabel = `Page ${clamped + 1} of ${maxIdx + 1}`;
-    if (clamped === 0) railLabel = 'Cover page';
-    else if (slideKind === 'outtro') railLabel = 'Finished page';
-    else if (slideKind === 'reader-handoff') railLabel = 'Continue reading page';
+    const railLabel = slideAriaLabel(slides, clamped);
     rail.setAttribute('aria-valuenow', String(clamped + 1));
     rail.setAttribute('aria-valuetext', railLabel);
     rail.querySelectorAll('.slide-rail-segment').forEach((segment, idx) => {
@@ -1489,7 +1504,7 @@ function syncCarouselChrome(newIdx, card, slides) {
       ? 'FINISHED'
       : activeSlide?.kind === 'reader-handoff'
       ? 'CONTINUE'
-      : `PAGE ${clamped} OF ${Math.max(1, contentTotal)}`;
+      : `PAGE ${Math.max(1, slideContentPageNumber(slides, clamped))} OF ${Math.max(1, contentTotal)}`;
 
   const counterEl = document.querySelector('#card-stage .card-folio-counter');
   if (counterEl) counterEl.textContent = counterLabel;
@@ -1807,11 +1822,12 @@ function announceEndOfCarouselHint(card) {
 function goNextSlide() {
   const card = currentCard();
   if (!card) return;
-  const maxIdx = totalSlidesFor(card) - 1;
+  const slides = getSlidesForCard(card, getCachedSlideLayout());
+  const maxIdx = slides.length;
   if (slideIndex < maxIdx) {
     const nextIdx = slideIndex + 1;
     scrollToSlide(nextIdx);
-    announce(`Slide ${nextIdx} of ${maxIdx}`);
+    announce(slideAriaLabel(slides, nextIdx));
     return;
   }
   if (scopedBlogId) {
@@ -1824,9 +1840,11 @@ function goNextSlide() {
 
 function goPrevSlide() {
   if (slideIndex > 0) {
+    const card = currentCard();
+    const slides = card ? getSlidesForCard(card, getCachedSlideLayout()) : [];
     const prevIdx = slideIndex - 1;
     scrollToSlide(prevIdx);
-    announce(prevIdx === 0 ? 'Cover' : `Slide ${prevIdx}`);
+    announce(slideAriaLabel(slides, prevIdx));
   }
 }
 
@@ -5548,23 +5566,15 @@ function renderStream() {
       ? 'FINISHED'
       : activeSlide?.kind === 'reader-handoff'
       ? 'CONTINUE'
-      : `PAGE ${slideIndex} OF ${Math.max(1, contentTotal)}`;
+      : `PAGE ${Math.max(1, slideContentPageNumber(slides, slideIndex))} OF ${Math.max(1, contentTotal)}`;
 
   const isLiked = state.likedIds.includes(card.id);
   const isSaved = state.savedIds.includes(card.id);
   const initialLetter = esc((blog.title || '?').trim()[0] || '?');
 
-  const slideLabelFor = (idx) => {
-    if (idx === 0) return 'Cover page';
-    const slide = slides[idx - 1];
-    if (slide?.kind === 'outtro') return 'Finished page';
-    if (slide?.kind === 'reader-handoff') return 'Continue reading page';
-    return `Page ${idx + 1} of ${totalSlides}`;
-  };
-
   const useSegmentedSlider = totalSlides > 6;
   const segmentGap = totalSlides > 48 ? 1 : 2;
-  const currentSlideLabel = slideLabelFor(slideIndex);
+  const currentSlideLabel = slideAriaLabel(slides, slideIndex);
   const slideBars = useSegmentedSlider
     ? `<div
          class="slide-rail"
@@ -5588,7 +5598,7 @@ function renderStream() {
     : Array.from({ length: totalSlides }, (_, idx) => {
         const cls = idx < slideIndex ? 'is-done' : idx === slideIndex ? 'is-active' : '';
         const currentAttr = idx === slideIndex ? ' aria-current="step"' : '';
-        return `<button type="button" class="slide-bar ${cls}" data-action="go-to-slide" data-slide-index="${idx}" aria-label="${esc(slideLabelFor(idx))}"${currentAttr}><span class="slide-bar-track" aria-hidden="true"></span></button>`;
+        return `<button type="button" class="slide-bar ${cls}" data-action="go-to-slide" data-slide-index="${idx}" aria-label="${esc(slideAriaLabel(slides, idx))}"${currentAttr}><span class="slide-bar-track" aria-hidden="true"></span></button>`;
       }).join('');
 
   const postAnimClass =
@@ -5873,24 +5883,6 @@ function prepareReaderBody(rawHtml) {
   } catch {
     return { html: '', headings: [] };
   }
-}
-
-function estimateReaderPageCount(article) {
-  if (!article) return 1;
-  if (Array.isArray(article.slides) && article.slides.length > 0) {
-    const contentSlides = article.slides.filter((s) => !s || !s.kind || s.kind === 'content').length;
-    if (contentSlides > 0) return contentSlides;
-  }
-  if (Array.isArray(article.blocks) && article.blocks.length > 0) {
-    const pages = getSlidesForCard(article, getCachedSlideLayout()).filter((s) => s.kind === 'content').length;
-    if (pages > 0) return pages;
-  }
-  const text = String(article.readerHtml || '')
-    .replace(/<[^>]*>/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
-  if (!text) return Math.max(1, Math.ceil(Number(article.estimatedReadMinutes) || 1));
-  return Math.max(1, Math.ceil(text.length / 1800));
 }
 
 function updateReaderScrollState() {
@@ -6464,6 +6456,24 @@ async function refreshReaderHighlights(articleId) {
   applyReaderHighlights();
 }
 
+function applyReaderDropCap() {
+  const paragraph = readerMount.querySelector(
+    '.reader-article > p:not(.reader-loading):not(.reader-highlights-state)'
+  );
+  if (!paragraph) return;
+  const firstText = paragraph.firstChild;
+  if (!firstText || firstText.nodeType !== Node.TEXT_NODE) return;
+  const raw = firstText.nodeValue || '';
+  const chars = Array.from(raw.replace(/^\s+/, ''));
+  if (chars.length === 0) return;
+  const firstChar = chars.shift();
+  const span = document.createElement('span');
+  span.className = 'reader-dropcap';
+  span.textContent = firstChar;
+  firstText.nodeValue = chars.join('');
+  paragraph.insertBefore(span, firstText);
+}
+
 function renderReader() {
   syncDocumentTitle();
   if (!readerState) {
@@ -6556,7 +6566,6 @@ function renderReader() {
     Boolean(heroImgUrl) &&
     !(rawHeroUrl && htmlContainsImageUrl(bodyHtml, rawHeroUrl)) &&
     !htmlContainsImageUrl(bodyHtml, heroImgUrl);
-  const readerPages = estimateReaderPageCount(article);
   const authorName = String(article.author || blog.author || '').trim();
   const bylineName = authorName || blog.title || 'Independent Blog';
   const bylineMetaParts = [];
@@ -6686,7 +6695,6 @@ function renderReader() {
                   <div class="reader-byline-meta">${esc(bylineMetaParts.join(' · '))}</div>
                 </div>
               </div>
-              <span class="reader-page-count">${readerPages} ${readerPages === 1 ? 'PAGE' : 'PAGES'}</span>
             </div>
             ${
               showHeroFigure
@@ -6740,6 +6748,7 @@ function renderReader() {
     </div>
   `;
 
+  applyReaderDropCap();
   applyReaderHighlights();
   const scroller = document.getElementById('reader-scroll');
   if (scroller) {
@@ -9214,7 +9223,7 @@ appEl.addEventListener('keydown', (e) => {
   e.stopPropagation();
   if (target !== slideIndex) {
     scrollToSlide(target);
-    announce(target === 0 ? 'Cover' : `Page ${target} of ${slides.length}`);
+    announce(slideAriaLabel(slides, target));
   }
 });
 

@@ -295,13 +295,16 @@ export function attachGestures({
       const dt = Math.max(1, performance.now() - startTime);
       const vx = Math.abs(dx) / dt;
       const width = Math.max(1, track.clientWidth);
-      const startIdx = Math.round(startScrollLeft / width);
+      const maxIdx = Math.max(0, Math.round((track.scrollWidth - width) / width));
+      const startIdx = Math.max(0, Math.min(maxIdx, Math.round(startScrollLeft / width)));
+      // A drag moves at most one adjacent page, even when native scroll-follow
+      // put the track past the half-width snap point mid-drag.
       if (dx < -48 || (dx < 0 && vx > 0.35)) {
-        if (isAtLastSlide()) triggerBoundaryAction('past-end');
-        else onNextSlide();
+        if (startIdx >= maxIdx) triggerBoundaryAction('past-end');
+        else onSnapToSlide?.(startIdx + 1);
       } else if (dx > 48 || (dx > 0 && vx > 0.35)) {
-        if (isAtFirstSlide()) triggerBoundaryAction('before-start');
-        else onPrevSlide();
+        if (startIdx <= 0) triggerBoundaryAction('before-start');
+        else onSnapToSlide?.(startIdx - 1);
       } else if (typeof onSnapToSlide === 'function') {
         onSnapToSlide(startIdx);
       }
