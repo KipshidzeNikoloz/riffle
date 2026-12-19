@@ -1,5 +1,7 @@
 # 04 — Discovery & Ranking Engine
 
+> **Implementation status:** This document describes both the shipped deterministic ranking model and planned extensions. Shipped today: the 114-feed curated catalog across 12 topics (not 250–350), local topic/blog weight updates, exploration dial, per-feed caps/cooldowns, blogroll boosts/labels from seeded blogrolls, evergreen time floor, and highlight-trailer previews. Planned/not yet implemented: 15–25 feeds per topic, automatic citation/blogroll crawling, weekly weight decay, NoveltyBonus/10-card chapter composer, frequency dampers beyond the simple >4/week score penalty, session breather cards, and local-model polish.
+
 ## Plain-Language Overview
 
 ### How Riffle figures out what you'll enjoy (without being creepy)
@@ -18,7 +20,7 @@ Think of it like a smart bookshop clerk who:
 A new reader has zero interaction history. If their first 10 swipes are dry announcements or broken summaries, they will close the app forever. Riffle avoids cold-start disappointment with two curated foundations:
 
 ### 1. Genre Starter Packs (Human-Curated Seed Directory)
-At launch, maintain **12–15 distinct topic packs**, each containing **15–25 vetted independent blogs** (~250–350 total starter feeds):
+The current seed catalog provides **12 topic packs with 114 vetted independent blogs** (the original 15–25/topic ~250–350 target remains a future expansion goal):
 - *Indie Tech & Computing* · *Urbanism & Cities* · *Personal Essays* · *Food & Cooking* · *Design & Typography* · *Film, TV & Music* · *Weird History* · *Science & Nature* · *Books & Literature* · *Indie Games* · *Photography & Visual Art* · *Philosophy & Culture* · *Craft, Making & DIY* · *Travel & Field Notes*.
 - Every starter blog is checked for: clean full-text RSS (or clean Readability), human voice, zero SEO content-farm fluff, and steady craft.
 
@@ -43,8 +45,11 @@ Every time you interact with a card, your local `UserTasteProfile` updates `topi
 | **Like post** | Explicit positive | `+0.16` | `+0.35` | Small direct signal for an individual post. |
 | **Tap "Less like this"** | Explicit negative | `-0.18` | `-0.60` | Cool down this angle quickly. |
 | **Mute Blog** | Hard filter | `0.00` | `-∞` (excluded) | Never show this blog again (undoable in Tune). |
+| **Unlike / Unsave / Unfollow** | Reverses explicit prior signal | mirrored negative | mirrored negative | Correct accidental taps. |
+| **Reader open / Original open** | Positive | `+0.10` | `+0.20` | Opened the full reading surface or source. |
+| **Undo less-like-this** | Reverses negative + seen exclusion | `+0.18` | `+0.60` | Restores the card to recommendations. |
 
-*All weights slowly decay toward neutral (`× 0.97` per week of inactivity) so your tastes from six months ago don't trap your feed forever.*
+Weights are bounded/clamped per topic and blog and stored per user; periodic decay is **planned, not yet implemented**.
 
 ---
 
@@ -55,13 +60,14 @@ When assembling the next batch of candidate articles (filtering out `seenArticle
 ```text
 Score(article) =
     (0.32 × TopicAffinity)
-  + (0.28 × BlogAffinity)
+  + (0.26 × BlogAffinity)
   + (0.16 × ContentQuality)
   + (0.12 × TimeScore)
-  + (0.07 × LengthFit)
-  + (0.05 × NoveltyBonus)
-  - DiversityPenalty
+  + lengthWeight × LengthFit
+  + (0.14 if blogroll hit)
+  - (0.08 if blog postsPerWeekAvg > 4)
 ```
+`lengthWeight` is 0.07 for balanced and 0.16 for quick/deep dials. Diversity is enforced during deck assembly (per-feed cap 2, 3-card feed cooldown, max two consecutive identical hero archetypes, exploration ratio credit).
 
 ### What each term means
 1. **`TopicAffinity` (0..1):** Average of the user's weights across the article's topics, normalized to `0..1`.
@@ -71,35 +77,21 @@ Score(article) =
    - *Timely posts:* Gentle half-life decay over ~10 days (`1 / (1 + ageDays / 10)`).
    - *Evergreen posts (`isEvergreen = true`):* High floor (`>= 0.55`) regardless of publication date so great essays from last year can still surface naturally.
 5. **`LengthFit` (0..1):** Matches `estimatedReadMinutes` against the user's Tune Drawer dial (*Quick Bites* favors 1–4 min; *Balanced* favors 2–8 min; *Deep Dives* favors 7–20 min).
-6. **`NoveltyBonus` (0..1):** Small lift for blogs the user has never seen before or hasn't seen in > 14 days.
-7. **`DiversityPenalty` (0..0.9):**
-   - **Per-blog cooldown:** If Blog X appeared in the last 8 cards, apply a steep penalty (`-0.85`).
-   - **Prolific-poster damper:** Blogs that publish > 7 times/week get a soft frequency cap so a daily link-blogger never crowds out a brilliant monthly writer.
+6. **`NoveltyBonus` / per-card cooldown penalties:** planned; current diversity comes from the composer rules below and a modest prolific-poster score penalty (>4 posts/week).
 
 ---
 
-## The 10-Card Deck Composer (Rhythm & Pacing)
+## Deck Composer (Implemented Rhythm & Pacing)
 
-Ranking alone creates boring streaks (five dense 15-minute tech essays in a row feels exhausting). Instead of serving a raw sorted list, Riffle assembles cards in **10-card chapters** with deliberate pacing—controlled by the user's *Familiar ↔ Surprise Me* dial (default: 25% exploration):
+Ranking alone creates boring streaks, so the current composer splits candidates into core and wildcard pools and spends exploration credit per card from the *Familiar ↔ Surprise me* ratio (default 25%):
 
-```text
-  Slot 1:  Core Affinity     (High-confidence hit from your favorite topics/blogs)
-  Slot 2:  Core Affinity     (Different topic or visual archetype from Slot 1)
-  Slot 3:  Quick Palate      (Short 1–3 min Carousel post or visual/photo card)
-  Slot 4:  Blogroll Neighbor (New blog linked by a writer you previously read or saved!)
-  Slot 5:  Core Affinity     (Fresh post from an active feed you like)
-  Slot 6:  Evergreen Gem     (Timeless classic essay from your selected genres)
-  Slot 7:  Core Affinity     (Different blog from Slots 1–6)
-  Slot 8:  Adjacent Topic    (Cross-genre bridge, e.g., Urbanism × Photography)
-  Slot 9:  Core Affinity     (Strong match tuned to your length dial)
-  Slot 10: Pure Wildcard     (High-craft indie blog outside your usual bubble)
-```
+- **Per-feed cap:** at most 2 cards per feed per 24-card deck.
+- **Feed cooldown:** avoid a feed seen in the last 3 selected cards when alternatives exist.
+- **Archetype variety:** avoid more than two consecutive identical hero archetypes when possible.
+- **Blogroll lift:** +0.14 score for blogs linked by followed/read blogs.
+- **Evergreen floor:** time decay uses a 10-day half-life with an evergreen floor.
 
-### Pacing Guardrails
-- **No back-to-back same blog** (hard rule).
-- **No 3 consecutive identical Hero Archetypes** (e.g., break up two text-only typographic posters with a photo hero or code card when available).
-- **No 3 consecutive long Deep Dives** (interleave short Carousel reads so swiping always feels light).
-- **Gentle Session Breather (optional, default subtle):** After ~25 cards in one sitting, an optional unintrusive interlude card (*"You've browsed 25 posts · Saved 3 · Keep going or call it a night?"*) reminds the user they're in control—never blocking, one flick past if they want to continue.
+The 10-card chapter template, novelty bonus, stronger prolific damper, and gentle session-breather cards remain future design ideas.
 
 ---
 
@@ -107,11 +99,9 @@ Ranking alone creates boring streaks (five dense 15-minute tech essays in a row 
 
 Collaborative filtering ("users like you also read...") fails when an app is small or privacy-first. Independent blogs already solved discovery 20 years ago: **blogrolls and outbound links**.
 
-### How Riffle builds the graph automatically
-1. **In-post citations:** Whenever Blog A links to a post on Blog B inside an essay, Riffle checks if Blog B has an RSS/Atom feed. If yes, it records an edge `A ──► B`.
-2. **Blogroll & `/links` pages:** Periodically checks each seed blog's `/blogroll`, `/links`, `/reads`, or OPML `<link rel="outline">` to discover curated peer recommendations.
-3. **Human-vouched quality:** If three vetted indie blogs independently link to an undiscovered blog C, Blog C earns automatic promotion into the **Discovery Pool**—zero click-tracking required.
-4. **Genre inference for discovered blogs:** A newly discovered blog inherits provisional topic tags from the blogs that linked to it, refined with lightweight keyword/TF-IDF matching over its last 10 posts.
+### Current graph and planned automation
+1. **Shipped:** curated seed feeds declare `blogrollIds`, which power related blogs on profiles and blogroll links in scoped streams; outbound article domains are extracted into metadata.
+2. **Planned:** automatic citation harvesting, periodic `/blogroll`/`/links` crawling, three-vouch promotion, and genre inference for newly discovered blogs are not implemented yet.
 
 ---
 
@@ -119,12 +109,12 @@ Collaborative filtering ("users like you also read...") fails when an app is sma
 
 Every Hero Card carries a calm, single-line origin cue—building trust and turning discovery into a delight rather than a creepy black box:
 
-- `From your Urbanism pack`
 - `Because you follow Low-Tech Magazine`
-- `Linked by a blog you saved`
-- `Evergreen pick · Personal Essays`
-- `From your imported OPML`
+- `Linked by a blog you like`
 - `Wildcard discovery · Indie Web`
+- `Evergreen gem · Blog Name`
+- `Evergreen pick · Topic` / `From your Topic pack`
+- `Independent web pick`
 
 ---
 
@@ -134,6 +124,6 @@ Every Hero Card carries a calm, single-line origin cue—building trust and turn
 | :--- | :--- |
 | **Newsfirehose takeover** (e.g., TechCrunch posting 40×/day) | Hard per-blog cooldown + weekly frequency damper + starter directory excludes high-volume wire/news mills. |
 | **Filter bubble / echo chamber** | Guaranteed 15–30% exploration slots (Blogroll Neighbors + Adjacent Topics + Wildcard) plus slow weight decay. |
-| **Truncated "click to read more" spam** | Ingestion detects stub feeds; Readability fetches full text when polite, or marks `qualityScore < 0.2` and keeps them out of discovery slots. |
+| **Truncated "click to read more" spam** | Ingestion requires full-body thresholds or fetches the canonical page once with polite timeouts, and downranks short stubs via `qualityScore`. |
 | **Stale / dead blogs** | Adaptive polling backs off on dead feeds, while still allowing genuinely great archived evergreen essays to surface occasionally if the site remains online. |
 | **Clickbait headline traps** | Quick-skips and immediate bounces after expanding Full Reader (`< 5s`) count negatively, so bait headlines that disappoint readers naturally sink. |

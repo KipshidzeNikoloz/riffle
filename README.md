@@ -25,14 +25,16 @@ Traditional RSS readers treat blogs like email: folders on the left, bold unread
 ## Features
 
 - **For You | Following** streams with onboarding (pick 3+ topics or import OPML).
-- **114 curated independent feeds across 12 topics** in `backend/seed_feeds.json`, with a blogroll discovery graph.
-- **Hero Card + Carousel + Full Reader** reading loop in the Amber Tide glass-card design, with reserved cover-image space when an article has one.
-- **Tune drawer:** exploration/length dials, topic selection, followed/muted blogs, theme (Archival Paper / Espresso), feed status.
-- **Search (Ctrl/⌘K)** across cached articles and blogs, plus **Like, Save, Follow, Mute, Less like this** actions with Undo and a Saved Shelf.
-- **Accounts & sessions:** first-run admin setup (optional `RIFFLE_SETUP_TOKEN`), admin account management, per-user change-password, HttpOnly session cookies, and layered login/password rate limits.
-- **OPML import/export**, RSS/Atom/JSON feed ingestion, article extraction (Trafilatura), readable Markdown-like blocks.
-- **Installable offline-capable PWA** with bounded service-worker app shell, cached deck, and queued offline actions (events, taste, highlights, notes) that sync when online.
-- **Hardened self-hosted backend:** strict HTML sanitizer, CSP, SSRF guard with DNS-pinned transport, streamed fetch size caps, validated raster image proxy with concurrency bounds, CSRF/content-type/Origin guards on mutating API routes, rate limiting, OPML entity/DOCTYPE rejection, and transactional SQLite migrations with pre-upgrade backups.
+- **114 curated independent feeds across 12 topics** in `backend/seed_feeds.json`, with a curated blogroll graph and a **Browse all blogs** directory with topic filters, search, and inline Follow/Read latest actions.
+- **Hero Card + Carousel + Full Reader** reading loop in the Amber Tide glass-card design, with reserved cover-image space when an article has one, a visible Read action, responsive deep-dive highlight trailers, and per-device pagination.
+- **Publication-style blog profiles** with cover masthead, bio/topics, Follow/Read latest/Visit site/Mute actions, latest posts, related blogs, and clickable blog identity across cards, scoped headers, and reader bylines.
+- **Tune drawer:** Familiar ↔ Surprise me exploration dial, article length, topic selection, followed/muted blogs, theme (Archival Paper / Espresso), feed health/status, imported feeds with pause/remove/backfill progress, OPML import/export, and account settings (password, admin account creation/management, export).
+- **Saved shelf + private History:** Saved, Highlights, Liked, Continue (device-local reading positions), and History tabs with search, removal Undo for highlights/saves, and clear-history.
+- **Search (Ctrl/⌘K)** across cached articles and blogs with article/blog pagination, result deduplication, offline fallback, and restoration after closing a reader; plus **Like, Save, Follow, Mute, Less like this** actions with Undo.
+- **Header Account menu & accounts/sessions:** first-run admin setup (optional `RIFFLE_SETUP_TOKEN`, with setup-token field in the setup screen), admin account management, per-user change-password, HttpOnly session cookies, and layered login/password rate limits.
+- **OPML import/export**, RSS/Atom/JSON feed ingestion, article extraction (Trafilatura plus basic fallback, boilerplate/ad cleanup), readable normalized blocks, and reader boilerplate cleanup.
+- **Installable offline-capable PWA** with bounded service-worker app shell (network-first code/styles, stale-while-revalidate fonts/icons), lean cached deck, full saved snapshots, and queued offline actions (events, taste, highlights, notes) that sync when online.
+- **Hardened self-hosted backend:** strict HTML sanitizer, CSP, SSRF guard with DNS-pinned transport, streamed fetch size caps, validated raster image proxy with concurrency bounds, CSRF/content-type/Origin guards on mutating API routes, rate limiting, OPML entity/DOCTYPE rejection, transactional SQLite migrations with pre-upgrade backups, gzip compression, and static cache headers.
 
 ---
 
@@ -93,11 +95,11 @@ docker compose exec -T -u riffle riffle python -c "import sqlite3; src=sqlite3.c
 
 The example compose file uses a host bind mount (`./data:/data`), so the backup file appears at `./data/riffle-backup.db` on the host and survives `docker compose down` (do not use `-v` unless you intend to remove it). Startup chowns the data directory for UID/GID 1000, which can take a moment on large data directories. To restore: stop the service, replace `data/riffle.db` with the backup, delete stale `data/riffle.db-wal` and `data/riffle.db-shm` files, then start the service again.
 
-Per-user data (profile, taste, saved rows/snapshots, highlights, and imported feed metadata) can be downloaded as JSON from **Tune → Account → Export my data** or `GET /api/export` while signed in.
+Per-user data (profile, taste, saved rows/snapshots, highlights, reading history, and imported feed metadata) can be downloaded as JSON from the **Account menu → Export my data** (or **Tune → Account → Export my data**) or `GET /api/export` while signed in.
 
 ### Opt-in Sitemap Backfill
 
-Riffle never scrapes arbitrary sites. Owners of imported feeds (and admins for curated feeds) can start an opt-in sitemap backfill from the **Backfill** button in Tune or with `POST /api/feeds/{id}/backfill` (`{"sitemapUrl": "...", "maxItems": 20}`; sitemap must be on the feed's site host) and inspect progress with `GET /api/feeds/{id}/backfill`. Runs respect `robots.txt`, cap items to 1–50, pace article fetches (1s minimum plus robots crawl-delay), verify page/redirect hosts, skip already-stored full articles, and record cursor/progress/errors.
+Riffle never scrapes arbitrary sites. Owners of imported feeds can start an opt-in sitemap backfill from the **Backfill** button in Tune; admins can backfill curated catalog feeds via **Tune → Feed health → Backfill a catalog feed** (or any feed's Backfill button where shown). The API is `POST /api/feeds/{id}/backfill` (`{"sitemapUrl": "...", "maxItems": 20}`; sitemap must be on the feed's site host) and inspect progress with `GET /api/feeds/{id}/backfill`. Runs respect `robots.txt`, cap items to 1–50, pace article fetches (1s minimum plus robots crawl-delay), verify page/redirect hosts, skip already-stored full articles, and record cursor/progress/errors.
 
 ### Run Backend Tests
 

@@ -6,9 +6,9 @@
 Because Riffle is built **self-hosted first**, everything runs neatly out of **one lightweight container + a single SQLite data volume** (on a homelab box, NAS, or small VPS), served to your phone and desktop as an installable PWA:
 
 1. **The Self-Hosted Feed & Sync Server (Single Container + SQLite):**
-   Polite background workers fetch RSS/Atom/JSON feeds on a schedule, clean up broken HTML, extract readable text and safe hero images, slice articles into ready-to-render Carousel blocks, map links between blogs (the Blogroll Graph), and store your personal `UserTasteProfile` and `SavedItem` snapshots—giving you effortless **phone ↔ desktop sync** across your own devices with zero third-party accounts.
+   Polite background workers fetch RSS/Atom/JSON feeds on a schedule, clean up broken HTML, extract readable text, normalized blocks, optional highlight trailers and safe hero images, and store your personal taste profile, saved snapshots, and reading history—giving you effortless **phone ↔ desktop sync** across your devices with zero third-party accounts. Curated seeds carry the current blogroll graph (automatic citation/blogroll crawling is future work).
 2. **The Offline-Ready PWA Client (Phone & Desktop Browser):**
-   Caches a rolling deck of cards, the Saved Shelf, highlights, and queued offline interactions in localStorage so swiping is instantaneous even offline, then quietly syncs interactions back to your home server whenever you're online. Service-worker shell caching is bounded and requires a secure context.
+   Caches a lean rolling deck of cards, saved snapshots, and queued offline interactions (events, taste patches, highlights, notes) in localStorage so swiping is instantaneous even offline, then quietly syncs interactions back to your home server whenever you're online. Service-worker shell caching is bounded, network-first for app code/styles and requires a secure context.
 
 ---
 
@@ -40,9 +40,9 @@ export interface Feed {
   siteUrl: string;                // Homepage URL
   title: string;                  // e.g., "Low-Tech Magazine"
   author?: string;
-  description?: string;
-  faviconUrl?: string;
-  accentColorHex?: string;        // Extracted & contrast-clamped brand accent
+  bio?: string;
+  accentLight: string;            // Curated brand accent (light theme)
+  accentDark: string;             // Curated brand accent (dark theme)
   typographyStyle: 'editorial' | 'technical' | 'visual' | 'clean';
 
   // Curation & quality metadata
@@ -58,7 +58,7 @@ export interface Feed {
   lastFetchedAt?: string;
   nextFetchAt?: string;
   consecutiveFailures: number;
-  status: 'active' | 'quiet' | 'degraded' | 'dead';
+  status: 'active' | 'paused' | 'degraded' | 'dead' | 'removed';
 }
 ```
 
@@ -237,14 +237,14 @@ Raw RSS feeds on the open web are notoriously messy. Turning an arbitrary blog p
 ### Step 2: Clean Content Extraction (Trafilatura-First)
 Every article—even from summary-only or messy RSS feeds—must be readable in full:
 - If the RSS/Atom entry already includes complete body HTML (`content:encoded` or `<content>` with ≥ 150 words and no truncation marker like `[...]`), sanitize directly—no extra HTTP hit to the blog!
-- Otherwise, fetch the canonical article URL once and run **Trafilatura** (primary extractor in the self-hosted Python worker for best-in-class precision/recall on personal blogs, essay sites, and native author/date metadata), falling back to **Mozilla Readability** if needed, then sanitize strictly with an allowlist HTML sanitizer.
-- Reject or heavily downrank posts that fail extraction (e.g., hard paywalls returning 40 words of boilerplate).
+- Otherwise, fetch the canonical article URL once and run **Trafilatura** (primary extractor in the self-hosted Python worker for best-in-class precision/recall on personal blogs, essay sites, and native author/date metadata), falling back to a lightweight body-text extractor when Trafilatura returns too little, then sanitize strictly with an allowlist HTML sanitizer.
+- Common ad/comment boilerplate lines ("Advertisement", "Subscribe to skip ads…", "No comments yet.") are stripped from both the Block AST and `readerHtml`; posts that fail extraction are heavily downranked.
 
 ### Step 3: Media Vetting & Brand Identity
-- Filter out candidate images that are tracking pixels (`< 50px`), tiny icons, social buttons, or repetitive site-wide author headshots.
-- Require `width >= 500px` and sane aspect ratio (`0.45 <= w/h <= 2.8`) for a Photo Hero.
-- Cache/resize accepted images through a lightweight image proxy so mobile readers don't download 8MB unoptimized PNGs over cellular data.
-- Extract a subtle accent hue from the site's favicon or hero image and clamp lightness/saturation so text contrast always exceeds WCAG AA.
+- Filter out candidate images that are tracking pixels, tiny icons, social buttons, or repetitive site-wide author headshots.
+- Reject explicit hero dimensions smaller than 240×160 and aspect ratios outside 0.25–4.0; hero image URLs are also checked against logo/icon/badge/share-card hints.
+- Proxy accepted raster images through the SSRF-safe image cache (magic-byte sniffed, 8 MB per-image cap, bounded concurrency/cache) so mobile readers don't fetch origin images directly.
+- Accent colors come from curated/tagged feed metadata so text contrast stays within the calm paper/ink palette.
 
 ### Step 4: Hook Selection & Hero Archetype Assignment
 - Cleanly pick the opening hook (160–260 characters): skip weak meta-openers (*"Hi everyone, sorry I haven't posted in a while..."* or *"In this post I will discuss..."* where a stronger first real paragraph or `<blockquote>` exists).
@@ -257,23 +257,23 @@ Every article—even from summary-only or messy RSS feeds—must be readable in 
 ### Step 5: How Highlights Are Chosen & Server-AST vs. Per-Device Pagination
 
 #### How Highlights Are Chosen (Strictly Extractive, Never Paraphrased)
-For Deep Dives (`> 1,600 words`), Riffle builds **3–4 verbatim highlight slides** before handing off to Full Reader:
+For Deep Dives (`>= 1,400 words`), Riffle builds up to **3 verbatim highlight blocks** before handing off to Full Reader (complete mode plus a client cap of 12 content pages on small viewports also produces a highlight preview + handoff so mobile never becomes dozens of slides):
 1. **Deterministic Editorial Heuristics (Default, Zero-LLM):**
    - *Slide 1 (The Opening Hook):* First substantive paragraph(s), automatically skipping meta-openers (*"Sorry I haven't posted in a month..."*).
    - *Slide 2 (Core Thesis / Pull-Quote):* Strongest author `<blockquote>` or `<figure>` if present; otherwise the highest-scoring central sentence via lightweight TextRank/TF-IDF centrality.
    - *Slide 3 (Mid-Essay Turning Point):* The first key `<h2>` section opener or substantive paragraph immediately preceding `resumeAnchor`—so clicking **Continue in Full Reader** feels like turning the page seamlessly.
-2. **Optional Local-Model Polish (Homelab Ollama / `llama.cpp`):**
-   - Strictly selects indices of 3 verbatim passages + a crisp hook from the extracted AST; never invents or paraphrases the author's prose.
+2. **Optional Local-Model Polish (Homelab Ollama / `llama.cpp`) — planned, not implemented:**
+   - Design intent is to select indices of 3 verbatim passages + a crisp hook from the extracted AST; never invent or paraphrase the author's prose.
 
 #### Server-Side Block AST + Per-Device Pagination
 Instead of baking fixed-size slides on the server (which either clip on a `375×640` phone or leave huge blank voids on a `1280×800` desktop):
 - **Server parses once (at ingest):** Trafilatura + HTML parser emit a device-agnostic **Normalized Block AST** (`heading`, `paragraph`, `blockquote`, `code`, `image`, `list`, each tagged with `wordCount`, `highlightScore`, and `sectionIndex`).
-- **Client packs per-device (in ~1ms):** Using the device's real card height and the user's `[Aa]` font-size setting, the client packs AST blocks into viewport-safe slides—preserving sentence boundaries, keeping headings with their first paragraph, and keeping images with captions.
-- **Graceful deep-dive handoff:** Deep Dives emit 3–4 highlight slides followed by a crisp `reader-handoff` slide anchored to the exact next AST block (`data-resume-anchor`).
+- **Client packs per-device (in ~1ms):** Using the device's real card height and the user's `[Aa]` font-size setting, the client packs AST blocks into viewport-safe slides—preserving sentence boundaries, keeping headings with their first paragraph, and keeping images with captions. Highlight-trailer cards use their server highlight slides + handoff; complete cards that exceed 12 content pages at the current viewport build a bounded preview + handoff.
+- **Graceful deep-dive handoff:** Deep Dives emit highlight slides followed by a crisp `reader-handoff` slide anchored to the exact next AST block (`data-resume-anchor`). Deck responses omit `readerHtml` (and complete-mode slides) and the client fetches full article HTML on reader open, with the Block AST as offline fallback.
 
 ### Step 6: Outbound Link & Blogroll Harvest
-- Extract outbound `<a href>` domains from the article body (ignoring social giants like X/YouTube/Wikipedia/Amazon) and probe candidate personal domains asynchronously for RSS/Atom autodiscovery (`<link rel="alternate" type="application/rss+xml">`).
-- Verified indie blogs become nodes and edges in the **Blogroll Discovery Graph** (detailed in [04-discovery-and-ranking-engine.md](04-discovery-and-ranking-engine.md)).
+- Extract outbound `<a href>` domains from the article body (ignoring social giants like X/YouTube/Wikipedia/Amazon) into article metadata.
+- The blogroll graph is currently seeded from curated `blogrollIds`; automatic citation probing, `/links` crawling, and RSS/Atom autodiscovery from outbound links are planned extensions (see [04-discovery-and-ranking-engine.md](04-discovery-and-ranking-engine.md)).
 
 ---
 
@@ -283,18 +283,19 @@ Because there is no multi-tenant commercial bloat, the server API stays tiny and
 
 | Endpoint | Purpose |
 | :--- | :--- |
-| `GET /api/deck` | Returns the next composed batch of cards (`for-you`, `following`, or `blog`) with Hero + Carousel slides and `reasonLabel`. |
+| `GET /api/deck` | Returns the next composed batch of cards (`for-you`, `following`, or `blog`) with Hero/Carousel data and `reasonLabel` (omits `readerHtml`; highlight-trailer cards include server slides). |
 | `GET /api/bootstrap` | Returns topics, merged taste, scoped stats/sync status, and starter blogs. |
 | `GET /api/articles/:id` | Returns full `readerHtml`, blocks, slides, and hero data for visible articles (authoritative article fetch when opening Full Reader). |
 | `GET /api/search` | Searches visible cached articles via FTS5/search_text with bounded pagination. |
-| `GET/POST /api/feeds` & `PATCH/DELETE /api/feeds/:id` | List/search, probe/add, edit (title/topics/pause), and remove imported feeds; shared feeds are admin-managed. |
+| `GET/POST /api/feeds` & `PATCH/DELETE /api/feeds/:id` | List/search with limit/offset pagination, probe/add (duplicate-safe), edit (title/topics/pause), and remove owned imported feeds; curated/shared feeds are read-only through this API. |
 | `GET /api/feeds/:id/articles` | Paginated creator/archive stream for a blog. |
 | `GET/POST /api/feeds/:id/backfill` | List and queue opt-in sitemap backfill runs for owned/admin feeds. |
 | `POST /api/events` | Batch-ingests interaction signals (dwell, carousel depth, like, save, follow, mute, less-like-this, open-original) atomically into the user's taste. |
-| `GET/PUT /api/taste` | Read/update Tune Drawer dials, topics, followed/muted feeds. |
-| `GET /api/saved`, `GET /api/liked`, `GET/POST/PATCH/DELETE /api/highlights` | Saved shelf snapshots, liked shelf, and highlights with notes/block anchors. |
-| `GET /api/export` | Per-user JSON data export. |
+| `PUT /api/taste` | Update Tune Drawer dials, topics, followed/muted feeds (current taste is returned by `/api/bootstrap`). |
+| `GET /api/saved`, `GET /api/liked`, `GET/POST/PATCH/DELETE /api/highlights` | Saved shelf rows/snapshots (fallback includes feed/body data), liked shelf, and highlights with notes/block anchors. |
+| `GET/DELETE /api/history` | Recent per-user viewing/opening history and clear (also resets seen-for-recommendations state). |
+| `GET /api/export` | Per-user JSON data export (taste, saved, highlights, reading history, imported feeds). |
 | `POST /api/opml/import` & `GET /api/opml/export` | Import/export OPML subscriptions and blogrolls. |
 | `GET /api/status` & `POST /api/sync/refresh` | Scoped sync state and manual refresh trigger. |
 | `GET /api/image` | SSRF-safe image proxy with magic-byte validation, bounded concurrency, and cache. |
-| `/api/auth/*`, `GET/POST/DELETE /api/users*` | Login/setup/logout/password rotation and admin account management. |
+| `/api/auth/*`, `GET/POST/DELETE /api/users*` | Login/setup/logout/password rotation and admin account management; `/api/auth/status` reports `needsSetup` and `setupTokenRequired`. |
