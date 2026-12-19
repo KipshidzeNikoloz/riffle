@@ -1,5 +1,6 @@
 import asyncio
 import base64
+from concurrent.futures import ThreadPoolExecutor
 import os
 from pathlib import Path
 import socket
@@ -631,6 +632,28 @@ def test_worker_selects_unseen_entries_beyond_first_fifty(tmp_path):
     assert result["articlesUpserted"] == 5
     for i in range(5):
         assert database.has_stored_article(feed_id, f"https://example.org/new-{i}") is True
+
+
+def test_mutate_taste_serializes_concurrent_read_modify_write(tmp_path):
+    database = db_mod.Database(tmp_path / "riffle.db")
+    database.init_and_seed(tmp_path / "missing-seed.json")
+    user = database.create_user("concurrent", "hash", is_admin=False)
+
+    def apply_delta(index):
+        def updater(conn, stored):
+            time.sleep(0.003)
+            keys = stored.get("concurrentKeys")
+            if not isinstance(keys, list):
+                keys = []
+            return {**stored, "concurrentKeys": [*keys, index]}
+
+        return updater
+
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        list(pool.map(lambda i: database.mutate_taste(user["id"], apply_delta(i)), range(20)))
+
+    final = database.get_taste(user["id"])
+    assert sorted(final["concurrentKeys"]) == list(range(20))
 
 
 def test_worker_bounds_extraction_and_records_sync_failures(tmp_path, monkeypatch):

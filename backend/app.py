@@ -509,6 +509,21 @@ def _merged_taste(database: db_mod.Database, user_id: int) -> dict[str, Any]:
     return merged
 
 
+def _taste_in_conn(conn: sqlite3.Connection, user_id: int, stored: dict[str, Any]) -> dict[str, Any]:
+    base = ranking.default_taste()
+    merged = {**base, **stored}
+    stored_prefs = stored.get("readerPrefs") if isinstance(stored.get("readerPrefs"), dict) else {}
+    merged["readerPrefs"] = {**base["readerPrefs"], **stored_prefs}
+    stored_dials = stored.get("dials") if isinstance(stored.get("dials"), dict) else {}
+    merged["dials"] = {**base["dials"], **stored_dials}
+    rows = conn.execute(
+        "SELECT article_id FROM user_saved_items WHERE user_id = ? ORDER BY saved_at DESC",
+        (int(user_id),),
+    ).fetchall()
+    merged["savedIds"] = [r["article_id"] for r in rows]
+    return ranking._merge_taste(merged)
+
+
 def _sync_batch_limit() -> int:
     raw = os.environ.get(_SYNC_BATCH_LIMIT_ENV, "")
     try:
@@ -1043,19 +1058,22 @@ async def api_feed_create(request: Request) -> JSONResponse:
         )
     except (ValueError, sqlite3.IntegrityError):
         return JSONResponse({"error": "Feed could not be added"}, status_code=409)
-    taste = _merged_taste(database, user_id)
-    imported = taste.get("importedFeeds")
-    if not isinstance(imported, list):
-        imported = []
-    if not any(
-        isinstance(entry, dict) and entry.get("feedUrl") == feed_url for entry in imported
-    ):
-        imported = [
-            *imported,
-            {"title": feed["title"], "feedUrl": feed["feedUrl"], "siteUrl": feed["siteUrl"]},
-        ]
-    taste["importedFeeds"] = imported
-    database.save_taste(user_id, taste)
+    def add_imported(conn: sqlite3.Connection, stored: dict[str, Any]) -> dict[str, Any]:
+        taste = _taste_in_conn(conn, user_id, stored)
+        imported = taste.get("importedFeeds")
+        if not isinstance(imported, list):
+            imported = []
+        if not any(
+            isinstance(entry, dict) and entry.get("feedUrl") == feed_url for entry in imported
+        ):
+            imported = [
+                *imported,
+                {"title": feed["title"], "feedUrl": feed["feedUrl"], "siteUrl": feed["siteUrl"]},
+            ]
+        taste["importedFeeds"] = imported
+        return taste
+
+    database.mutate_taste(user_id, add_imported)
     _start_sync_task(request.app)
     sync_mgr: worker.SyncManager = request.app.state.sync_manager
     return JSONResponse({"feed": feed, "syncStatus": _scoped_sync_status(request)}, status_code=201)
@@ -1107,19 +1125,23 @@ async def api_feed_delete(request: Request) -> JSONResponse:
     if feed.get("ownerUserId") is None or int(feed["ownerUserId"]) != user_id:
         return JSONResponse({"error": "Only your imported feeds can be removed"}, status_code=403)
     database.update_feed_metadata(feed_id, {"status": "removed"})
-    taste = _merged_taste(database, user_id)
-    raw_imported = taste.get("importedFeeds")
-    if isinstance(raw_imported, list):
-        taste["importedFeeds"] = [
-            entry
-            for entry in raw_imported
-            if not (isinstance(entry, dict) and entry.get("feedUrl") == feed["feedUrl"])
-        ]
-    for key in ("followedFeedIds", "mutedFeedIds"):
-        raw_ids = taste.get(key)
-        if isinstance(raw_ids, list):
-            taste[key] = [fid for fid in raw_ids if fid != feed_id]
-    database.save_taste(user_id, taste)
+
+    def remove_imported(conn: sqlite3.Connection, stored: dict[str, Any]) -> dict[str, Any]:
+        taste = _taste_in_conn(conn, user_id, stored)
+        raw_imported = taste.get("importedFeeds")
+        if isinstance(raw_imported, list):
+            taste["importedFeeds"] = [
+                entry
+                for entry in raw_imported
+                if not (isinstance(entry, dict) and entry.get("feedUrl") == feed["feedUrl"])
+            ]
+        for key in ("followedFeedIds", "mutedFeedIds"):
+            raw_ids = taste.get(key)
+            if isinstance(raw_ids, list):
+                taste[key] = [fid for fid in raw_ids if fid != feed_id]
+        return taste
+
+    database.mutate_taste(user_id, remove_imported)
     return JSONResponse({"ok": True})
 
 
@@ -1285,8 +1307,8 @@ async def api_events(request: Request) -> JSONResponse:
         return JSONResponse({"error": "Too many events in one request"}, status_code=400)
 
     user_id = int(request.state.user["id"])
-    taste = _merged_taste(database, user_id)
     feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)}
+    actions: list[tuple[str, dict[str, Any] | None, dict[str, Any] | None]] = []
 
     for ev in events:
         if not isinstance(ev, dict):
@@ -1312,17 +1334,33 @@ async def api_events(request: Request) -> JSONResponse:
         blog = feeds_by_id.get(feed_id) if feed_id else None
         if feed_id and blog is None:
             continue
+        actions.append((signal, article, blog))
 
-        taste = ranking.apply_event(taste, signal, article, blog)
-        if signal in ("save", "unsave"):
-            if article is not None:
-                try:
-                    database.toggle_save(user_id, article["id"], signal == "save")
-                except ValueError:
-                    pass
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
-    taste["savedIds"] = database.get_saved_ids(user_id)
-    database.save_taste(user_id, taste)
+    def apply_events(conn: sqlite3.Connection, stored: dict[str, Any]) -> dict[str, Any]:
+        taste = _taste_in_conn(conn, user_id, stored)
+        for signal, article, blog in actions:
+            taste = ranking.apply_event(taste, signal, article, blog)
+            if signal in ("save", "unsave") and article is not None:
+                if signal == "save":
+                    try:
+                        database._save_article_in_conn(conn, user_id, article["id"], now)
+                    except ValueError:
+                        pass
+                else:
+                    conn.execute(
+                        "DELETE FROM user_saved_items WHERE user_id = ? AND article_id = ?",
+                        (user_id, article["id"]),
+                    )
+        saved_rows = conn.execute(
+            "SELECT article_id FROM user_saved_items WHERE user_id = ? ORDER BY saved_at DESC",
+            (user_id,),
+        ).fetchall()
+        taste["savedIds"] = [r["article_id"] for r in saved_rows]
+        return taste
+
+    taste = database.mutate_taste(user_id, apply_events)
     return JSONResponse({"ok": True, "taste": taste})
 
 
@@ -1336,7 +1374,6 @@ async def api_put_taste(request: Request) -> JSONResponse:
         return JSONResponse({"error": "JSON body must be an object"}, status_code=400)
 
     user_id = int(request.state.user["id"])
-    taste = _merged_taste(database, user_id)
     valid_feed_ids = {f["id"] for f in database.get_feeds(user_id=user_id)}
     all_topics = getattr(request.app.state, "topics", None) or []
     valid_topic_ids = {
@@ -1359,34 +1396,33 @@ async def api_put_taste(request: Request) -> JSONResponse:
                 result.append(fid)
         return result
 
+    updates: dict[str, Any] = {}
     if isinstance(patch.get("mutedFeedIds"), list):
-        taste["mutedFeedIds"] = sanitize_feed_ids(patch["mutedFeedIds"])
+        updates["mutedFeedIds"] = sanitize_feed_ids(patch["mutedFeedIds"])
     if isinstance(patch.get("followedFeedIds"), list):
-        taste["followedFeedIds"] = sanitize_feed_ids(patch["followedFeedIds"])
-    muted_ids = set(taste.get("mutedFeedIds") or [])
-    if muted_ids:
-        taste["followedFeedIds"] = [
-            fid for fid in (taste.get("followedFeedIds") or []) if fid not in muted_ids
-        ]
-
+        updates["followedFeedIds"] = sanitize_feed_ids(patch["followedFeedIds"])
     if isinstance(patch.get("onboardingComplete"), bool):
-        taste["onboardingComplete"] = patch["onboardingComplete"]
+        updates["onboardingComplete"] = patch["onboardingComplete"]
     if patch.get("theme") in ("light", "dark"):
-        taste["theme"] = patch["theme"]
+        updates["theme"] = patch["theme"]
     if isinstance(patch.get("readerPrefs"), dict):
         rp = patch["readerPrefs"]
+        prefs: dict[str, Any] = {}
         if rp.get("fontFamily") in ("serif", "sans", "mono"):
-            taste["readerPrefs"]["fontFamily"] = rp["fontFamily"]
+            prefs["fontFamily"] = rp["fontFamily"]
         if rp.get("fontSize") in ("sm", "md", "lg"):
-            taste["readerPrefs"]["fontSize"] = rp["fontSize"]
+            prefs["fontSize"] = rp["fontSize"]
+        if prefs:
+            updates["readerPrefs"] = prefs
     if isinstance(patch.get("selectedTopics"), list):
         topics_out: list[str] = []
         for topic in patch["selectedTopics"]:
             if isinstance(topic, str) and topic in valid_topic_ids and topic not in topics_out:
                 topics_out.append(topic)
-        taste["selectedTopics"] = topics_out
+        updates["selectedTopics"] = topics_out
     if isinstance(patch.get("dials"), dict):
         d = patch["dials"]
+        dial_updates: dict[str, Any] = {}
         raw_ratio = d.get("explorationRatio")
         if raw_ratio is not None and not isinstance(raw_ratio, bool):
             try:
@@ -1394,11 +1430,33 @@ async def api_put_taste(request: Request) -> JSONResponse:
             except (TypeError, ValueError):
                 ratio = None
             if ratio is not None and math.isfinite(ratio):
-                taste["dials"]["explorationRatio"] = max(0.1, min(0.5, ratio))
+                dial_updates["explorationRatio"] = max(0.1, min(0.5, ratio))
         if d.get("lengthPreference") in ("quick", "balanced", "deep"):
-            taste["dials"]["lengthPreference"] = d["lengthPreference"]
+            dial_updates["lengthPreference"] = d["lengthPreference"]
+        if dial_updates:
+            updates["dials"] = dial_updates
 
-    database.save_taste(user_id, taste)
+    def apply_taste_patch(conn: sqlite3.Connection, stored: dict[str, Any]) -> dict[str, Any]:
+        taste = _taste_in_conn(conn, user_id, stored)
+        if "mutedFeedIds" in updates:
+            taste["mutedFeedIds"] = updates["mutedFeedIds"]
+        if "followedFeedIds" in updates:
+            taste["followedFeedIds"] = updates["followedFeedIds"]
+        muted_ids = set(taste.get("mutedFeedIds") or [])
+        if muted_ids:
+            taste["followedFeedIds"] = [
+                fid for fid in (taste.get("followedFeedIds") or []) if fid not in muted_ids
+            ]
+        for key in ("onboardingComplete", "theme", "selectedTopics"):
+            if key in updates:
+                taste[key] = updates[key]
+        if "readerPrefs" in updates:
+            taste["readerPrefs"] = {**(taste.get("readerPrefs") or {}), **updates["readerPrefs"]}
+        if "dials" in updates:
+            taste["dials"] = {**(taste.get("dials") or {}), **updates["dials"]}
+        return ranking._merge_taste(taste)
+
+    taste = database.mutate_taste(user_id, apply_taste_patch)
     return JSONResponse({"ok": True, "taste": taste})
 
 
@@ -1712,8 +1770,43 @@ async def api_opml_import(request: Request) -> JSONResponse:
         imported_urls.add(feed_url)
         added.append(item)
 
-    taste["importedFeeds"] = imported_list
-    database.save_taste(user_id, taste)
+    def merge_imported(conn: sqlite3.Connection, stored: dict[str, Any]) -> dict[str, Any]:
+        taste = _taste_in_conn(conn, user_id, stored)
+        rows = conn.execute(
+            """
+            SELECT feed_url, source_tier FROM feeds
+            WHERE status != 'removed'
+              AND (owner_user_id IS NULL OR owner_user_id = ?)
+            """,
+            (user_id,),
+        ).fetchall()
+        existing_now = {row["feed_url"] for row in rows}
+        imported_source_now = {
+            row["feed_url"] for row in rows if row["source_tier"] == "imported"
+        }
+        current_list: list[dict[str, Any]] = []
+        current_urls: set[str] = set()
+        current_raw = taste.get("importedFeeds")
+        if isinstance(current_raw, list):
+            for entry in current_raw:
+                if not isinstance(entry, dict):
+                    continue
+                url = entry.get("feedUrl")
+                if not isinstance(url, str) or not url or url in current_urls:
+                    continue
+                if url in existing_now and url not in imported_source_now:
+                    continue
+                current_urls.add(url)
+                current_list.append(entry)
+        for item in added:
+            url = item["feedUrl"]
+            if url not in current_urls:
+                current_urls.add(url)
+                current_list.append(item)
+        taste["importedFeeds"] = current_list
+        return taste
+
+    taste_after = database.mutate_taste(user_id, merge_imported)
 
     if added:
         _start_sync_task(request.app)
@@ -1723,7 +1816,7 @@ async def api_opml_import(request: Request) -> JSONResponse:
         "importedCount": len(added),
         "skippedCount": len(skipped_items),
         "skipped": skipped_items,
-        "feeds": imported_list,
+        "feeds": taste_after.get("importedFeeds", []),
         "syncStatus": _scoped_sync_status(request),
     })
 
