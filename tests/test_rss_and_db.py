@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import os
 from pathlib import Path
 import socket
@@ -109,6 +110,121 @@ def test_parse_rss_atom_json_and_block_xxe():
     <rss version="2.0"><channel><item><title>&xxe;</title><link>https://example.com/x</link></item></channel></rss>"""
     xxe_items = rss.parse_feed_bytes(xxe, "https://example.com/xxe.xml")
     assert not xxe_items or "root:" not in xxe_items[0]["title"]
+
+
+def test_rss_atom_json_parser_handles_hostile_payloads():
+    # JSON Feed: non-dict authors/author entries and non-string date values.
+    json_feed = b"""{
+      "authors": ["not-a-dict"],
+      "items": [
+        {"id": "j1", "url": "https://example.org/j1", "title": "JSON One",
+         "authors": [null], "date_published": 12345,
+         "content_html": "<p>Hello</p>",
+         "attachments": [{"mime_type": "image/png", "url": "javascript:alert(1)"}]},
+        {"id": "j2", "url": "http://[bad", "title": "Bad URL",
+         "author": {"name": "Ada"}, "date_modified": ["bad"]}
+      ]
+    }"""
+    items = rss.parse_feed_bytes(json_feed, "https://example.org/feed.json")
+    assert len(items) == 2
+    assert items[0]["author"] == ""
+    assert items[0]["published_at"] == ""
+    assert items[0]["image_url"] == ""
+    assert items[1]["url"] == ""
+
+    # XML comments in RSS items/root, extreme dates, and unsafe URL schemes.
+    rss_xml = b"""<?xml version="1.0"?>
+    <rss version="2.0"><channel><!-- top --><title>T</title>
+      <item><!-- item comment -->
+        <title>Post</title>
+        <link>javascript:alert(1)</link>
+        <guid>g1</guid>
+        <pubDate>Thu, 01 Jan 99999 00:00:00 +0000</pubDate>
+        <description>&lt;p&gt;Body&lt;/p&gt;</description>
+        <enclosure url="data:text/html,&lt;script&gt;alert(1)&lt;/script&gt;" type="image/png" />
+      </item>
+      <item>
+        <title>IPv6</title>
+        <link>http://[bad</link>
+        <guid>g2</guid>
+      </item>
+    </channel></rss>"""
+    items = rss.parse_feed_bytes(rss_xml, "https://example.org/feed.xml")
+    assert len(items) == 2
+    assert items[0]["url"] == ""
+    assert items[0]["published_at"] == ""
+    assert items[0]["image_url"] == ""
+    assert items[1]["url"] == ""
+
+    # RSS 1.0 RDF description is retained; namespaced elements are found by local name.
+    rdf_xml = b"""<?xml version="1.0"?>
+    <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"
+             xmlns="http://purl.org/rss/1.0/">
+      <channel rdf:about="https://example.org/"><title>RDF Feed</title></channel>
+      <item rdf:about="https://example.org/rdf-post">
+        <title>RDF Post</title>
+        <link>https://example.org/rdf-post</link>
+        <description>RSS 1.0 description text</description>
+      </item>
+    </rdf:RDF>"""
+    items = rss.parse_feed_bytes(rdf_xml, "https://example.org/rdf.xml")
+    assert items[0]["title"] == "RDF Post"
+    assert items[0]["url"] == "https://example.org/rdf-post"
+    assert items[0]["summary_html"] == "RSS 1.0 description text"
+
+    # Atom base64 content is decoded; Atom type=text is escaped rather than emitted as HTML.
+    encoded = base64.b64encode(b"<p>Decoded Atom body</p>").decode()
+    atom_xml = f"""<?xml version="1.0"?>
+    <feed xmlns="http://www.w3.org/2005/Atom">
+      <entry>
+        <id>a1</id><title>Atom One</title>
+        <link rel="alternate" href="https://example.org/a1" />
+        <content type="html" mode="base64">{encoded}</content>
+      </entry>
+      <entry>
+        <id>a2</id><title>Atom Two</title>
+        <link rel="alternate" href="https://example.org/a2" />
+        <content type="text">&lt;script&gt;alert(1)&lt;/script&gt;</content>
+      </entry>
+    </feed>""".encode()
+    items = rss.parse_feed_bytes(atom_xml, "https://example.org/atom.xml")
+    assert items[0]["content_html"] == "<p>Decoded Atom body</p>"
+    assert "<script>" not in items[1]["content_html"]
+    assert "&lt;script&gt;" in items[1]["content_html"]
+
+
+def test_fetch_feed_blocks_https_downgrade_and_strips_cond_headers_cross_host(monkeypatch):
+    monkeypatch.setattr(rss, "is_safe_public_url", lambda url: url.startswith(("https://a.example", "https://b.example")))
+    feed = {
+        "feedUrl": "https://a.example/feed.xml",
+        "etag": '"etag-1"',
+        "lastModified": "Mon, 01 Jan 2024 00:00:00 GMT",
+    }
+    seen_headers = []
+    feed_xml = b'<?xml version="1.0"?><rss version="2.0"><channel><title>T</title></channel></rss>'
+
+    def handler(request):
+        seen_headers.append((str(request.url), dict(request.headers)))
+        if request.url.host == "a.example":
+            return httpx.Response(302, headers={"location": "https://b.example/feed.xml"})
+        return httpx.Response(200, headers={"content-type": "application/xml"}, content=feed_xml)
+
+    async def run_fetch(transport):
+        async with httpx.AsyncClient(transport=transport, follow_redirects=False) as client:
+            return await rss.fetch_feed(client, feed)
+
+    result = asyncio.run(run_fetch(httpx.MockTransport(handler)))
+    assert result["status"] == "ok"
+    assert seen_headers[1][0].startswith("https://b.example/")
+    assert "if-none-match" not in {k.lower() for k in seen_headers[1][1]}
+    assert "if-modified-since" not in {k.lower() for k in seen_headers[1][1]}
+
+    def downgrade_handler(request):
+        return httpx.Response(302, headers={"location": "http://a.example/feed.xml"})
+
+    result = asyncio.run(run_fetch(httpx.MockTransport(downgrade_handler)))
+    assert result["status"] == "blocked"
+    assert "downgrade" in result["error"].lower()
 
 
 def test_db_wal_seed_and_opml_roundtrip(tmp_path):

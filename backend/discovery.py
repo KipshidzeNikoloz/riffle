@@ -14,15 +14,28 @@ from . import config
 
 MAX_DISCOVERY_BYTES = 1024 * 1024
 MAX_DISCOVERY_REDIRECTS = 4
+MAX_DISCOVERY_CANDIDATES = 20
 DISCOVERY_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 FEED_LINK_TYPES = frozenset({
     "application/rss+xml",
     "application/atom+xml",
+    "application/rdf+xml",
     "application/feed+json",
     "application/json",
     "application/xml",
     "text/xml",
 })
+
+
+def _safe_urljoin(base: str, ref: str) -> str | None:
+    try:
+        joined = urljoin(base, ref)
+        parsed = urlparse(joined)
+    except ValueError:
+        return None
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return None
+    return joined
 
 
 @dataclass
@@ -47,9 +60,11 @@ async def _allowed(url: str) -> bool:
 
 
 def _looks_like_feed(content_type: str, body: bytes) -> bool:
-    ctype = (content_type or "").lower()
-    if any(token in ctype for token in ("rss", "atom", "feed+json", "application/json", "xml")):
+    ctype = (content_type or "").split(";", 1)[0].strip().lower()
+    if ctype in FEED_LINK_TYPES:
         return True
+    if ctype in ("text/html", "application/xhtml+xml") or ctype.endswith("+xml"):
+        return False
     head = body.lstrip(b"\xef\xbb\xbf \t\r\n")[:200].lower()
     return head.startswith((b"<?xml", b"<rss", b"<feed", b"{"))
 
@@ -58,7 +73,7 @@ def _extract_link_candidates(html: str, base_url: str) -> list[dict[str, str]]:
     soup = BeautifulSoup(html, "html.parser")
     candidates: list[dict[str, str]] = []
     seen: set[str] = set()
-    for link in soup.find_all("link"):
+    for link in soup.find_all("link", limit=400):
         rel_raw = link.get("rel") or []
         rels = {str(r).lower() for r in rel_raw} if isinstance(rel_raw, list) else {str(rel_raw).lower()}
         if "alternate" not in rels:
@@ -69,12 +84,14 @@ def _extract_link_candidates(html: str, base_url: str) -> list[dict[str, str]]:
         href = str(link.get("href") or "").strip()
         if not href:
             continue
-        absolute = urljoin(base_url, href)
-        if absolute in seen:
+        absolute = _safe_urljoin(base_url, href)
+        if not absolute or absolute in seen:
             continue
         seen.add(absolute)
         title = str(link.get("title") or "").strip()[:120]
         candidates.append({"feedUrl": absolute, "title": title, "type": ctype})
+        if len(candidates) >= MAX_DISCOVERY_CANDIDATES:
+            break
     return candidates
 
 
@@ -112,7 +129,9 @@ async def discover_feeds(
                         location = response.headers.get("location")
                         if not location:
                             raise DiscoveryError(502, "Redirect missing Location header")
-                        next_url = urljoin(current_url, location)
+                        next_url = _safe_urljoin(current_url, location)
+                        if not next_url:
+                            raise DiscoveryError(502, "Invalid redirect target")
                         if not await _allowed(next_url):
                             raise DiscoveryError(400, "Redirect target is not allowed")
                         current_url = next_url
@@ -149,10 +168,12 @@ async def discover_feeds(
                     "candidates": [{"feedUrl": current_url, "title": "", "type": ctype}],
                 }
 
-            html = body.decode("utf-8", errors="replace")
-            raw_candidates = _extract_link_candidates(html, current_url)
+            html = await asyncio.to_thread(body.decode, "utf-8", "replace")
+            raw_candidates = await asyncio.to_thread(
+                _extract_link_candidates, html, current_url
+            )
             candidates = []
-            for candidate in raw_candidates:
+            for candidate in raw_candidates[:MAX_DISCOVERY_CANDIDATES]:
                 if await _allowed(candidate["feedUrl"]):
                     candidates.append(candidate)
             return {"url": current_url, "candidates": candidates}

@@ -99,6 +99,44 @@ def test_discovery_parses_alternate_links_filters_unsafe_and_handles_errors(monk
     assert exc.value.status_code == 413
 
 
+def test_discovery_caps_candidates_and_handles_xhtml_and_bad_hrefs(monkeypatch):
+    links = "".join(
+        f'<link rel="alternate" type="application/rss+xml" href="/feed-{i}.xml">'
+        for i in range(250)
+    )
+    links += '<link rel="alternate" type="application/rss+xml" href="http://[bad">'
+    html = f"<html><head>{links}</head><body>site</body></html>"
+
+    dns_calls = {"count": 0}
+
+    def allow(url):
+        dns_calls["count"] += 1
+        return url.startswith("https://allowed.example/")
+
+    monkeypatch.setattr(discovery.config, "is_safe_public_url", allow)
+
+    def handler(request):
+        if request.url.path == "/xhtml":
+            return httpx.Response(
+                200, headers={"content-type": "application/xhtml+xml"}, content=html.encode()
+            )
+        return httpx.Response(200, headers={"content-type": "text/html"}, content=html.encode())
+
+    transport = httpx.MockTransport(handler)
+    result = asyncio.run(
+        discovery.discover_feeds("https://allowed.example/site", transport=transport)
+    )
+    assert len(result["candidates"]) == discovery.MAX_DISCOVERY_CANDIDATES
+    assert dns_calls["count"] <= discovery.MAX_DISCOVERY_CANDIDATES + 2
+
+    xhtml = asyncio.run(
+        discovery.discover_feeds("https://allowed.example/xhtml", transport=transport)
+    )
+    # application/xhtml+xml must be treated as an HTML page, not returned as a direct feed.
+    assert len(xhtml["candidates"]) == discovery.MAX_DISCOVERY_CANDIDATES
+    assert xhtml["candidates"][0]["feedUrl"].startswith("https://allowed.example/feed-")
+
+
 def test_discover_endpoint_auth_and_candidates(tmp_path, monkeypatch):
     _configure(tmp_path, monkeypatch)
     with TestClient(app_mod.app) as client:
