@@ -103,3 +103,47 @@ def test_user_export_readiness_and_scoping(tmp_path, monkeypatch):
         not_ready = client.get("/api/ready")
         assert not_ready.status_code == 503
         assert not_ready.json() == {"status": "migrating"}
+
+
+def test_expensive_endpoint_rate_limits(tmp_path, monkeypatch):
+    _configure(tmp_path, monkeypatch)
+    with TestClient(app_mod.app) as client:
+        headers = {"Origin": "http://testserver", "Content-Type": "application/json"}
+        assert client.post(
+            "/api/auth/setup",
+            json={"username": "admin", "password": "test-password-123"},
+            headers=headers,
+        ).status_code == 200
+
+        app_mod.app.state.rate_buckets = {}
+        assert app_mod._consume_rate_limit(app_mod.app, 1, "unit", 2, 60) is True
+        assert app_mod._consume_rate_limit(app_mod.app, 1, "unit", 2, 60) is True
+        assert app_mod._consume_rate_limit(app_mod.app, 1, "unit", 2, 60) is False
+        assert app_mod._consume_rate_limit(app_mod.app, 2, "unit", 2, 60) is True
+
+        async def fake_discover(url):
+            return {"url": url, "candidates": []}
+
+        monkeypatch.setattr(app_mod.discovery_mod, "discover_feeds", fake_discover)
+        app_mod.app.state.rate_buckets = {}
+        for _ in range(10):
+            assert client.post(
+                "/api/feeds/discover",
+                json={"url": "https://example.org"},
+                headers=headers,
+            ).status_code == 200
+        limited = client.post(
+            "/api/feeds/discover",
+            json={"url": "https://example.org"},
+            headers=headers,
+        )
+        assert limited.status_code == 429
+        assert "Too many requests" in limited.json()["error"]
+
+        started = []
+        monkeypatch.setattr(app_mod, "_start_sync_task", lambda app: started.append(True))
+        app_mod.app.state.rate_buckets = {}
+        assert client.post("/api/sync/refresh", json={}, headers=headers).status_code == 200
+        assert client.post("/api/sync/refresh", json={}, headers=headers).status_code == 200
+        assert client.post("/api/sync/refresh", json={}, headers=headers).status_code == 429
+        assert len(started) == 2

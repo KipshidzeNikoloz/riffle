@@ -283,6 +283,14 @@ let refreshStartedAt = 0;
 let pollObservedSyncing = false;
 let pendingRefreshDeckReload = false;
 let tuneOpenToken = 0;
+let deckLoadToken = 0;
+let tuneFeedsToken = 0;
+let tuneUsersToken = 0;
+let savedShelfToken = 0;
+let highlightsShelfToken = 0;
+let likedShelfToken = 0;
+let continueShelfToken = 0;
+let statusPollToken = 0;
 
 const GESTURE_CUE_KEY = 'riffle_gesture_cue_dismissed_v1';
 const INSECURE_NOTICE_KEY = 'riffle_insecure_notice_dismissed_v1';
@@ -1227,23 +1235,36 @@ async function loadActiveDeck({ avoidArticleId = null, restorePostId = null, res
   if (!isAuthenticatedStreamActive()) return;
   const targetMode = scopedBlogId ? 'blog' : streamMode;
   const targetBlogId = scopedBlogId;
+  const token = ++deckLoadToken;
   deckLoading = true;
   renderStream();
 
   try {
     const data = await getDeck({ mode: targetMode, blogId: targetBlogId });
-    // Ignore stale response if user switched tabs/blogs while request was in flight
+    // Ignore stale responses if another load started while this one was in flight.
+    if (token !== deckLoadToken) return;
     if ((scopedBlogId || null) !== (targetBlogId || null)) return;
     if (!targetBlogId && streamMode !== targetMode) return;
 
     ingestDeckPayload(data, { avoidArticleId, restorePostId, restoreSlide });
     saveCurrentStreamToCache();
   } catch {
-    showToast('Could not load deck — check server connection');
+    if (token === deckLoadToken) {
+      showToast('Could not load deck — check server connection');
+    }
   } finally {
-    deckLoading = false;
-    renderStream();
+    if (token === deckLoadToken) {
+      deckLoading = false;
+      renderStream();
+    }
   }
+}
+
+function withTimeout(promise, ms = 1500) {
+  return Promise.race([
+    Promise.resolve(promise).catch(() => null),
+    new Promise((resolve) => setTimeout(resolve, ms))
+  ]);
 }
 
 async function initApp() {
@@ -1260,15 +1281,9 @@ async function initApp() {
 
   // Best-effort replay of queued offline events/taste before fresh bootstrap/deck.
   if (typeof navigator === 'undefined' || navigator.onLine !== false) {
-    try {
-      await flushPendingEvents();
-    } catch {}
-    try {
-      await flushOfflineTaste();
-    } catch {}
-    try {
-      await flushPendingHighlights();
-    } catch {}
+    await withTimeout(flushPendingEvents(), 1200);
+    await withTimeout(flushOfflineTaste(), 1200);
+    await withTimeout(flushPendingHighlights(), 1200);
   }
 
   try {
@@ -2117,16 +2132,21 @@ function closeActiveModal() {
 
 async function refreshTuneUsers() {
   if (!authState.user?.isAdmin) return;
+  const token = ++tuneUsersToken;
   tuneUsersLoading = true;
   tuneUsersError = '';
   try {
     const data = await listUsers();
+    if (token !== tuneUsersToken) return;
     tuneUsers = Array.isArray(data?.users) ? data.users : [];
   } catch {
+    if (token !== tuneUsersToken) return;
     tuneUsersError = 'Could not load accounts.';
   } finally {
-    tuneUsersLoading = false;
-    if (tuneDrawerOpen) renderSheet();
+    if (token === tuneUsersToken) {
+      tuneUsersLoading = false;
+      if (tuneDrawerOpen) renderSheet();
+    }
   }
 }
 
@@ -2219,11 +2239,13 @@ function renderTuneFeedsHtml() {
 }
 
 async function refreshTuneFeeds() {
+  const token = ++tuneFeedsToken;
   tuneFeedsLoading = true;
   tuneFeedsError = '';
   if (tuneDrawerOpen) renderSheet();
   try {
     const data = await searchFeeds('', 100);
+    if (token !== tuneFeedsToken) return;
     const feeds = Array.isArray(data) ? data : data?.feeds || [];
     feeds.forEach((feed) => {
       if (feed && feed.id) registerBlog(feed);
@@ -2238,10 +2260,13 @@ async function refreshTuneFeeds() {
         Number(feed.ownerUserId) === userId
     );
   } catch {
+    if (token !== tuneFeedsToken) return;
     tuneFeedsError = 'Could not load your imported feeds.';
   } finally {
-    tuneFeedsLoading = false;
-    if (tuneDrawerOpen) renderSheet();
+    if (token === tuneFeedsToken) {
+      tuneFeedsLoading = false;
+      if (tuneDrawerOpen) renderSheet();
+    }
   }
 }
 
@@ -3318,6 +3343,7 @@ function updateDockStates() {
    SYNC STATUS & MANUAL REFRESH POLLING
    ============================================================ */
 function stopStatusPolling() {
+  statusPollToken += 1;
   if (statusPollTimer) {
     clearTimeout(statusPollTimer);
     statusPollTimer = null;
@@ -3394,10 +3420,11 @@ async function pollStatusLoop() {
   stopStatusPolling();
   if (!tuneDrawerOpen) return;
   if (!refreshInProgress && !isStatusSyncing(syncStatus) && !pendingRefreshDeckReload) return;
+  const token = statusPollToken;
 
   try {
     const data = await getStatus();
-    if (!tuneDrawerOpen) return;
+    if (token !== statusPollToken || !tuneDrawerOpen) return;
     if (data && typeof data === 'object') {
       syncStatus = { ...syncStatus, ...data };
       isOffline = Boolean(data.offline || data.status === 'offline');
@@ -3443,7 +3470,7 @@ async function pollStatusLoop() {
       if (tuneDrawerOpen) renderSheet();
     }
   } catch {
-    if (!tuneDrawerOpen) return;
+    if (token !== statusPollToken || !tuneDrawerOpen) return;
     if (refreshInProgress) {
       refreshInProgress = false;
       refreshStartedAt = 0;
@@ -3675,15 +3702,18 @@ function renderContinuePageItemsHtml() {
 }
 
 async function refreshLikedShelf() {
+  const token = ++likedShelfToken;
   likedLoading = true;
   likedError = '';
   if (savedShelfOpen && savedView === 'liked') renderSheet();
   try {
     const data = await getLiked();
+    if (token !== likedShelfToken) return;
     const items = Array.isArray(data) ? data : data?.items || [];
     items.forEach((item) => registerArticle(item));
     likedItemsList = items;
   } catch (err) {
+    if (token !== likedShelfToken) return;
     const fallback = state.likedIds.map((id) => articleById.get(id)).filter(Boolean);
     if (fallback.length > 0 || !err?.status || err.status >= 500) {
       likedItemsList = fallback;
@@ -3692,15 +3722,18 @@ async function refreshLikedShelf() {
       likedError = 'Could not load liked articles. Try again when online.';
     }
   } finally {
-    likedLoading = false;
-    if (savedShelfOpen && savedView === 'liked') {
-      renderSheet();
-      if (document.activeElement === document.body) focusInsideModal(sheetMount);
+    if (token === likedShelfToken) {
+      likedLoading = false;
+      if (savedShelfOpen && savedView === 'liked') {
+        renderSheet();
+        if (document.activeElement === document.body) focusInsideModal(sheetMount);
+      }
     }
   }
 }
 
 async function refreshContinueShelf() {
+  const token = ++continueShelfToken;
   const entries = continueEntriesRaw();
   const missing = entries
     .filter((entry) => !articleById.has(entry.articleId))
@@ -3712,11 +3745,12 @@ async function refreshContinueShelf() {
       missing.map(async (entry) => {
         try {
           const full = await getArticle(entry.articleId);
-          if (full) registerArticle(full);
+          if (full && token === continueShelfToken) registerArticle(full);
         } catch {}
       })
     );
   }
+  if (token !== continueShelfToken) return;
   continueLoading = false;
   if (savedShelfOpen && savedView === 'continue') {
     renderSheet();
@@ -3854,18 +3888,23 @@ function renderHighlightsPageItemsHtml() {
 }
 
 async function refreshHighlightsShelf() {
+  const token = ++highlightsShelfToken;
   savedHighlightsLoading = true;
   savedHighlightsError = '';
   try {
     const items = await getHighlights();
+    if (token !== highlightsShelfToken) return;
     savedHighlights = Array.isArray(items) ? items : [];
   } catch {
+    if (token !== highlightsShelfToken) return;
     savedHighlightsError = 'Could not load highlights. Try again when online.';
   } finally {
-    savedHighlightsLoading = false;
-    if (savedShelfOpen && savedView === 'highlights') {
-      renderSheet();
-      if (document.activeElement === document.body) focusInsideModal(sheetMount);
+    if (token === highlightsShelfToken) {
+      savedHighlightsLoading = false;
+      if (savedShelfOpen && savedView === 'highlights') {
+        renderSheet();
+        if (document.activeElement === document.body) focusInsideModal(sheetMount);
+      }
     }
   }
 }
@@ -3897,6 +3936,14 @@ function openSavedPage(view = 'articles', { replaceHistory = false } = {}) {
   if (nextView === 'continue') refreshContinueShelf();
 }
 
+function safeDecodeRouteSegment(raw) {
+  try {
+    return decodeURIComponent(raw);
+  } catch {
+    return '';
+  }
+}
+
 async function installRouteRestoreAfterBoot() {
   if (!state.onboardingComplete) return;
   const path = location.pathname.replace(/\/+$/, '') || '/';
@@ -3916,7 +3963,11 @@ async function installRouteRestoreAfterBoot() {
   } catch {}
 
   if (articleMatch) {
-    const articleId = decodeURIComponent(articleMatch[1]);
+    const articleId = safeDecodeRouteSegment(articleMatch[1]);
+    if (!articleId) {
+      showToast('Article not found');
+      return;
+    }
     let article = articleById.get(articleId);
     if (!article || !article.readerHtml) {
       try {
@@ -3935,7 +3986,8 @@ async function installRouteRestoreAfterBoot() {
     return;
   }
   if (feedMatch) {
-    const feedId = decodeURIComponent(feedMatch[1]);
+    const feedId = safeDecodeRouteSegment(feedMatch[1]);
+    if (!feedId) return;
     if (params.get('stream') === '1') {
       await enterBlogStream(feedId);
     } else {
@@ -3947,10 +3999,12 @@ async function installRouteRestoreAfterBoot() {
 }
 
 async function refreshSavedShelf() {
+  const token = ++savedShelfToken;
   savedLoading = true;
   if (savedShelfOpen) renderSheet();
   try {
     const data = await getSaved(savedFilter);
+    if (token !== savedShelfToken) return;
     const items = Array.isArray(data) ? data : data?.items || data?.articles || [];
     savedItemsList = items.map((item) => {
       if (item.snapshot) {
@@ -3976,12 +4030,15 @@ async function refreshSavedShelf() {
       return item;
     });
   } catch {
+    if (token !== savedShelfToken) return;
     savedItemsList = state.savedIds.map((id) => articleById.get(id)).filter(Boolean);
   } finally {
-    savedLoading = false;
-    if (savedShelfOpen) {
-      renderSheet();
-      if (document.activeElement === document.body) focusInsideModal(sheetMount);
+    if (token === savedShelfToken) {
+      savedLoading = false;
+      if (savedShelfOpen) {
+        renderSheet();
+        if (document.activeElement === document.body) focusInsideModal(sheetMount);
+      }
     }
   }
 }

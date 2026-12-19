@@ -10,6 +10,7 @@ import math
 import os
 import hmac
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 from urllib.parse import quote, urlparse
@@ -609,6 +610,7 @@ async def lifespan(app: Starlette):
     app.state.image_cache = image_mod.ImageCache()
     app.state.image_semaphore = asyncio.Semaphore(4)
     app.state.image_inflight = {}
+    app.state.rate_buckets = {}
     app.state.backfill_tasks = []
 
     if os.environ.get("RIFFLE_DISABLE_STARTUP_SYNC") != "1":
@@ -1044,7 +1046,33 @@ async def api_feeds(request: Request) -> JSONResponse:
     )
 
 
+def _consume_rate_limit(
+    app: Starlette, user_id: int, bucket: str, limit: int, window_seconds: float
+) -> bool:
+    buckets = getattr(app.state, "rate_buckets", None)
+    if not isinstance(buckets, dict):
+        buckets = {}
+        app.state.rate_buckets = buckets
+    key = f"{bucket}:{int(user_id)}"
+    now = time.monotonic()
+    timestamps = [
+        stamp for stamp in buckets.get(key, []) if now - stamp < float(window_seconds)
+    ]
+    if len(timestamps) >= int(limit):
+        buckets[key] = timestamps
+        return False
+    timestamps.append(now)
+    buckets[key] = timestamps
+    return True
+
+
+_RATE_LIMIT_ERROR = {"error": "Too many requests. Try again shortly."}
+
+
 async def api_feed_discover(request: Request) -> JSONResponse:
+    user_id = int(request.state.user["id"])
+    if not _consume_rate_limit(request.app, user_id, "discover", 10, 60):
+        return JSONResponse(_RATE_LIMIT_ERROR, status_code=429)
     payload = await _json_object(request)
     if payload is None:
         return JSONResponse({"error": "JSON body must be an object"}, status_code=400)
@@ -1061,6 +1089,8 @@ async def api_feed_discover(request: Request) -> JSONResponse:
 async def api_feed_create(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
     user_id = int(request.state.user["id"])
+    if not _consume_rate_limit(request.app, user_id, "feed-create", 10, 60):
+        return JSONResponse(_RATE_LIMIT_ERROR, status_code=429)
     payload = await _json_object(request)
     if payload is None:
         return JSONResponse({"error": "JSON body must be an object"}, status_code=400)
@@ -1211,6 +1241,8 @@ async def api_feed_backfill_start(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
     user = request.state.user
     user_id = int(user["id"])
+    if not _consume_rate_limit(request.app, user_id, "backfill-start", 5, 60):
+        return JSONResponse(_RATE_LIMIT_ERROR, status_code=429)
     feed_id = request.path_params.get("feed_id", "")
     feed = database.get_feed(feed_id)
     if not _feed_visible_to_user(feed, user_id):
@@ -1698,6 +1730,9 @@ async def api_highlight_delete(request: Request) -> JSONResponse:
 async def api_opml_import(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
     sync_mgr: worker.SyncManager = request.app.state.sync_manager
+    rate_user_id = int(request.state.user["id"])
+    if not _consume_rate_limit(request.app, rate_user_id, "opml-import", 5, 60):
+        return JSONResponse(_RATE_LIMIT_ERROR, status_code=429)
     try:
         payload = await request.json()
     except Exception:
@@ -1946,6 +1981,9 @@ async def api_image(request: Request) -> Response:
         return JSONResponse({"error": "url is required"}, status_code=400)
     if len(url) > 2048:
         return JSONResponse({"error": "Image URL is too long"}, status_code=400)
+    user_id = int(request.state.user["id"])
+    if not _consume_rate_limit(request.app, user_id, "image", 120, 60):
+        return JSONResponse(_RATE_LIMIT_ERROR, status_code=429)
     cache = getattr(request.app.state, "image_cache", None)
     if cache is not None:
         cached = cache.get(url)
@@ -1968,6 +2006,9 @@ async def api_status(request: Request) -> JSONResponse:
 
 
 async def api_sync_refresh(request: Request) -> JSONResponse:
+    user_id = int(request.state.user["id"])
+    if not _consume_rate_limit(request.app, user_id, "sync-refresh", 2, 10):
+        return JSONResponse(_RATE_LIMIT_ERROR, status_code=429)
     _start_sync_task(request.app)
     return JSONResponse({"ok": True, "status": _scoped_sync_status(request)})
 
