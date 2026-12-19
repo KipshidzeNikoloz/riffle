@@ -4558,3 +4558,7 @@ button.chrome-scope-meta:focus-visible .chrome-scope-title {
   color: var(--ink-secondary);
   overflow-wrap: anywhere;
 }
+
+.tune-backfill-status[role="alert"] {
+  color: var(--like);
+}
