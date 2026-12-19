@@ -410,12 +410,24 @@ def test_validation_csrf_unknown_save_and_status(tmp_path, monkeypatch):
         forwarded = client.post("/api/events", json={"signal": "seen"}, headers=forwarded_headers)
         assert forwarded.status_code == 403
         monkeypatch.setenv("RIFFLE_TRUST_PROXY_HEADERS", "1")
+        # Spoofed X-Forwarded-Host must never authorize a cross-origin request.
         trusted_forwarded = client.post(
             "/api/events",
             json={"signal": "seen"},
             headers=forwarded_headers,
         )
-        assert trusted_forwarded.status_code == 200
+        assert trusted_forwarded.status_code == 403
+        # Trusted TLS proto alone still matches the real Host header.
+        trust_real_host = client.post(
+            "/api/events",
+            json={"signal": "seen"},
+            headers={
+                "Origin": "https://testserver",
+                "X-Forwarded-Proto": "https",
+                "Host": "testserver",
+            },
+        )
+        assert trust_real_host.status_code == 200
 
         # Event batch cap and body size cap
         too_many = client.post(
