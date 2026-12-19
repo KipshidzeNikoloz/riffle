@@ -647,7 +647,12 @@ function formatAge(publishedAt) {
   if (days === 1) return '1 day ago';
   if (days < 14) return `${days} days ago`;
   if (days < 45) return `${Math.round(days / 7)} weeks ago`;
-  return `${Math.round(days / 30)} months ago`;
+  if (days < 365) {
+    const months = Math.max(1, Math.min(11, Math.round(days / 30)));
+    return `${months} ${months === 1 ? 'month' : 'months'} ago`;
+  }
+  const years = Math.max(1, Math.round(days / 365));
+  return `${years} ${years === 1 ? 'year' : 'years'} ago`;
 }
 
 function formatRelativeTime(iso) {
@@ -657,7 +662,18 @@ function formatRelativeTime(iso) {
   if (diffMin < 1) return 'just now';
   if (diffMin === 1) return '1 min ago';
   if (diffMin < 60) return `${diffMin} min ago`;
-  return `${Math.round(diffMin / 60)}h ago`;
+  const diffHours = Math.round(diffMin / 60);
+  if (diffHours < 24) return `${diffHours}h ago`;
+  const diffDays = Math.round(diffMin / 1440);
+  if (diffDays < 30) return `${diffDays}d ago`;
+  const diffMonths = Math.round(diffDays / 30);
+  if (diffMonths < 12) return `${diffMonths}mo ago`;
+  return `${Math.round(diffDays / 365)}y ago`;
+}
+
+function countLabel(count, singular, plural = `${singular}s`) {
+  const value = Number(count) || 0;
+  return `${value} ${value === 1 ? singular : plural}`;
 }
 
 function formatCompactRelativeTime(iso) {
@@ -2354,7 +2370,7 @@ function renderCreatorArchiveItemsHtml() {
               data-action="open-creator-article"
               data-article-id="${esc(article.id)}"
             >
-              <span class="creator-archive-title">${esc(article.title || 'Untitled')}</span>
+              <span class="creator-archive-title" dir="auto">${esc(article.title || 'Untitled')}</span>
               <span class="creator-archive-meta">${esc(formatAge(article.publishedAt))} · ${mins} min read</span>
             </button>
           `;
@@ -2481,7 +2497,7 @@ function renderCreatorProfileSheetHtml() {
         <header class="sheet-header">
           <div class="creator-profile-heading">
             <span class="creator-profile-eyebrow">Creator</span>
-            <h2 id="creator-profile-title" class="sheet-title">${esc(profile.title)}</h2>
+            <h2 id="creator-profile-title" class="sheet-title" dir="auto">${esc(profile.title)}</h2>
           </div>
           <button type="button" class="sheet-close-btn" data-action="close-creator" aria-label="Close creator profile">
             ${icon('close', { size: 18 })}
@@ -2626,7 +2642,7 @@ function renderSearchResultsHtml() {
     html += `
       <section class="search-section" aria-label="Blog results">
         <h3 class="search-section-title">Blogs</h3>
-        <div class="search-section-list" role="list">
+        <div class="search-section-list">
           ${searchBlogResults
             .map((blog) => {
               const count = Number(blog.articleCount) || 0;
@@ -2634,13 +2650,12 @@ function renderSearchResultsHtml() {
                 <button
                   type="button"
                   class="list-row search-result-row"
-                  role="listitem"
                   data-action="open-creator-profile"
                   data-blog-id="${esc(blog.id)}"
                 >
                   <span class="search-result-body">
-                    <span class="list-row-title">${esc(blog.title || 'Untitled Blog')}</span>
-                    <span class="list-row-sub">${esc(blog.domain || '')}${count ? ` · ${count} ${count === 1 ? 'post' : 'posts'}` : ''}</span>
+                    <span class="list-row-title" dir="auto">${esc(blog.title || 'Untitled Blog')}</span>
+                    <span class="list-row-sub" dir="auto">${esc(blog.domain || '')}${count ? ` · ${count} ${count === 1 ? 'post' : 'posts'}` : ''}</span>
                   </span>
                   ${icon('chevRight', { size: 16 })}
                 </button>
@@ -2655,7 +2670,7 @@ function renderSearchResultsHtml() {
     html += `
       <section class="search-section" aria-label="Article results">
         <h3 class="search-section-title">Articles</h3>
-        <div class="search-section-list" role="list">
+        <div class="search-section-list">
           ${searchResults
             .map((item) => {
               const blog = item?.blog || resolveBlogForArticle(item);
@@ -2664,13 +2679,12 @@ function renderSearchResultsHtml() {
                 <button
                   type="button"
                   class="list-row search-result-row"
-                  role="listitem"
                   data-action="open-search-result"
                   data-article-id="${esc(item.id)}"
                 >
                   <span class="search-result-body">
-                    <span class="list-row-title">${esc(item.title || 'Untitled')}</span>
-                    <span class="list-row-sub">${esc(blog?.title || item.feedTitle || '')} · ${mins} min read</span>
+                    <span class="list-row-title" dir="auto">${esc(item.title || 'Untitled')}</span>
+                    <span class="list-row-sub" dir="auto">${esc(blog?.title || item.feedTitle || '')} · ${mins} min read</span>
                   </span>
                   ${icon('chevRight', { size: 16 })}
                 </button>
@@ -3285,7 +3299,7 @@ function formatSyncSummary() {
 
   if (syncStatus?.status === 'offline' || syncStatus?.offline || isOffline) {
     const cachedCount = getCachedCardCount();
-    return `Offline — ${cachedCount} cards cached locally`;
+    return `Offline — ${countLabel(cachedCount, 'card')} cached locally`;
   }
 
   const count = getCachedCardCount();
@@ -3293,7 +3307,7 @@ function formatSyncSummary() {
   const timeText = lastAt ? `Last sync ${formatRelativeTime(lastAt)}` : 'Ready';
   const degraded = Number(syncStatus?.degradedFeedCount || 0);
   const degradedNote = degraded > 0 ? ` · ${degraded} quiet` : '';
-  return `${count} cards ready · ${timeText}${degradedNote}`;
+  return `${countLabel(count, 'card')} ready · ${timeText}${degradedNote}`;
 }
 
 function patchSyncStatusBox() {
@@ -3536,8 +3550,8 @@ function renderLikedPageItemsHtml() {
             <span class="saved-card-blog">${esc(b?.title || a.feedTitle || 'Liked article')}</span>
             <span class="saved-card-meta">${mins} min read</span>
           </div>
-          <h3 class="saved-card-title">${esc(a.title || 'Untitled')}</h3>
-          ${hook ? `<p class="saved-card-excerpt">${esc(hook.length > 190 ? `${hook.slice(0, 190).trim()}…` : hook)}</p>` : ''}
+          <h3 class="saved-card-title" dir="auto">${esc(a.title || 'Untitled')}</h3>
+          ${hook ? `<p class="saved-card-excerpt" dir="auto">${esc(hook.length > 190 ? `${hook.slice(0, 190).trim()}…` : hook)}</p>` : ''}
           <div class="saved-card-actions">
             <button type="button" class="btn-primary saved-open-btn" data-action="open-article-from-saved" data-article-id="${esc(artId)}">
               Open
@@ -3583,7 +3597,7 @@ function renderContinuePageItemsHtml() {
             <span class="saved-card-blog">${esc(b?.title || article?.feedTitle || 'Reading position')}</span>
             <span class="saved-card-meta">${pct}% read${updated ? ` · ${esc(updated)}` : ''}</span>
           </div>
-          <h3 class="saved-card-title">${esc(article?.title || 'Saved reading position')}</h3>
+          <h3 class="saved-card-title" dir="auto">${esc(article?.title || 'Saved reading position')}</h3>
           <div class="continue-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Reading progress">
             <span class="continue-progress-fill" style="width: ${pct}%"></span>
           </div>
@@ -3680,8 +3694,8 @@ function renderSavedPageItemsHtml() {
             <span class="saved-card-blog">${esc(b?.title || a.feedTitle || 'Saved article')}</span>
             <span class="saved-card-meta">${mins} min read${savedLabel ? ` · ${esc(savedLabel)}` : ''}</span>
           </div>
-          <h3 class="saved-card-title">${esc(a.title || 'Untitled')}</h3>
-          ${hook ? `<p class="saved-card-excerpt">${esc(hook.length > 190 ? `${hook.slice(0, 190).trim()}…` : hook)}</p>` : ''}
+          <h3 class="saved-card-title" dir="auto">${esc(a.title || 'Untitled')}</h3>
+          ${hook ? `<p class="saved-card-excerpt" dir="auto">${esc(hook.length > 190 ? `${hook.slice(0, 190).trim()}…` : hook)}</p>` : ''}
           <div class="saved-card-actions">
             <button
               type="button"
@@ -4375,7 +4389,7 @@ function renderHeroSlide(card, blog) {
         ${coverHtml}
         <div class="hero-text-stack">
           <div class="hero-kicker">${esc(kickerText)}</div>
-          <h1 class="hero-headline ${isTech ? 'is-technical' : 'is-editorial'}">${esc(card.title)}</h1>
+          <h1 class="hero-headline ${isTech ? 'is-technical' : 'is-editorial'}" dir="auto">${esc(card.title)}</h1>
           ${author ? `<div class="hero-author">${esc(author)}</div>` : ''}
           <div class="hero-accent-rule" style="background: ${accent};" aria-hidden="true"></div>
           ${renderHeroExcerptHtml(card)}
@@ -4390,13 +4404,13 @@ function renderSlideBlocks(blocks, isTechnical) {
   return blocks
     .map((block) => {
       if (block.type === 'heading') {
-        return `<h2 class="slide-heading">${esc(block.text)}</h2>`;
+        return `<h2 class="slide-heading" dir="auto">${esc(block.text)}</h2>`;
       }
       if (block.type === 'paragraph') {
-        return `<p class="slide-paragraph ${isTechnical ? 'is-technical' : ''}">${esc(block.text)}</p>`;
+        return `<p class="slide-paragraph ${isTechnical ? 'is-technical' : ''}" dir="auto">${esc(block.text)}</p>`;
       }
       if (block.type === 'blockquote') {
-        return `<blockquote class="slide-blockquote">${esc(block.text)}</blockquote>`;
+        return `<blockquote class="slide-blockquote" dir="auto">${esc(block.text)}</blockquote>`;
       }
       if (block.type === 'code') {
         return `
@@ -4878,7 +4892,11 @@ function renderRiverPanel() {
       <div class="river-timeline">
         ${items.join('')}
       </div>
-      <div class="river-footer">${deck.length} posts cached offline</div>
+      <div class="river-footer">${
+        typeof window !== 'undefined' && window.isSecureContext && 'serviceWorker' in navigator
+          ? `${countLabel(deck.length, 'post')} cached offline`
+          : `${countLabel(deck.length, 'post')} in this deck`
+      }</div>
     </aside>
   `;
 }
@@ -5067,7 +5085,7 @@ function renderStream() {
     return `Page ${idx + 1} of ${totalSlides}`;
   };
 
-  const useSegmentedSlider = totalSlides > 8;
+  const useSegmentedSlider = totalSlides > 6;
   const segmentGap = totalSlides > 48 ? 1 : 2;
   const currentSlideLabel = slideLabelFor(slideIndex);
   const slideBars = useSegmentedSlider
@@ -8031,7 +8049,7 @@ opmlFileInput.addEventListener('change', async (e) => {
     invalidateStreamCaches();
     showToast(
       importedCount > 0
-        ? `Imported ${importedCount} feed(s) from OPML`
+        ? `Imported ${countLabel(importedCount, 'feed')} from OPML`
         : 'OPML processed'
     );
     if (!state.onboardingComplete) {
@@ -8253,10 +8271,20 @@ if (
           if (installing.state === 'installed' && navigator.serviceWorker.controller) {
             showToast('New version available', {
               undoLabel: 'Reload',
-              onUndo: () => window.location.reload()
+              onUndo: () => {
+                const waiting = registration.waiting;
+                if (waiting) waiting.postMessage({ type: 'SKIP_WAITING' });
+                else window.location.reload();
+              }
             });
           }
         });
+      });
+      let reloadingForWorker = false;
+      navigator.serviceWorker.addEventListener('controllerchange', () => {
+        if (reloadingForWorker) return;
+        reloadingForWorker = true;
+        window.location.reload();
       });
     })
     .catch(() => {});

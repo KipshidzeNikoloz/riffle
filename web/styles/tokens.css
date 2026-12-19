@@ -39,6 +39,7 @@
 }
 
 :root {
+  color-scheme: light;
   /* Amber Tide — Light */
   --bg-canvas: #F4EEE3;
   --bg-card: #FBF8F1;
@@ -50,6 +51,7 @@
   --bar-inactive: rgba(62, 44, 24, 0.16);
   --accent: #A9502A;
   --accent-ink: #FFF9F0;
+  --accent-strong: #7A3618;
   --accent-soft: #F6E2D4;
   --like: #B8333A;
   --like-soft: #FBE6E4;
@@ -77,10 +79,10 @@
   --scrim-backdrop: rgba(36, 28, 20, 0.38);
 
   /* Typography */
-  --font-serif: "Newsreader", "Iowan Old Style", "Charter", "Palatino Linotype", Georgia, serif;
-  --font-display: "Newsreader", "Iowan Old Style", "New York", "Charter", Georgia, serif;
-  --font-sans: "Inter Tight", system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
-  --font-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+  --font-serif: "Newsreader", "Noto Serif Georgian", "Iowan Old Style", "Charter", "Palatino Linotype", Georgia, serif;
+  --font-display: "Newsreader", "Noto Serif Georgian", "Iowan Old Style", "New York", "Charter", Georgia, serif;
+  --font-sans: "Inter Tight", "Noto Sans Georgian", system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-mono: "IBM Plex Mono", "Noto Sans Mono", ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
 
   /* Reader defaults */
   --reader-font: var(--font-serif);
@@ -109,6 +111,7 @@
 }
 
 html[data-theme="dark"] {
+  color-scheme: dark;
   /* Amber Tide — Warm Espresso */
   --bg-canvas: #17130F;
   --bg-card: #211B16;
@@ -120,6 +123,7 @@ html[data-theme="dark"] {
   --bar-inactive: rgba(244, 233, 220, 0.20);
   --accent: #E8956C;
   --accent-ink: #1A1410;
+  --accent-strong: #F2B08D;
   --accent-soft: #3A281F;
   --like: #F07B81;
   --like-soft: #3B2224;
