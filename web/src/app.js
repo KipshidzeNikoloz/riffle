@@ -265,6 +265,10 @@ let backfillRunsToken = 0;
 let tuneUsers = [];
 let tuneUsersLoading = false;
 let tuneUsersError = '';
+let accountAdminMessage = '';
+let accountAdminMessageKind = 'status';
+let passwordChangeMessage = '';
+let passwordChangeMessageKind = 'status';
 let readerHighlights = [];
 let readerHighlightsError = '';
 let readerHighlightsToken = 0;
@@ -2488,6 +2492,10 @@ function openTuneDrawer() {
   tuneDrawerOpen = true;
   discoverCandidates = [];
   discoverCandidateIndex = 0;
+  accountAdminMessage = '';
+  accountAdminMessageKind = 'status';
+  passwordChangeMessage = '';
+  passwordChangeMessageKind = 'status';
   backfillRunsByFeed = new Map();
   renderSheet();
   syncBackgroundInert();
@@ -7314,10 +7322,36 @@ function openBrowseSheet() {
   else loadBrowseFeeds();
 }
 
+function captureTuneUiState() {
+  const body = sheetMount.querySelector('.sheet-body');
+  if (!body) return null;
+  const openDetails = Array.from(
+    sheetMount.querySelectorAll('details.auth-admin-details, details.tune-add-topics')
+  )
+    .filter((details) => details.open)
+    .map((details) => details.querySelector('summary')?.textContent?.trim() || '');
+  return { scrollTop: body.scrollTop, openDetails };
+}
+
+function restoreTuneUiState(state) {
+  if (!state) return;
+  const body = sheetMount.querySelector('.sheet-body');
+  if (body) body.scrollTop = state.scrollTop;
+  if (!state.openDetails.length) return;
+  sheetMount
+    .querySelectorAll('details.auth-admin-details, details.tune-add-topics')
+    .forEach((details) => {
+      const summary = details.querySelector('summary')?.textContent?.trim() || '';
+      if (state.openDetails.includes(summary)) details.open = true;
+    });
+}
+
 function renderSheet() {
   syncDocumentTitle();
   const focusDesc = captureFocusDescriptor();
+  const tuneUiState = tuneDrawerOpen ? captureTuneUiState() : null;
   renderSheetInner();
+  if (tuneUiState) restoreTuneUiState(tuneUiState);
   if (focusDesc && focusDesc.rootId === 'overlay-sheet' && !restoreFocusDescriptor(focusDesc)) {
     const fallback = sheetMount.querySelector(
       '.sheet-panel button:not([disabled]), .sheet-panel [href], .sheet-panel input:not([disabled])'
@@ -7645,9 +7679,14 @@ function renderSheetInner() {
         <section class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-tune-title">
           <header class="sheet-header">
             <h2 id="sheet-tune-title" class="sheet-title">Tune Your Stream</h2>
-            <button type="button" class="sheet-close-btn" data-action="close-tune" aria-label="Close">
-              ${icon('close', { size: 18 })}
-            </button>
+            <div class="sheet-header-actions">
+              <button type="button" class="chrome-pill tune-account-jump" data-action="jump-tune-account">
+                Account
+              </button>
+              <button type="button" class="sheet-close-btn" data-action="close-tune" aria-label="Close">
+                ${icon('close', { size: 18 })}
+              </button>
+            </div>
           </header>
 
           <div class="sheet-body">
@@ -7852,7 +7891,7 @@ function renderSheetInner() {
               </button>
             </div>
 
-            <div class="tune-box account-box">
+            <div id="tune-account-box" class="tune-box account-box">
               <strong>Account</strong>
               <div class="list-row-sub">Signed in as ${esc(authState.user?.username || '')}${
                 authState.user?.displayName && authState.user.displayName !== authState.user.username
@@ -7866,7 +7905,7 @@ function renderSheetInner() {
               </div>
               <details class="auth-admin-details">
                 <summary>Change password</summary>
-                <div class="auth-admin-form">
+                <form class="auth-admin-form" data-account-form="change-password" novalidate>
                   <label class="auth-field">
                     <span>Current password</span>
                     <input id="current-password" type="password" autocomplete="current-password" maxlength="128" />
@@ -7879,15 +7918,15 @@ function renderSheetInner() {
                     <span>Confirm new password</span>
                     <input id="confirm-password" type="password" autocomplete="new-password" minlength="8" maxlength="128" />
                   </label>
-                  <button type="button" class="btn-secondary" data-action="change-password">Update password</button>
-                  <p id="password-change-status" class="list-row-sub" role="status"></p>
-                </div>
+                  <button type="submit" class="btn-secondary">Update password</button>
+                  <p id="password-change-status" class="list-row-sub" role="${passwordChangeMessageKind}">${esc(passwordChangeMessage)}</p>
+                </form>
               </details>
               ${
                 authState.user?.isAdmin
                   ? `<details class="auth-admin-details">
                        <summary>Create another account</summary>
-                       <div class="auth-admin-form">
+                       <form class="auth-admin-form" data-account-form="create-user" novalidate>
                          <label class="auth-field">
                            <span>Username</span>
                            <input id="new-user-username" type="text" autocomplete="off" minlength="2" maxlength="32" />
@@ -7900,9 +7939,9 @@ function renderSheetInner() {
                            <span>Password</span>
                            <input id="new-user-password" type="password" autocomplete="new-password" minlength="8" maxlength="128" />
                          </label>
-                         <button type="button" class="btn-secondary" data-action="create-user">Create account</button>
-                         <p id="auth-admin-status" class="list-row-sub" role="status"></p>
-                       </div>
+                         <button type="submit" class="btn-secondary">Create account</button>
+                         <p id="auth-admin-status" class="list-row-sub" role="${accountAdminMessageKind}">${esc(accountAdminMessage)}</p>
+                       </form>
                      </details>
                      <details class="auth-admin-details">
                        <summary>Manage accounts</summary>
@@ -8113,6 +8152,92 @@ document.addEventListener('keydown', (e) => {
   else idx = (idx + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
   items[idx].focus({ preventScroll: true });
 });
+
+function setAccountAdminMessage(message, kind = 'status') {
+  accountAdminMessage = message;
+  accountAdminMessageKind = kind;
+  const el = document.getElementById('auth-admin-status');
+  if (el) {
+    el.textContent = message;
+    el.setAttribute('role', kind === 'alert' ? 'alert' : 'status');
+  }
+}
+
+function setPasswordChangeMessage(message, kind = 'status') {
+  passwordChangeMessage = message;
+  passwordChangeMessageKind = kind;
+  const el = document.getElementById('password-change-status');
+  if (el) {
+    el.textContent = message;
+    el.setAttribute('role', kind === 'alert' ? 'alert' : 'status');
+  }
+}
+
+async function handleCreateUser(trigger) {
+  const usernameInput = document.getElementById('new-user-username');
+  const displayInput = document.getElementById('new-user-display');
+  const passwordInput = document.getElementById('new-user-password');
+  const username =
+    usernameInput instanceof HTMLInputElement ? usernameInput.value.trim() : '';
+  const displayName =
+    displayInput instanceof HTMLInputElement ? displayInput.value.trim() : '';
+  const password = passwordInput instanceof HTMLInputElement ? passwordInput.value : '';
+  if (!username || password.length < 8) {
+    setAccountAdminMessage(
+      'Enter a username and password of at least 8 characters.',
+      'alert'
+    );
+    if (username ? passwordInput : usernameInput) {
+      (username ? passwordInput : usernameInput).focus();
+    }
+    return;
+  }
+  if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
+  try {
+    const res = await createUser({ username, displayName, password });
+    if (usernameInput instanceof HTMLInputElement) usernameInput.value = '';
+    if (displayInput instanceof HTMLInputElement) displayInput.value = '';
+    if (passwordInput instanceof HTMLInputElement) passwordInput.value = '';
+    setAccountAdminMessage(`Created account ${res?.user?.username || username}.`, 'status');
+    await refreshTuneUsers();
+  } catch (err) {
+    setAccountAdminMessage(err?.payload?.error || 'Could not create account.', 'alert');
+    if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
+  }
+}
+
+async function handleChangePassword(trigger) {
+  const currentInput = document.getElementById('current-password');
+  const newInput = document.getElementById('new-password');
+  const confirmInput = document.getElementById('confirm-password');
+  const currentPassword = currentInput instanceof HTMLInputElement ? currentInput.value : '';
+  const newPassword = newInput instanceof HTMLInputElement ? newInput.value : '';
+  const confirmPassword = confirmInput instanceof HTMLInputElement ? confirmInput.value : '';
+  if (!currentPassword || newPassword.length < 8) {
+    setPasswordChangeMessage(
+      'Enter your current password and a new password of at least 8 characters.',
+      'alert'
+    );
+    return;
+  }
+  if (newPassword !== confirmPassword) {
+    setPasswordChangeMessage('New passwords do not match.', 'alert');
+    return;
+  }
+  if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
+  try {
+    await changePassword({ currentPassword, newPassword });
+    [currentInput, newInput, confirmInput].forEach((input) => {
+      if (input instanceof HTMLInputElement) input.value = '';
+    });
+    setPasswordChangeMessage('Password updated.', 'status');
+    showToast('Password updated');
+  } catch (err) {
+    setPasswordChangeMessage(err?.payload?.error || 'Could not update password.', 'alert');
+  } finally {
+    if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
+  }
+}
 
 appEl.addEventListener('click', async (e) => {
   if (aaPopoverOpen && !e.target.closest('.aa-popover') && !e.target.closest('[data-action="toggle-aa"]')) {
@@ -8825,6 +8950,16 @@ appEl.addEventListener('click', async (e) => {
       });
       break;
     }
+    case 'jump-tune-account': {
+      const box = document.getElementById('tune-account-box');
+      if (!box) break;
+      box.scrollIntoView({ block: 'start', behavior: scrollBehavior() });
+      const firstAction = box.querySelector(
+        'button:not([disabled]), a[href], summary'
+      );
+      if (firstAction instanceof HTMLElement) firstAction.focus({ preventScroll: true });
+      break;
+    }
     case 'close-tune':
       closeActiveModal();
       break;
@@ -8872,62 +9007,15 @@ appEl.addEventListener('click', async (e) => {
       window.location.reload();
       break;
     }
-    case 'create-user': {
-      const username = document.getElementById('new-user-username')?.value?.trim() || '';
-      const displayName = document.getElementById('new-user-display')?.value?.trim() || '';
-      const password = document.getElementById('new-user-password')?.value || '';
-      const statusEl = document.getElementById('auth-admin-status');
-      if (!username || password.length < 8) {
-        if (statusEl) statusEl.textContent = 'Enter a username and password of at least 8 characters.';
-        break;
-      }
-      try {
-        const res = await createUser({ username, displayName, password });
-        if (statusEl) statusEl.textContent = `Created account ${res?.user?.username || username}.`;
-        ['new-user-username', 'new-user-display', 'new-user-password'].forEach((id) => {
-          const input = document.getElementById(id);
-          if (input instanceof HTMLInputElement) input.value = '';
-        });
-        await refreshTuneUsers();
-      } catch (err) {
-        if (statusEl) statusEl.textContent = err?.payload?.error || 'Could not create account.';
-      }
+    case 'create-user':
+      await handleCreateUser(trigger);
       break;
-    }
     case 'refresh-feeds':
       await startManualRefresh();
       break;
-    case 'change-password': {
-      const currentInput = document.getElementById('current-password');
-      const newInput = document.getElementById('new-password');
-      const confirmInput = document.getElementById('confirm-password');
-      const statusEl = document.getElementById('password-change-status');
-      const currentPassword = currentInput instanceof HTMLInputElement ? currentInput.value : '';
-      const newPassword = newInput instanceof HTMLInputElement ? newInput.value : '';
-      const confirmPassword = confirmInput instanceof HTMLInputElement ? confirmInput.value : '';
-      if (!currentPassword || newPassword.length < 8) {
-        if (statusEl) statusEl.textContent = 'Enter your current password and a new password of at least 8 characters.';
-        break;
-      }
-      if (newPassword !== confirmPassword) {
-        if (statusEl) statusEl.textContent = 'New passwords do not match.';
-        break;
-      }
-      if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
-      try {
-        await changePassword({ currentPassword, newPassword });
-        [currentInput, newInput, confirmInput].forEach((input) => {
-          if (input instanceof HTMLInputElement) input.value = '';
-        });
-        if (statusEl) statusEl.textContent = 'Password updated.';
-        showToast('Password updated');
-      } catch (err) {
-        if (statusEl) statusEl.textContent = err?.payload?.error || 'Could not update password.';
-      } finally {
-        if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
-      }
+    case 'change-password':
+      await handleChangePassword(trigger);
       break;
-    }
     case 'delete-user': {
       const userId = trigger.getAttribute('data-user-id');
       if (!userId) break;
@@ -9198,6 +9286,19 @@ sheetMount.addEventListener('input', (e) => {
   if (target.id === 'browse-search') {
     browseQuery = target.value;
     patchBrowseResults();
+  }
+});
+
+sheetMount.addEventListener('submit', (e) => {
+  const form = e.target instanceof Element ? e.target.closest('form[data-account-form]') : null;
+  if (!form) return;
+  e.preventDefault();
+  const submit = form.querySelector('button[type="submit"]');
+  if (!(submit instanceof HTMLButtonElement) || submit.disabled) return;
+  if (form.getAttribute('data-account-form') === 'change-password') {
+    handleChangePassword(submit);
+  } else if (form.getAttribute('data-account-form') === 'create-user') {
+    handleCreateUser(submit);
   }
 });
 
