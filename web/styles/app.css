@@ -2436,16 +2436,6 @@ button {
   white-space: nowrap;
 }
 
-.reader-page-count {
-  flex-shrink: 0;
-  font-family: var(--font-mono);
-  font-size: 0.68rem;
-  font-weight: 500;
-  letter-spacing: 0.08em;
-  color: var(--ink-secondary);
-  white-space: nowrap;
-}
-
 .reader-article h2,
 .reader-article h3 {
   font-family: var(--font-display);
@@ -2464,7 +2454,7 @@ button {
   margin: 0 0 18px;
 }
 
-.reader-article > p:first-of-type::first-letter {
+.reader-dropcap {
   float: inline-start;
   font-family: var(--font-display);
   font-weight: 700;
