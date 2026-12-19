@@ -3,7 +3,7 @@ services:
     image: ghcr.io/kipshidzenikoloz/riffle:latest
     container_name: riffle
     ports:
-      - "8768:8768"
+      - "${RIFFLE_BIND:-0.0.0.0}:8768:8768"
     volumes:
       - ./data:/data
     environment:

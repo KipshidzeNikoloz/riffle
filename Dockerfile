@@ -15,7 +15,7 @@ COPY entrypoint.py /app/entrypoint.py
 COPY backend ./backend
 COPY web ./web
 
-RUN mkdir -p /data && chown -R riffle:riffle /app /data
+RUN mkdir -p /data && chown riffle:riffle /data
 
 VOLUME ["/data"]
 EXPOSE 8768
