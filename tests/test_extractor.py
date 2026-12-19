@@ -295,3 +295,88 @@ def test_extracted_blocks_have_stable_unique_block_ids():
     assert all(isinstance(bid, str) and bid.startswith("blk-") for bid in ids)
     assert len(ids) == len(set(ids))
     assert ids == [block.get("blockId") for block in second["blocks"]]
+
+
+def test_extractor_survives_surrogates_tables_deep_nesting_and_slow_footer():
+    import time
+
+    text = " ".join(["Long paragraph text for the extractor stress test."] * 30)
+    result = extractor.extract_article_from_html(f"<p>Hello \ud800 world. {text}</p>", "https://example.org/x")
+    assert result["blocks"]
+
+    table = "<table>" + "".join(
+        "<tr>" + "".join(f"<td>Cell {r}-{c} text words</td>" for c in range(10)) + "</tr>"
+        for r in range(200)
+    ) + "</table>"
+    table_result = extractor.extract_article_from_html(f"<article>{table}</article>", "https://example.org/table")
+    assert len(table_result["blocks"]) < 2000
+    assert len(table_result["blocks"]) <= extractor.MAX_BLOCKS + 2
+
+    nested = "<div>" * 1200 + f"<p>{text}</p>" + "</div>" * 1200
+    nested_result = extractor.extract_article_from_html(nested, "https://example.org/nested")
+    assert nested_result is not None
+
+    started = time.perf_counter()
+    cleaned = extractor._strip_boilerplate_text(("The post " * 20000) + "nothing")
+    elapsed = time.perf_counter() - started
+    assert elapsed < 0.5
+    assert cleaned
+    assert extractor._strip_boilerplate_text("This post is public so feel free to share it.") == ""
+    assert extractor._strip_boilerplate_text("Subscribe to get the latest posts sent to your email.") == ""
+    assert extractor._strip_boilerplate_text("Powered by Ghost") == ""
+    assert extractor._strip_boilerplate_text("Read more") == ""
+
+
+def test_extractor_svg_url_scheme_and_attr_hardening():
+    safe_svg = "data:image/svg+xml,%3Csvg%3E%3Crect/%3E%3C/svg%3E"
+    assert extractor._is_safe_svg_data_uri(safe_svg)
+    for bad in (
+        "data:image/svg+xml,<svg><script>alert(1)</script></svg>",
+        "data:image/svg+xml,<svg><s\x00cript>alert(1)</s\x00cript></svg>",
+        'data:image/svg+xml,<svg><animate href="&#x6a;avascript:alert(1)"/></svg>',
+        "data:image/svg+xml,<svg><use href=\"https://evil.example/x.svg#id\"/></svg>",
+        "data:image/svg+xml,<svg>" + ("x" * 400000) + "</svg>",
+    ):
+        assert not extractor._is_safe_svg_data_uri(bad)
+
+    dirty = """
+    <p>
+      <a href="https://user:pass@example.com/post">userinfo</a>
+      <a href="http://64:ff9b::127.0.0.1/x">nat64</a>
+      <a href="http://[bad">malformed</a>
+      <a href="https://example.com/ok">ok</a>
+      <td colspan="999999" rowspan="0">cell</td>
+      <ol start="99999999"><li>one</li></ol>
+    </p>
+    """
+    clean = extractor.sanitize_html(dirty)
+    assert "user:pass" not in clean
+    assert "64:ff9b" not in clean
+    assert "http://[bad" not in clean
+    assert 'href="https://example.com/ok"' in clean
+    assert 'colspan="100"' in clean
+    assert 'rowspan="0"' not in clean
+    assert 'start="999999"' in clean
+    domains = extractor._extract_outbound_domains(
+        '<a href="http://[bad">bad</a><a href="https://outside.example/x">ok</a>',
+        "https://example.org/post",
+    )
+    assert domains == ["outside.example"]
+
+
+def test_extractor_duplicate_hero_keeps_best_dimensions_and_language_is_propagated():
+    photo = "https://example.com/photos/cover.jpg"
+    raw = f"""
+    <html lang="ar" dir="rtl"><body><article>
+      <h1>عنوان المقال</h1>
+      <p>{("هذا نص عربي طويل لاختبار الاستخراج والحفاظ على اللغة والاتجاه في المحتوى الناتج." + " ") * 12}</p>
+      <img src="{photo}" width="1200" height="800" alt="cover">
+      <p>فقرة أخرى تحتوي على كلمات كافية لاختبار الاستخراج والاتجاه بشكل صحيح وواضح تماما.</p>
+      <img src="{photo}" width="50" height="50" alt="tiny duplicate">
+    </article></body></html>
+    """
+    result = extractor.extract_article_from_html(raw, "https://example.org/ar-post")
+    assert result["language"] == "ar"
+    assert 'lang="ar"' in result["readerHtml"]
+    assert 'dir="rtl"' in result["readerHtml"]
+    assert result["heroImage"] and result["heroImage"]["url"] == photo
