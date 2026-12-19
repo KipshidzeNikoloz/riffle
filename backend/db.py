@@ -1114,6 +1114,34 @@ class Database:
                 """,
                 (key, attempts, first_iso, locked_until),
             )
+            cutoff_iso = (now_dt - timedelta(seconds=86400)).strftime("%Y-%m-%dT%H:%M:%SZ")
+            now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+            conn.execute(
+                """
+                DELETE FROM auth_attempts
+                WHERE key != ?
+                  AND first_attempt_at <= ?
+                  AND (locked_until IS NULL OR locked_until <= ?)
+                """,
+                (key, cutoff_iso, now_iso),
+            )
+
+    def cleanup_auth_attempts(self, older_than_seconds: int = 86400) -> int:
+        now_dt = datetime.now(timezone.utc)
+        cutoff_iso = (now_dt - timedelta(seconds=max(1, int(older_than_seconds)))).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+        now_iso = now_dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                DELETE FROM auth_attempts
+                WHERE first_attempt_at <= ?
+                  AND (locked_until IS NULL OR locked_until <= ?)
+                """,
+                (cutoff_iso, now_iso),
+            )
+            return int(cur.rowcount or 0)
 
     def clear_auth_attempts(self, key: str) -> None:
         with self._connect() as conn:

@@ -199,3 +199,136 @@ def test_multi_user_isolation_and_password_change(tmp_path, monkeypatch):
         assert client.request("DELETE", f"/api/users/{bob['id']}", headers={**headers, "Content-Type": "application/json"}).status_code == 200
         assert client.request("DELETE", "/api/users/1", headers={**headers, "Content-Type": "application/json"}).status_code == 400
         assert database.get_user(bob["id"]) is None
+
+
+def test_auth_rate_limits_proxy_ip_spray_password_and_cleanup(tmp_path, monkeypatch):
+    _configure(tmp_path, monkeypatch)
+    with TestClient(app_mod.app) as client:
+        headers = {"Origin": "http://testserver"}
+        setup = client.post(
+            "/api/auth/setup",
+            json={"username": "admin", "password": "test-password-123"},
+            headers=headers,
+        )
+        assert setup.status_code == 200
+        database = app_mod.app.state.db
+
+        # Strict Origin requirement even when Sec-Fetch-Site is present.
+        assert (
+            client.post(
+                "/api/events",
+                json={"signal": "seen"},
+                headers={"Sec-Fetch-Site": "same-origin"},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/api/events",
+                json={"signal": "seen"},
+                headers={"Origin": "http://testserver", "Sec-Fetch-Site": "same-site"},
+            ).status_code
+            == 403
+        )
+        assert (
+            client.post(
+                "/api/events",
+                json={"signal": "seen"},
+                headers={"Origin": "http://testserver", "Sec-Fetch-Site": "same-origin"},
+            ).status_code
+            == 200
+        )
+
+        # Admin creation validates isAdmin and displayName types.
+        assert (
+            client.post(
+                "/api/users",
+                json={"username": "badadmin", "password": "bad-password-123", "isAdmin": "false"},
+                headers=headers,
+            ).status_code
+            == 400
+        )
+        assert (
+            client.post(
+                "/api/users",
+                json={"username": "badname", "password": "bad-password-123", "displayName": 5},
+                headers=headers,
+            ).status_code
+            == 400
+        )
+        assert (
+            client.post(
+                "/api/users",
+                json={"username": "strictadmin", "password": "strict-password-123", "isAdmin": True},
+                headers=headers,
+            ).json()["user"]["isAdmin"]
+            is True
+        )
+
+        client.post("/api/auth/logout", json={}, headers=headers)
+        monkeypatch.setenv("RIFFLE_TRUST_PROXY_HEADERS", "1")
+        base = {"Origin": "http://testserver"}
+        for _ in range(5):
+            bad = client.post(
+                "/api/auth/login",
+                json={"username": "admin", "password": "wrong-password"},
+                headers={**base, "X-Forwarded-For": "203.0.113.10"},
+            )
+            assert bad.status_code == 401
+        locked = client.post(
+            "/api/auth/login",
+            json={"username": "admin", "password": "test-password-123"},
+            headers={**base, "X-Forwarded-For": "203.0.113.10"},
+        )
+        assert locked.status_code == 429
+        other_ip = client.post(
+            "/api/auth/login",
+            json={"username": "admin", "password": "test-password-123"},
+            headers={**base, "X-Forwarded-For": "203.0.113.20"},
+        )
+        assert other_ip.status_code == 200
+
+        # Password change wrong-current attempts are rate-limited.
+        for _ in range(5):
+            wrong_pw = client.post(
+                "/api/auth/password",
+                json={"currentPassword": "wrong", "newPassword": "new-password-123"},
+                headers=base,
+            )
+            assert wrong_pw.status_code == 403
+        assert (
+            client.post(
+                "/api/auth/password",
+                json={"currentPassword": "test-password-123", "newPassword": "new-password-123"},
+                headers=base,
+            ).status_code
+            == 429
+        )
+        database.clear_auth_attempts("password:1")
+
+        # One IP spraying many usernames hits the per-IP cap.
+        for idx in range(20):
+            spray = client.post(
+                "/api/auth/login",
+                json={"username": f"ghost{idx}", "password": "wrong-password"},
+                headers={**base, "X-Forwarded-For": "198.51.100.7"},
+            )
+            assert spray.status_code == 401
+        assert (
+            client.post(
+                "/api/auth/login",
+                json={"username": "admin", "password": "test-password-123"},
+                headers={**base, "X-Forwarded-For": "198.51.100.7"},
+            ).status_code
+            == 429
+        )
+
+        # Old auth attempt rows are pruned opportunistically.
+        with database._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO auth_attempts (key, attempts, first_attempt_at, locked_until) VALUES (?, ?, ?, NULL)",
+                ("old-key", 1, "2020-01-01T00:00:00Z"),
+            )
+        assert database.cleanup_auth_attempts() >= 1
+        with database._connect() as conn:
+            assert conn.execute("SELECT 1 FROM auth_attempts WHERE key = 'old-key'").fetchone() is None
