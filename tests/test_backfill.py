@@ -139,6 +139,134 @@ def test_backfill_host_policy_sitemap_index_and_failures(tmp_path, monkeypatch):
     assert "site host" in failed["error"]
 
 
+def test_backfill_offsite_pages_redirects_robots_and_pacing(tmp_path, monkeypatch):
+    database, _, feed = _fresh_db(tmp_path)
+    monkeypatch.setattr(
+        backfill.config,
+        "is_safe_public_url",
+        lambda url: url.startswith("https://allowed.example/") or url.startswith("https://evil.example/"),
+    )
+
+    requested = []
+    sleep_calls = []
+
+    def install(handler):
+        return httpx.MockTransport(handler)
+
+    async def fake_sleep(seconds):
+        sleep_calls.append(seconds)
+
+    # Off-site urlset locations are skipped before fetching.
+    sitemap = b"""<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+      <url><loc>https://allowed.example/post-ok</loc></url>
+      <url><loc>https://evil.example/other-host</loc></url>
+      <url><loc>https://allowed.example/redirect-away</loc></url>
+    </urlset>"""
+
+    def handler(request):
+        requested.append(str(request.url))
+        path = request.url.path
+        if path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nDisallow: /private")
+        if path == "/sitemap.xml":
+            return httpx.Response(200, headers={"content-type": "application/xml"}, content=sitemap)
+        if path == "/post-ok":
+            return httpx.Response(200, headers={"content-type": "text/html"}, content=_article_html("OK"))
+        if path == "/redirect-away":
+            return httpx.Response(
+                302, headers={"location": "https://evil.example/hop"}
+            )
+        return httpx.Response(404)
+
+    real_sleep = backfill.asyncio.sleep
+    monkeypatch.setattr(backfill.asyncio, "sleep", fake_sleep)
+    run = database.create_backfill_run(feed["id"], "https://allowed.example/sitemap.xml", 5)
+    result = asyncio.run(
+        backfill.run_backfill_run(database, run["id"], transport=install(handler))
+    )
+    assert result["status"] == "completed"
+    assert result["itemsAdded"] == 1
+    assert all("evil.example" not in url for url in requested)
+    assert not any("/private" in url for url in requested)
+    assert 1.0 in sleep_calls
+    monkeypatch.setattr(backfill.asyncio, "sleep", real_sleep)
+
+    # robots.txt 5xx fails the run closed instead of crawling.
+    def robots_500(request):
+        if request.url.path == "/robots.txt":
+            return httpx.Response(503)
+        return httpx.Response(200, content=b"<urlset/>")
+
+    run2 = database.create_backfill_run(feed["id"], "https://allowed.example/sitemap.xml", 5)
+    failed = asyncio.run(
+        backfill.run_backfill_run(database, run2["id"], transport=install(robots_500), delay_seconds=0)
+    )
+    assert failed["status"] == "failed"
+    assert "503" in failed["error"]
+
+    # robots.txt 404 is treated as absent and allows the run.
+    def robots_404(request):
+        path = request.url.path
+        if path == "/robots.txt":
+            return httpx.Response(404)
+        if path == "/sitemap.xml":
+            return httpx.Response(
+                200,
+                content=b'<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+                b"<url><loc>https://allowed.example/post-ok</loc></url></urlset>",
+            )
+        if path == "/post-ok":
+            return httpx.Response(200, headers={"content-type": "text/html"}, content=_article_html("OK2"))
+        return httpx.Response(404)
+
+    run3 = database.create_backfill_run(feed["id"], "https://allowed.example/sitemap.xml", 5)
+    allowed_404 = asyncio.run(
+        backfill.run_backfill_run(database, run3["id"], transport=install(robots_404), delay_seconds=0)
+    )
+    assert allowed_404["status"] == "completed"
+
+
+def test_backfill_cancellation_and_active_run_guard(tmp_path, monkeypatch):
+    database, _, feed = _fresh_db(tmp_path)
+    monkeypatch.setattr(backfill.config, "is_safe_public_url", lambda url: url.startswith("https://allowed.example/"))
+    run = database.create_backfill_run(feed["id"], "https://allowed.example/sitemap.xml", 5)
+    with pytest.raises(ValueError):
+        database.create_backfill_run(feed["id"], "https://allowed.example/sitemap.xml", 5)
+
+    async def cancel_after_start():
+        blocked = asyncio.Event()
+
+        async def handler(request):
+            await blocked.wait()
+            return httpx.Response(200, content=b"<urlset/>")
+
+        task = asyncio.create_task(
+            backfill.run_backfill_run(
+                database,
+                run["id"],
+                transport=httpx.MockTransport(handler),
+                delay_seconds=0,
+            )
+        )
+        await asyncio.sleep(0)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+
+    asyncio.run(cancel_after_start())
+    failed = database.get_backfill_run(run["id"])
+    assert failed["status"] == "failed"
+    assert "cancel" in failed["error"].lower()
+    # Startup recovery clears any orphaned active rows.
+    active = database.create_backfill_run(feed["id"], "https://allowed.example/sitemap.xml", 5)
+    database.update_backfill_run(active["id"], status="running")
+    assert database.recover_interrupted_backfill_runs() >= 1
+    recovered = database.get_backfill_run(active["id"])
+    assert recovered["status"] == "failed"
+    assert "Interrupted" in recovered["error"]
+    assert database.get_backfill_run(run["id"])["status"] == "failed"
+
+
 def test_backfill_api_permissions_queue_and_progress(tmp_path, monkeypatch):
     monkeypatch.setenv("RIFFLE_DISABLE_STARTUP_SYNC", "1")
     monkeypatch.setattr(app_mod.config, "DATA_DIR", tmp_path)

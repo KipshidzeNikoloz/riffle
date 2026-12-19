@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import secrets
 import sqlite3
@@ -13,6 +14,8 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from . import config
+
+logger = logging.getLogger(__name__)
 
 RETIRED_FEED_IDS: tuple[str, ...] = (
     "solar-circuit",
@@ -281,9 +284,6 @@ ALTER TABLE highlights ADD COLUMN block_id TEXT NOT NULL DEFAULT '';
 """
 
 _MIGRATION_8_SQL = """
-PRAGMA foreign_keys=OFF;
-PRAGMA legacy_alter_table=ON;
-BEGIN;
 DROP TRIGGER IF EXISTS articles_fts_ai;
 DROP TRIGGER IF EXISTS articles_fts_au;
 DROP TRIGGER IF EXISTS articles_fts_ad;
@@ -332,8 +332,6 @@ FROM feeds_v7;
 DROP TABLE feeds_v7;
 CREATE UNIQUE INDEX idx_feeds_owner_feed_url ON feeds(COALESCE(owner_user_id, 0), feed_url);
 CREATE INDEX idx_feeds_status_next_fetch ON feeds(status, next_fetch_at);
-COMMIT;
-PRAGMA legacy_alter_table=OFF;
 CREATE TRIGGER IF NOT EXISTS articles_fts_ai AFTER INSERT ON articles BEGIN
     INSERT INTO articles_fts (
         article_id, title, hook_excerpt, author, blog_title, blog_domain, topics, body
@@ -359,10 +357,20 @@ AFTER UPDATE OF title, hook_excerpt, author, topics_json, reader_html, feed_id O
         COALESCE(NEW.topics_json, ''), COALESCE(NEW.reader_html, '')
     FROM feeds f WHERE f.id = NEW.feed_id;
 END;
-PRAGMA foreign_keys=ON;
 """
 
-SCHEMA_VERSION = 8
+_MIGRATION_9_SQL = """
+UPDATE backfill_runs
+SET status = 'failed',
+    error = CASE WHEN error = '' THEN 'Interrupted by restart' ELSE error END,
+    completed_at = COALESCE(completed_at, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))
+WHERE status IN ('queued', 'running');
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_backfill_runs_one_active
+ON backfill_runs(feed_id) WHERE status IN ('queued', 'running');
+"""
+
+SCHEMA_VERSION = 9
 
 # Ordered, append-only schema migrations. Each entry runs once and bumps
 # PRAGMA user_version, so existing deployed databases gain new schema safely.
@@ -375,6 +383,7 @@ _MIGRATIONS: tuple[tuple[int, str], ...] = (
     (6, _MIGRATION_6_SQL),
     (7, _MIGRATION_7_SQL),
     (8, _MIGRATION_8_SQL),
+    (9, _MIGRATION_9_SQL),
 )
 
 
@@ -420,22 +429,53 @@ class Database:
         finally:
             conn.close()
 
+    def _backup_before_migration(self, conn: sqlite3.Connection, current_version: int) -> None:
+        if current_version <= 0 or current_version >= SCHEMA_VERSION:
+            return
+        backup_path = self.db_path.with_name(f"{self.db_path.name}.v{current_version}.bak")
+        if backup_path.exists():
+            return
+        try:
+            conn.execute("VACUUM INTO ?", (str(backup_path),))
+        except sqlite3.Error:
+            logger.exception("Could not create pre-migration backup at %s", backup_path)
+
     def _migrate(self, conn: sqlite3.Connection) -> int:
-        """Apply pending schema migrations and return the resulting user_version."""
+        """Apply pending schema migrations atomically and return the resulting user_version."""
         current = int(conn.execute("PRAGMA user_version").fetchone()[0] or 0)
+        self._backup_before_migration(conn, current)
         for version, statement in _MIGRATIONS:
             if version <= current:
                 continue
+            pre_pragmas = ""
+            post_pragmas = ""
+            if version == 8:
+                pre_pragmas = "PRAGMA foreign_keys=OFF;\nPRAGMA legacy_alter_table=ON;\n"
+                post_pragmas = "\nPRAGMA legacy_alter_table=OFF;\nPRAGMA foreign_keys=ON;"
+            script = (
+                f"{pre_pragmas}BEGIN IMMEDIATE;\n{statement}\n"
+                f"PRAGMA user_version = {int(version)};\nCOMMIT;{post_pragmas}"
+            )
             try:
-                conn.executescript(statement)
-            except sqlite3.OperationalError as exc:
-                if version == 5 and "fts5" in str(exc).lower():
+                conn.executescript(script)
+            except Exception as exc:
+                try:
+                    conn.rollback()
+                except sqlite3.Error:
+                    pass
+                if version == 8:
+                    try:
+                        conn.execute("PRAGMA legacy_alter_table=OFF")
+                        conn.execute("PRAGMA foreign_keys=ON")
+                    except sqlite3.Error:
+                        pass
+                if version == 5 and isinstance(exc, sqlite3.OperationalError) and "fts5" in str(exc).lower():
                     # SQLite build lacks FTS5: skip the index; search falls back to LIKE.
                     conn.execute(f"PRAGMA user_version = {int(version)}")
+                    conn.commit()
                     current = version
                     continue
                 raise
-            conn.execute(f"PRAGMA user_version = {int(version)}")
             current = version
         return current
 
@@ -1144,19 +1184,39 @@ class Database:
 
     def create_backfill_run(self, feed_id: str, source_url: str, max_items: int = 20) -> dict[str, Any]:
         now = _utc_now_iso()
+        try:
+            with self._connect() as conn:
+                cur = conn.execute(
+                    """
+                    INSERT INTO backfill_runs (
+                        feed_id, source_url, status, cursor, items_seen, items_added,
+                        max_items, error, started_at, updated_at, completed_at
+                    ) VALUES (?, ?, 'queued', '', 0, 0, ?, '', ?, ?, NULL)
+                    """,
+                    (feed_id, source_url, max(1, min(50, int(max_items))), now, now),
+                )
+                run_id = int(cur.lastrowid)
+                row = conn.execute("SELECT * FROM backfill_runs WHERE id = ?", (run_id,)).fetchone()
+                return self._row_to_backfill_run(row)
+        except sqlite3.IntegrityError as exc:
+            if "backfill_runs" in str(exc).lower() or "idx_backfill_runs_one_active" in str(exc).lower():
+                raise ValueError("active_backfill_exists") from exc
+            raise
+
+    def recover_interrupted_backfill_runs(self) -> int:
+        now = _utc_now_iso()
         with self._connect() as conn:
             cur = conn.execute(
                 """
-                INSERT INTO backfill_runs (
-                    feed_id, source_url, status, cursor, items_seen, items_added,
-                    max_items, error, started_at, updated_at, completed_at
-                ) VALUES (?, ?, 'queued', '', 0, 0, ?, '', ?, ?, NULL)
+                UPDATE backfill_runs
+                SET status = 'failed',
+                    error = CASE WHEN error = '' THEN 'Interrupted by restart' ELSE error END,
+                    completed_at = COALESCE(completed_at, ?)
+                WHERE status IN ('queued', 'running')
                 """,
-                (feed_id, source_url, max(1, min(50, int(max_items))), now, now),
+                (now,),
             )
-            run_id = int(cur.lastrowid)
-            row = conn.execute("SELECT * FROM backfill_runs WHERE id = ?", (run_id,)).fetchone()
-            return self._row_to_backfill_run(row)
+            return int(cur.rowcount or 0)
 
     def get_backfill_run(self, run_id: int) -> dict[str, Any] | None:
         with self._connect() as conn:
