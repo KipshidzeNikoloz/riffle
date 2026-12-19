@@ -84,6 +84,15 @@ class StaticCacheMiddleware(BaseHTTPMiddleware):
         return response
 
 
+class AppGZipMiddleware(GZipMiddleware):
+    async def __call__(self, scope, receive, send) -> None:
+        path = scope.get("path", "") if scope.get("type") == "http" else ""
+        if path.startswith(("/api/image", "/fonts/", "/icons/")):
+            await self.app(scope, receive, send)
+            return
+        await super().__call__(scope, receive, send)
+
+
 _ALLOWED_ORIGINS_ENV = "RIFFLE_ALLOWED_ORIGINS"  # Comma-separated extra origins allowed for mutating /api/* requests.
 _TRUST_PROXY_HEADERS_ENV = "RIFFLE_TRUST_PROXY_HEADERS"  # Set to 1 only when a trusted proxy overwrites X-Forwarded-Host/Proto.
 _MUTATING_METHODS = frozenset({"POST", "PUT", "PATCH", "DELETE"})
@@ -2174,7 +2183,7 @@ app = Starlette(
     middleware=[
         Middleware(SecurityHeadersMiddleware),
         Middleware(StaticCacheMiddleware),
-        Middleware(GZipMiddleware, minimum_size=500),
+        Middleware(AppGZipMiddleware, minimum_size=500),
         Middleware(AuthMiddleware),
         Middleware(ApiGuardMiddleware),
     ],
