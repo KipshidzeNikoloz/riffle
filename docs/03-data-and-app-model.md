@@ -196,7 +196,7 @@ export interface InteractionEvent {
 export interface SavedItem {
   articleId: string;
   savedAt: string;
-  snapshot: Pick<Article, 'title' | 'canonicalUrl' | 'estimatedReadMinutes' | 'hookExcerpt' | 'heroImage' | 'readerHtml' | 'slides'> & {
+  snapshot: Pick<Article, 'feedId' | 'title' | 'canonicalUrl' | 'estimatedReadMinutes' | 'hookExcerpt' | 'heroImage' | 'readerHtml' | 'blocks' | 'slides'> & {
     feedTitle: string;
     feedDomain: string;
   };

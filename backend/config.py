@@ -59,25 +59,30 @@ def _parse_ip_literal(hostname: str) -> ipaddress.IPv4Address | ipaddress.IPv6Ad
         return None
 
 
-def is_public_http_url_syntax(url: str) -> bool:
-    """Validate URL shape and reject obvious localhost/private hosts without DNS."""
-    if not isinstance(url, str):
-        return False
-    candidate = url.strip()
+def clean_http_url(raw: object) -> str | None:
+    """Return a trimmed HTTP(S) URL that is syntactically valid without DNS checks."""
+    if not isinstance(raw, str) or any(ord(ch) < 32 for ch in raw):
+        return None
+    candidate = raw.strip()
     if not candidate or len(candidate) > 2048:
-        return False
-
+        return None
     try:
         parsed = urlparse(candidate)
     except ValueError:
-        return False
-
-    if parsed.scheme.lower() not in ("http", "https"):
-        return False
-
+        return None
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return None
     if "@" in parsed.netloc or parsed.username or parsed.password:
-        return False
+        return None
+    return candidate
 
+
+def is_public_http_url_syntax(url: str) -> bool:
+    """Validate URL shape and reject obvious localhost/private hosts without DNS."""
+    candidate = clean_http_url(url)
+    if candidate is None:
+        return False
+    parsed = urlparse(candidate)
     hostname = (parsed.hostname or "").strip().rstrip(".").lower()
     if not hostname or "%" in hostname:
         return False
@@ -93,6 +98,12 @@ def is_public_http_url_syntax(url: str) -> bool:
     if "." not in hostname:
         return False
     return True
+
+
+def clean_public_http_url(raw: object) -> str | None:
+    """Return a trimmed public HTTP(S) URL when it passes syntax validation."""
+    candidate = clean_http_url(raw)
+    return candidate if candidate and is_public_http_url_syntax(candidate) else None
 
 
 def is_safe_public_url(url: str) -> bool:

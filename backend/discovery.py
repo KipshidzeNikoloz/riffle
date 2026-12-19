@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass
 from typing import Any
-from urllib.parse import urljoin, urlparse
+from urllib.parse import urljoin
 
 import httpx
 from bs4 import BeautifulSoup
@@ -41,12 +41,9 @@ GENERIC_FEED_TITLES = frozenset({
 def _safe_urljoin(base: str, ref: str) -> str | None:
     try:
         joined = urljoin(base, ref)
-        parsed = urlparse(joined)
     except ValueError:
         return None
-    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
-        return None
-    return joined
+    return config.clean_http_url(joined)
 
 
 @dataclass
@@ -59,13 +56,7 @@ class DiscoveryError(Exception):
 
 
 async def _allowed(url: str) -> bool:
-    if not isinstance(url, str) or not url.strip() or len(url.strip()) > 2048:
-        return False
-    try:
-        parsed = urlparse(url.strip())
-    except ValueError:
-        return False
-    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+    if not isinstance(url, str):
         return False
     return await asyncio.to_thread(config.is_safe_public_url, url.strip())
 

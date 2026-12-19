@@ -1,3 +1,5 @@
+import sqlite3
+
 from starlette.testclient import TestClient
 
 from backend import app as app_mod
@@ -104,6 +106,70 @@ def test_user_export_readiness_and_scoping(tmp_path, monkeypatch):
         assert not_ready.status_code == 503
         assert not_ready.json() == {"status": "migrating"}
 
+
+def test_saved_snapshot_survives_hard_feed_deletion(tmp_path, monkeypatch):
+    _configure(tmp_path, monkeypatch)
+    with TestClient(app_mod.app) as client:
+        headers = {"Origin": "http://testserver", "Content-Type": "application/json"}
+        assert client.post(
+            "/api/auth/setup",
+            json={"username": "admin", "password": "test-password-123"},
+            headers=headers,
+        ).status_code == 200
+        database = app_mod.app.state.db
+        feed = database.upsert_feed(
+            {
+                "id": "feed-hard-delete",
+                "title": "Disappearing Blog",
+                "domain": "gone.example",
+                "feedUrl": "https://gone.example/feed.xml",
+                "siteUrl": "https://gone.example",
+                "topics": ["indie-tech"],
+            }
+        )
+        database.upsert_article(
+            {
+                "id": "art-hard-delete",
+                "feedId": feed["id"],
+                "externalId": "hard-delete-1",
+                "canonicalUrl": "https://gone.example/post",
+                "title": "Saved Before Deletion",
+                "publishedAt": "2026-12-16T10:00:00Z",
+                "wordCount": 180,
+                "estimatedReadMinutes": 2,
+                "hookExcerpt": "A saved excerpt.",
+                "blocks": [{"type": "paragraph", "text": "Saved body paragraph."}],
+                "readerHtml": "<p>Saved body paragraph.</p>",
+            }
+        )
+        assert client.post(
+            "/api/events",
+            json={"articleId": "art-hard-delete", "signal": "save"},
+            headers=headers,
+        ).status_code == 200
+
+        conn = sqlite3.connect(database.db_path)
+        try:
+            conn.execute("PRAGMA foreign_keys = ON")
+            conn.execute("DELETE FROM feeds WHERE id = ?", (feed["id"],))
+            conn.commit()
+        finally:
+            conn.close()
+
+        assert database.get_article("art-hard-delete") is None
+        assert client.get("/api/articles/art-hard-delete").status_code == 404
+        saved = client.get("/api/saved").json()["items"]
+        assert len(saved) == 1
+        item = saved[0]
+        assert item["id"] == "art-hard-delete"
+        assert item["snapshotOnly"] is True
+        assert item["title"] == "Saved Before Deletion"
+        assert item["feedTitle"] == "Disappearing Blog"
+        assert item["blog"]["title"] == "Disappearing Blog"
+        assert item["blocks"][0]["text"] == "Saved body paragraph."
+        assert "Saved body paragraph" in item["readerHtml"]
+        exported = client.get("/api/export").json()
+        assert [row["articleId"] for row in exported["saved"]] == ["art-hard-delete"]
 
 def test_expensive_endpoint_rate_limits(tmp_path, monkeypatch):
     _configure(tmp_path, monkeypatch)

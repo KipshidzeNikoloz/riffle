@@ -52,18 +52,10 @@ def _stable_article_id(feed_id: str, canonical_url: str) -> str:
 
 
 def _valid_http_url(raw: Any) -> str:
-    if not isinstance(raw, str):
+    cleaned = config.clean_public_http_url(raw)
+    if not cleaned:
         raise BackfillError(400, "A valid http(s) URL is required")
-    trimmed = raw.strip()
-    if not trimmed or any(ord(ch) < 32 for ch in trimmed):
-        raise BackfillError(400, "A valid http(s) URL is required")
-    try:
-        parsed = urlparse(trimmed)
-    except ValueError as exc:
-        raise BackfillError(400, "A valid http(s) URL is required") from exc
-    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
-        raise BackfillError(400, "A valid http(s) URL is required")
-    return trimmed
+    return cleaned
 
 
 def validate_sitemap_url(feed: dict[str, Any], sitemap_url: str) -> str:
@@ -83,13 +75,7 @@ def validate_sitemap_url(feed: dict[str, Any], sitemap_url: str) -> str:
 
 
 async def _allowed(url: str) -> bool:
-    if not isinstance(url, str) or not url.strip() or len(url.strip()) > 2048:
-        return False
-    try:
-        parsed = urlparse(url.strip())
-    except ValueError:
-        return False
-    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+    if not isinstance(url, str):
         return False
     return await asyncio.to_thread(config.is_safe_public_url, url.strip())
 
@@ -178,14 +164,6 @@ def parse_sitemap(data: bytes) -> tuple[str, list[tuple[str, str]]]:
         if loc:
             entries.append((loc, lastmod))
     return kind, entries
-
-
-def _robots_allows(robots_text: str, user_agent: str, url: str) -> bool:
-    if not robots_text.strip():
-        return True
-    parser = RobotFileParser()
-    parser.parse(robots_text.splitlines())
-    return parser.can_fetch(user_agent, url)
 
 
 def _normalize_lastmod(raw: str) -> str:

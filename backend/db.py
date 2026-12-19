@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from . import config
+from .ranking import default_taste
 
 logger = logging.getLogger(__name__)
 
@@ -30,22 +31,6 @@ RETIRED_FEED_IDS: tuple[str, ...] = (
     "pine-fieldnotes",
     "tiny-arcade",
 )
-
-DEFAULT_TASTE_STATE: dict[str, Any] = {
-    "selectedTopics": ["indie-tech", "urbanism", "personal-essays"],
-    "topicWeights": {},
-    "blogWeights": {},
-    "mutedFeedIds": [],
-    "mutedTopics": [],
-    "importedFeedIds": [],
-    "dials": {
-        "explorationRatio": 0.25,
-        "lengthPreference": "balanced",
-        "readingModeDefault": "auto",
-    },
-    "seenArticleIds": [],
-    "recentFeedAppearances": {},
-}
 
 _SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS feeds (
@@ -447,7 +432,25 @@ CREATE INDEX IF NOT EXISTS idx_highlights_user_created_id
 ON highlights(user_id, created_at DESC, id DESC);
 """
 
-SCHEMA_VERSION = 11
+_MIGRATION_12_SQL = """
+ALTER TABLE user_saved_items RENAME TO user_saved_items_v11;
+CREATE TABLE user_saved_items (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    article_id TEXT NOT NULL,
+    saved_at TEXT NOT NULL,
+    snapshot_json TEXT NOT NULL DEFAULT '{}',
+    PRIMARY KEY (user_id, article_id)
+);
+INSERT INTO user_saved_items (user_id, article_id, saved_at, snapshot_json)
+SELECT user_id, article_id, saved_at, snapshot_json FROM user_saved_items_v11;
+DROP TABLE user_saved_items_v11;
+CREATE INDEX IF NOT EXISTS idx_user_saved_user_saved_at
+ON user_saved_items(user_id, saved_at DESC);
+CREATE INDEX IF NOT EXISTS idx_user_saved_user_saved_article
+ON user_saved_items(user_id, saved_at DESC, article_id ASC);
+"""
+
+SCHEMA_VERSION = 12
 
 # Ordered, append-only schema migrations. Each entry runs once and bumps
 # PRAGMA user_version, so existing deployed databases gain new schema safely.
@@ -463,6 +466,7 @@ _MIGRATIONS: tuple[tuple[int, str], ...] = (
     (9, _MIGRATION_9_SQL),
     (10, _MIGRATION_10_SQL),
     (11, _MIGRATION_11_SQL),
+    (12, _MIGRATION_12_SQL),
 )
 
 
@@ -539,6 +543,9 @@ class Database:
             if version == 8:
                 pre_pragmas = "PRAGMA foreign_keys=OFF;\nPRAGMA legacy_alter_table=ON;\n"
                 post_pragmas = "\nPRAGMA legacy_alter_table=OFF;\nPRAGMA foreign_keys=ON;"
+            elif version == 12:
+                pre_pragmas = "PRAGMA foreign_keys=OFF;\n"
+                post_pragmas = "\nPRAGMA foreign_keys=ON;"
             if version == 10:
                 conn.create_function(
                     "riffle_strip_html", 1, _strip_html_for_search, deterministic=True
@@ -554,9 +561,10 @@ class Database:
                     conn.rollback()
                 except sqlite3.Error:
                     pass
-                if version == 8:
+                if version in (8, 12):
                     try:
-                        conn.execute("PRAGMA legacy_alter_table=OFF")
+                        if version == 8:
+                            conn.execute("PRAGMA legacy_alter_table=OFF")
                         conn.execute("PRAGMA foreign_keys=ON")
                     except sqlite3.Error:
                         pass
@@ -2162,38 +2170,23 @@ COMMIT;
 
     def get_taste(self, user_id: int) -> dict[str, Any]:
         """Return a user's merged taste profile dictionary."""
+        defaults = default_taste()
         with self._connect() as conn:
             conn.execute(
                 """
                 INSERT OR IGNORE INTO user_taste_state (user_id, state_json, updated_at)
                 VALUES (?, ?, ?)
                 """,
-                (int(user_id), json.dumps(DEFAULT_TASTE_STATE), _utc_now_iso()),
+                (int(user_id), json.dumps(defaults), _utc_now_iso()),
             )
             row = conn.execute(
                 "SELECT state_json FROM user_taste_state WHERE user_id = ?", (int(user_id),)
             ).fetchone()
-            merged = json.loads(json.dumps(DEFAULT_TASTE_STATE))
+            merged = default_taste()
             stored = _json_loads(row["state_json"], {}) if row is not None else {}
             if isinstance(stored, dict):
                 merged.update(stored)
             return merged
-
-    def save_taste(self, user_id: int, taste: dict[str, Any]) -> dict[str, Any]:
-        """Persist a user's taste profile dictionary and return it."""
-        now = _utc_now_iso()
-        serialized = json.dumps(taste, allow_nan=False)
-        with self._connect() as conn:
-            conn.execute(
-                """
-                INSERT INTO user_taste_state (user_id, state_json, updated_at) VALUES (?, ?, ?)
-                ON CONFLICT(user_id) DO UPDATE SET
-                    state_json = excluded.state_json,
-                    updated_at = excluded.updated_at
-                """,
-                (int(user_id), serialized, now),
-            )
-        return json.loads(serialized)
 
     def mutate_taste(self, user_id: int, updater: Any) -> dict[str, Any]:
         """Read-modify-write a user's taste row under BEGIN IMMEDIATE.
@@ -2209,7 +2202,7 @@ COMMIT;
                 INSERT OR IGNORE INTO user_taste_state (user_id, state_json, updated_at)
                 VALUES (?, ?, ?)
                 """,
-                (int(user_id), json.dumps(DEFAULT_TASTE_STATE), now),
+                (int(user_id), json.dumps(default_taste()), now),
             )
             row = conn.execute(
                 "SELECT state_json FROM user_taste_state WHERE user_id = ?", (int(user_id),)
@@ -2310,18 +2303,6 @@ COMMIT;
             (int(user_id), article_id, now, json.dumps(snapshot)),
         )
         return True
-
-    def toggle_save(self, user_id: int, article_id: str, saved: bool) -> bool:
-        """Save or unsave an article for a user; returns the resulting saved state."""
-        now = _utc_now_iso()
-        with self._connect() as conn:
-            if not saved:
-                conn.execute(
-                    "DELETE FROM user_saved_items WHERE user_id = ? AND article_id = ?",
-                    (int(user_id), article_id),
-                )
-                return False
-            return self._save_article_in_conn(conn, user_id, article_id, now)
 
     def _row_to_highlight(self, row: sqlite3.Row) -> dict[str, Any]:
         item = {

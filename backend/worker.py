@@ -6,12 +6,10 @@ import argparse
 import asyncio
 from datetime import datetime, timedelta, timezone
 import hashlib
-import inspect
 import json
 import logging
 from pathlib import Path
 import re
-import sqlite3
 import sys
 from typing import Any, Callable
 from urllib.parse import urljoin, urlparse
@@ -100,384 +98,18 @@ def _safe_urljoin(base: str, ref: Any) -> str | None:
     return _safe_http_url(joined)
 
 
-async def _maybe_await(result: Any) -> Any:
-    if inspect.isawaitable(result):
-        return await result
-    return result
+def _safe_http_url(raw: Any) -> str | None:
+    return config.clean_public_http_url(raw)
 
 
-def _get_sqlite_conn(db: Any) -> tuple[sqlite3.Connection | None, bool]:
-    """Return (conn, should_close) if db is a SQLite connection, wrapper, or path."""
-    if isinstance(db, sqlite3.Connection):
-        return db, False
-    if isinstance(db, (str, Path)):
-        conn = sqlite3.connect(str(db))
-        conn.row_factory = sqlite3.Row
-        return conn, True
-    for attr in ("conn", "_conn", "connection"):
-        candidate = getattr(db, attr, None)
-        if isinstance(candidate, sqlite3.Connection):
-            return candidate, False
-    db_path = getattr(db, "db_path", None) or getattr(db, "path", None)
-    if isinstance(db_path, (str, Path)):
-        conn = sqlite3.connect(str(db_path))
-        conn.row_factory = sqlite3.Row
-        return conn, True
-    return None, False
-
-
-def _table_columns(conn: sqlite3.Connection, table: str) -> set[str]:
-    rows = conn.execute(f"PRAGMA table_info({table})").fetchall()
-    return {row[1] if isinstance(row, tuple) else row["name"] for row in rows}
-
-
-def _row_to_feed_dict(row: Any) -> dict[str, Any]:
-    if isinstance(row, dict):
-        d = dict(row)
-    else:
-        d = dict(row)
-    topics = d.get("topics") or d.get("topics_json") or []
-    if isinstance(topics, str):
-        try:
-            topics = json.loads(topics)
-        except ValueError:
-            topics = [t.strip() for t in topics.split(",") if t.strip()]
-    return {
-        "id": d.get("id") or "",
-        "feedUrl": d.get("feedUrl") or d.get("feed_url") or "",
-        "siteUrl": d.get("siteUrl") or d.get("site_url") or "",
-        "title": d.get("title") or "Untitled Feed",
-        "author": d.get("author") or "",
-        "bio": d.get("bio") or "",
-        "topics": topics if isinstance(topics, list) else [],
-        "etag": d.get("etag"),
-        "lastModified": d.get("lastModified") or d.get("last_modified"),
-        "lastFetchedAt": d.get("lastFetchedAt") or d.get("last_fetched_at"),
-        "nextFetchAt": d.get("nextFetchAt") or d.get("next_fetch_at"),
-        "consecutiveFailures": int(d.get("consecutiveFailures") or d.get("consecutive_failures") or 0),
-        "postsPerWeekAvg": float(d.get("postsPerWeekAvg") or d.get("posts_per_week_avg") or 1.0),
-        "status": d.get("status") or "active",
-        "lastError": d.get("lastError") or d.get("last_error") or "",
-    }
-
-
-async def _load_feeds(db: Any, limit: int) -> list[dict[str, Any]]:
-    priority_topics: list[str] = []
-    get_topics_fn = getattr(db, "get_all_selected_topics", None)
-    try:
-        if callable(get_topics_fn):
-            topics = await _maybe_await(get_topics_fn())
-            if isinstance(topics, list):
-                priority_topics = [str(t) for t in topics if isinstance(t, str)]
-        elif callable(getattr(db, "get_taste", None)):
-            # Legacy test doubles may still implement only get_taste().
-            taste = await _maybe_await(db.get_taste())
-            if isinstance(taste, dict) and isinstance(taste.get("selectedTopics"), list):
-                priority_topics = [str(t) for t in taste["selectedTopics"] if isinstance(t, str)]
-    except Exception:
-        priority_topics = []
-
-    for method_name in ("get_feeds_due_for_sync", "list_feeds_for_sync", "get_feeds", "list_feeds"):
-        fn = getattr(db, method_name, None)
-        if callable(fn):
-            sig = inspect.signature(fn)
-            kwargs: dict[str, Any] = {}
-            if "limit" in sig.parameters:
-                kwargs["limit"] = limit
-            if "priority_topics" in sig.parameters and priority_topics:
-                kwargs["priority_topics"] = priority_topics
-            rows = await _maybe_await(fn(**kwargs))
-            feeds = [_row_to_feed_dict(r) for r in (rows or [])]
-            return feeds[:limit]
-
-    conn, should_close = _get_sqlite_conn(db)
-    if conn is None:
-        return []
-    prev_factory = conn.row_factory
-    try:
-        conn.row_factory = sqlite3.Row
-        cols = _table_columns(conn, "feeds")
-        if not cols:
-            return []
-        order_col = "last_fetched_at" if "last_fetched_at" in cols else ("lastFetchedAt" if "lastFetchedAt" in cols else "id")
-        rows = conn.execute(f"SELECT * FROM feeds ORDER BY COALESCE({order_col}, '') ASC LIMIT ?", (limit,)).fetchall()
-        return [_row_to_feed_dict(r) for r in rows]
-    finally:
-        conn.row_factory = prev_factory
-        if should_close:
-            conn.close()
-
-
-async def _count_degraded_feeds(db: Any) -> int:
-    fn = getattr(db, "count_degraded_feeds", None)
-    if callable(fn):
-        return int(await _maybe_await(fn()))
-    get_feeds_fn = getattr(db, "get_feeds", None)
-    if callable(get_feeds_fn):
-        feeds = await _maybe_await(get_feeds_fn())
-        return sum(1 for f in (feeds or []) if f.get("status") in ("degraded", "dead"))
-    conn, should_close = _get_sqlite_conn(db)
-    if conn is None:
-        return 0
-    try:
-        cols = _table_columns(conn, "feeds")
-        if "status" not in cols:
-            return 0
-        row = conn.execute("SELECT COUNT(*) FROM feeds WHERE status IN ('degraded', 'dead')").fetchone()
-        return int(row[0]) if row else 0
-    finally:
-        if should_close:
-            conn.close()
-
-
-def _serialize_field_candidates(article: dict[str, Any]) -> dict[str, Any]:
-    topics_json = json.dumps(article.get("topics") or [])
-    hero_image_json = json.dumps(article.get("heroImage")) if article.get("heroImage") is not None else None
-    code_json = json.dumps(article.get("codePreviewSnippet")) if article.get("codePreviewSnippet") is not None else None
-    blocks_json = json.dumps(article.get("blocks") or [])
-    slides_json = json.dumps(article.get("slides") or [])
-    outbound_json = json.dumps(article.get("outboundDomains") or [])
-
-    return {
-        "id": article["id"],
-        "feed_id": article["feedId"],
-        "feedId": article["feedId"],
-        "canonical_url": article["canonicalUrl"],
-        "canonicalUrl": article["canonicalUrl"],
-        "title": article["title"],
-        "author": article.get("author") or "",
-        "published_at": article["publishedAt"],
-        "publishedAt": article["publishedAt"],
-        "ingested_at": article["ingestedAt"],
-        "ingestedAt": article["ingestedAt"],
-        "word_count": article["wordCount"],
-        "wordCount": article["wordCount"],
-        "estimated_read_minutes": article["estimatedReadMinutes"],
-        "estimatedReadMinutes": article["estimatedReadMinutes"],
-        "is_evergreen": 1 if article.get("isEvergreen") else 0,
-        "isEvergreen": 1 if article.get("isEvergreen") else 0,
-        "language": article.get("language") or "en",
-        "topics": topics_json,
-        "topics_json": topics_json,
-        "hero_archetype": article["heroArchetype"],
-        "heroArchetype": article["heroArchetype"],
-        "hero_image": hero_image_json,
-        "heroImage": hero_image_json,
-        "hero_image_json": hero_image_json,
-        "hook_excerpt": article["hookExcerpt"],
-        "hookExcerpt": article["hookExcerpt"],
-        "code_preview_snippet": code_json,
-        "codePreviewSnippet": code_json,
-        "code_preview_json": code_json,
-        "carousel_mode": article["carouselMode"],
-        "carouselMode": article["carouselMode"],
-        "total_carousel_slides": article.get("totalCarouselSlides", 1),
-        "totalCarouselSlides": article.get("totalCarouselSlides", 1),
-        "blocks": blocks_json,
-        "blocks_json": blocks_json,
-        "slides": slides_json,
-        "slides_json": slides_json,
-        "reader_html": article["readerHtml"],
-        "readerHtml": article["readerHtml"],
-        "outbound_domains": outbound_json,
-        "outboundDomains": outbound_json,
-        "outbound_domains_json": outbound_json,
-        "quality_score": article["qualityScore"],
-        "qualityScore": article["qualityScore"],
-    }
-
-
-async def _upsert_article(db: Any, article: dict[str, Any]) -> None:
-    fn = getattr(db, "upsert_article", None)
-    if callable(fn):
-        await _maybe_await(fn(article))
-        return
-
-    conn, should_close = _get_sqlite_conn(db)
-    if conn is None:
-        return
-    try:
-        cols = _table_columns(conn, "articles")
-        if not cols:
-            return
-        candidates = _serialize_field_candidates(article)
-        insert_cols = [c for c in candidates if c in cols]
-        if "id" not in insert_cols:
-            return
-        placeholders = ", ".join(["?"] * len(insert_cols))
-        col_list = ", ".join(insert_cols)
-        update_cols = [c for c in insert_cols if c != "id"]
-        update_clause = ", ".join(
-            f"{c} = COALESCE(NULLIF(articles.{c}, ''), excluded.{c})"
-            if c in ("published_at", "publishedAt")
-            else f"{c} = excluded.{c}"
-            for c in update_cols
-        )
-        values = [candidates[c] for c in insert_cols]
-        sql = f"INSERT INTO articles ({col_list}) VALUES ({placeholders}) ON CONFLICT(id) DO UPDATE SET {update_clause}"
-        conn.execute(sql, values)
-        conn.commit()
-    finally:
-        if should_close:
-            conn.close()
-
-
-async def _update_feed_sync_state(db: Any, feed: dict[str, Any], updates: dict[str, Any]) -> None:
-    feed_id = feed["id"]
-    for method_name in ("update_feed_sync_state", "update_feed_sync", "update_feed"):
-        fn = getattr(db, method_name, None)
-        if callable(fn):
-            await _maybe_await(fn(feed_id, updates))
-            return
-
-    upsert_feed_fn = getattr(db, "upsert_feed", None)
-    if callable(upsert_feed_fn):
-        await _maybe_await(upsert_feed_fn({**feed, **updates}))
-        return
-
-    conn, should_close = _get_sqlite_conn(db)
-    if conn is None:
-        return
-    try:
-        cols = _table_columns(conn, "feeds")
-        if not cols:
-            return
-        key_map = {
-            "etag": ["etag"],
-            "lastModified": ["last_modified", "lastModified"],
-            "lastFetchedAt": ["last_fetched_at", "lastFetchedAt"],
-            "nextFetchAt": ["next_fetch_at", "nextFetchAt"],
-            "consecutiveFailures": ["consecutive_failures", "consecutiveFailures"],
-            "status": ["status"],
-            "lastError": ["last_error", "lastError"],
-        }
-        assignments: list[str] = []
-        values: list[Any] = []
-        for key, val in updates.items():
-            for col in key_map.get(key, [key]):
-                if col in cols:
-                    assignments.append(f"{col} = ?")
-                    values.append(val)
-                    break
-        if assignments:
-            values.append(feed_id)
-            conn.execute(f"UPDATE feeds SET {', '.join(assignments)} WHERE id = ?", values)
-            conn.commit()
-    finally:
-        if should_close:
-            conn.close()
-
-
-async def _invoke_feed_fetcher(
-    fetcher: Callable[..., Any],
-    client: httpx.AsyncClient,
-    feed: dict[str, Any],
-) -> Any:
-    sig = inspect.signature(fetcher)
-    params = list(sig.parameters.keys())
-    if len(params) >= 2 and params[0] in ("client", "http_client"):
-        return await _maybe_await(fetcher(client, feed))
-    if params and params[0] == "feed" and "etag" not in params:
-        return await _maybe_await(fetcher(feed))
-    kwargs: dict[str, Any] = {}
-    if "etag" in params:
-        kwargs["etag"] = feed.get("etag")
-    if "last_modified" in params:
-        kwargs["last_modified"] = feed.get("lastModified")
-    return await _maybe_await(fetcher(feed["feedUrl"], **kwargs))
-
-
-def _normalize_fetch_result(raw_result: Any) -> tuple[bool, bool, dict[str, Any], list[dict[str, Any]]]:
-    """Normalize feed_fetcher return value into (not_modified, is_error, meta, entries)."""
-    if isinstance(raw_result, tuple) and len(raw_result) == 2:
-        entries, meta = raw_result
-        meta_dict = meta if isinstance(meta, dict) else {}
-        status = meta_dict.get("status")
-        not_mod = bool(meta_dict.get("not_modified") or status in (304, "not_modified"))
-        is_err = status in ("error", "blocked")
-        return not_mod, is_err, meta_dict, list(entries or [])
-
-    if isinstance(raw_result, dict):
-        status = raw_result.get("status")
-        not_mod = bool(raw_result.get("not_modified") or status in (304, "not_modified"))
-        is_err = status in ("error", "blocked")
-        entries = raw_result.get("entries") or raw_result.get("items") or []
-        return not_mod, is_err, raw_result, list(entries)
-
-    if isinstance(raw_result, list):
-        return False, False, {}, raw_result
-
-    return False, False, {}, []
-
-
-def _count_articles_sync(db: Any) -> int | None:
-    fn = getattr(db, "count_articles", None)
-    if callable(fn) and not inspect.iscoroutinefunction(fn):
-        try:
-            return int(fn())
-        except Exception:
-            return None
-    conn, should_close = _get_sqlite_conn(db)
-    if conn is None:
+def _safe_urljoin(base: str, ref: Any) -> str | None:
+    if not isinstance(ref, str) or not ref.strip():
         return None
     try:
-        cols = _table_columns(conn, "articles")
-        if not cols:
-            return None
-        row = conn.execute("SELECT COUNT(*) FROM articles").fetchone()
-        return int(row[0]) if row else 0
-    except Exception:
+        joined = urljoin(base, ref.strip())
+    except ValueError:
         return None
-    finally:
-        if should_close:
-            conn.close()
-
-
-async def _has_stored_article(db: Any, feed_id: str, canonical_url: str) -> bool:
-    fn = getattr(db, "has_stored_article", None)
-    if callable(fn):
-        return bool(await _maybe_await(fn(feed_id, canonical_url)))
-    conn, should_close = _get_sqlite_conn(db)
-    if conn is None:
-        return False
-    try:
-        cols = _table_columns(conn, "articles")
-        feed_col = "feed_id" if "feed_id" in cols else ("feedId" if "feedId" in cols else None)
-        url_col = "canonical_url" if "canonical_url" in cols else ("canonicalUrl" if "canonicalUrl" in cols else None)
-        if not (feed_col and url_col):
-            return False
-        row = conn.execute(
-            f"SELECT 1 FROM articles WHERE {feed_col} = ? AND {url_col} = ? LIMIT 1",
-            (feed_id, canonical_url),
-        ).fetchone()
-        return row is not None
-    finally:
-        if should_close:
-            conn.close()
-
-
-async def _has_full_article(db: Any, feed_id: str, canonical_url: str) -> bool:
-    fn = getattr(db, "has_full_article", None)
-    if callable(fn):
-        return bool(await _maybe_await(fn(feed_id, canonical_url, min_words=150)))
-    conn, should_close = _get_sqlite_conn(db)
-    if conn is None:
-        return False
-    try:
-        cols = _table_columns(conn, "articles")
-        feed_col = "feed_id" if "feed_id" in cols else ("feedId" if "feedId" in cols else None)
-        url_col = "canonical_url" if "canonical_url" in cols else ("canonicalUrl" if "canonicalUrl" in cols else None)
-        wc_col = "word_count" if "word_count" in cols else ("wordCount" if "wordCount" in cols else None)
-        if not (feed_col and url_col and wc_col):
-            return False
-        row = conn.execute(
-            f"SELECT 1 FROM articles WHERE {feed_col} = ? AND {url_col} = ? AND {wc_col} >= 150 LIMIT 1",
-            (feed_id, canonical_url),
-        ).fetchone()
-        return row is not None
-    finally:
-        if should_close:
-            conn.close()
+    return _safe_http_url(joined)
 
 
 async def _fetch_article_html(
@@ -551,30 +183,16 @@ class SyncManager:
         self.completedCount: int = 0
         self.totalCount: int = 0
         self.articlesAdded: int = 0
-        self.cachedArticleCount: int = _count_articles_sync(db) or 0
+        self.cachedArticleCount: int = int(db.count_articles())
         self.startedAt: str | None = None
         self.lastCompletedAt: str | None = None
-        self.degradedFeedCount: int = 0
-        get_last_sync = getattr(db, "get_last_sync", None)
-        if callable(get_last_sync) and not inspect.iscoroutinefunction(get_last_sync):
-            try:
-                last_sync = get_last_sync()
-                if isinstance(last_sync, dict):
-                    self.lastCompletedAt = last_sync.get("completedAt")
-            except Exception:
-                pass
-        count_degraded = getattr(db, "count_degraded_feeds", None)
-        if callable(count_degraded) and not inspect.iscoroutinefunction(count_degraded):
-            try:
-                self.degradedFeedCount = int(count_degraded())
-            except Exception:
-                pass
+        last_sync = db.get_last_sync()
+        self.lastCompletedAt = last_sync.get("completedAt") if isinstance(last_sync, dict) else None
+        self.degradedFeedCount: int = int(db.count_degraded_feeds())
         self._lock = asyncio.Lock()
 
     def get_status(self) -> dict[str, Any]:
-        live_cached = _count_articles_sync(self.db)
-        if live_cached is not None:
-            self.cachedArticleCount = live_cached
+        self.cachedArticleCount = int(self.db.count_articles())
         active_job = (
             {
                 "kind": "deck-refresh",
@@ -624,7 +242,10 @@ async def _run_sync(
         fetcher = feed_fetcher
         is_custom_fetcher = True
 
-    feeds = await _load_feeds(db, max(1, int(limit)))
+    feeds = db.get_feeds_due_for_sync(
+        limit=max(1, int(limit)),
+        priority_topics=db.get_all_selected_topics(),
+    )
     manager.status = "syncing"
     manager.startedAt = _utc_iso()
     manager.completedCount = 0
@@ -652,11 +273,11 @@ async def _run_sync(
         entry_url = _safe_http_url(
             entry.get("canonicalUrl") or entry.get("url") or entry.get("link")
         )
-        if not entry_url or not config.is_public_http_url_syntax(entry_url):
+        if not entry_url:
             return False
 
         async with db_lock:
-            already_cached = await _has_full_article(db, feed_id, entry_url)
+            already_cached = db.has_full_article(feed_id, entry_url, min_words=150)
         if already_cached:
             return False
 
@@ -716,14 +337,12 @@ async def _run_sync(
             ],
         }
         async with db_lock:
-            get_feed = getattr(db, "get_feed", None)
-            if callable(get_feed):
-                current_feed = await _maybe_await(get_feed(feed_id))
-                if not current_feed or current_feed.get("status") == "removed":
-                    return False
-            if await _has_full_article(db, feed_id, entry_url):
+            current_feed = db.get_feed(feed_id)
+            if not current_feed or current_feed.get("status") == "removed":
                 return False
-            await _upsert_article(db, article_record)
+            if db.has_full_article(feed_id, entry_url, min_words=150):
+                return False
+            db.upsert_article(article_record)
         return True
 
     async def process_feed(client: httpx.AsyncClient, feed: dict[str, Any]) -> None:
@@ -739,16 +358,21 @@ async def _run_sync(
         try:
             async with feed_sem:
                 if is_custom_fetcher:
-                    raw_res = await _invoke_feed_fetcher(fetcher, client, feed)
+                    raw_res = await fetcher(client, feed)
                 else:
                     feed_host = (urlparse(feed_url).hostname or "").lower()
                     h_lock = host_locks.setdefault(feed_host, asyncio.Lock())
                     async with h_lock:
-                        raw_res = await _invoke_feed_fetcher(fetcher, client, feed)
+                        raw_res = await fetcher(client, feed)
 
-            not_modified, is_error, meta, entries = _normalize_fetch_result(raw_res)
-            if is_error:
-                raise RuntimeError(meta.get("error") or f"Feed status: {meta.get('status')}")
+            if not isinstance(raw_res, dict):
+                raise RuntimeError("Feed fetcher returned an invalid response")
+            meta = raw_res
+            status = meta.get("status")
+            if status in ("error", "blocked"):
+                raise RuntimeError(meta.get("error") or f"Feed status: {status}")
+            not_modified = bool(meta.get("not_modified") or status in (304, "not_modified"))
+            entries = list(meta.get("entries") or [])
 
             if not not_modified and entries:
                 candidates: list[dict[str, Any]] = []
@@ -761,7 +385,7 @@ async def _run_sync(
                         )
                         if not entry_url:
                             continue
-                        if await _has_full_article(db, feed_id, entry_url):
+                        if db.has_full_article(feed_id, entry_url, min_words=150):
                             continue
                         candidates.append(entry)
                         if len(candidates) >= MAX_ENTRIES_PER_FEED_SYNC:
@@ -788,9 +412,8 @@ async def _run_sync(
             posts_per_week = float(feed.get("postsPerWeekAvg") or 1.0)
             hours = 2 if posts_per_week >= 3.0 else 12
             async with db_lock:
-                await _update_feed_sync_state(
-                    db,
-                    feed,
+                db.update_feed_sync_state(
+                    feed_id,
                     {
                         "etag": meta.get("etag") or feed.get("etag"),
                         "lastModified": meta.get("last_modified") or meta.get("lastModified") or feed.get("lastModified"),
@@ -811,9 +434,8 @@ async def _run_sync(
             async with db_lock:
                 degraded_in_run += 1
                 feeds_failed += 1
-                await _update_feed_sync_state(
-                    db,
-                    feed,
+                db.update_feed_sync_state(
+                    feed_id,
                     {
                         "lastFetchedAt": _utc_iso(now),
                         "nextFetchAt": _utc_iso(now + timedelta(hours=backoff_hours)),
@@ -836,35 +458,28 @@ async def _run_sync(
         ) as client:
             await asyncio.gather(*(process_feed(client, feed) for feed in feeds))
 
-        db_degraded = await _count_degraded_feeds(db)
-        manager.degradedFeedCount = max(degraded_in_run, db_degraded)
-        live_cached = _count_articles_sync(db)
-        if live_cached is not None:
-            manager.cachedArticleCount = live_cached
+        manager.degradedFeedCount = max(degraded_in_run, int(db.count_degraded_feeds()))
+        manager.cachedArticleCount = int(db.count_articles())
     except Exception as exc:
         run_error = exc
         logger.exception("Sync run failed")
     finally:
         manager.status = "idle"
         manager.lastCompletedAt = _utc_iso()
-        record_fn = getattr(db, "record_sync_run", None)
-        if callable(record_fn):
-            try:
-                await _maybe_await(
-                    record_fn(
-                        kind="deck-refresh",
-                        status="failed" if run_error is not None else "completed",
-                        started_at=manager.startedAt,
-                        completed_at=manager.lastCompletedAt,
-                        feeds_total=manager.totalCount,
-                        feeds_succeeded=feeds_succeeded,
-                        feeds_failed=feeds_failed,
-                        articles_added=articles_upserted,
-                        notes=str(run_error)[:500] if run_error is not None else None,
-                    )
-                )
-            except Exception:
-                logger.exception("Could not record sync run")
+        try:
+            db.record_sync_run(
+                kind="deck-refresh",
+                status="failed" if run_error is not None else "completed",
+                started_at=manager.startedAt,
+                completed_at=manager.lastCompletedAt,
+                feeds_total=manager.totalCount,
+                feeds_succeeded=feeds_succeeded,
+                feeds_failed=feeds_failed,
+                articles_added=articles_upserted,
+                notes=str(run_error)[:500] if run_error is not None else None,
+            )
+        except Exception:
+            logger.exception("Could not record sync run")
     if run_error is not None:
         raise run_error
 
@@ -900,19 +515,10 @@ def main(argv: list[str] | None = None) -> int:
         parser.print_help()
         return 1
 
-    db_target: Any = args.db
-    try:
-        from backend import db as db_module
-        if hasattr(db_module, "Database"):
-            db_target = db_module.Database(args.db)
-            if hasattr(db_target, "init_and_seed"):
-                db_target.init_and_seed()
-        elif db_target is None and hasattr(db_module, "get_db"):
-            db_target = db_module.get_db()
-    except ImportError:
-        if db_target is None:
-            db_target = "riffle.db"
+    from backend import db as db_module
 
+    db_target = db_module.Database(args.db)
+    db_target.init_and_seed()
     result = asyncio.run(sync_once(db_target, limit=args.limit))
     print(json.dumps(result))
     return 0

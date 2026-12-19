@@ -33,6 +33,10 @@ def test_ssrf_url_guard_blocks_private_and_non_http(monkeypatch):
     assert config.is_safe_public_url("http://:@example.com/") is False
     assert config.is_safe_public_url("file:///etc/passwd") is False
     assert config.is_safe_public_url("javascript:alert(1)") is False
+    assert config.clean_public_http_url("https://user:pass@example.org/post") is None
+    assert config.clean_public_http_url("https://example.org/post\nX: y") is None
+    assert config.clean_http_url("http://127.0.0.1/x") == "http://127.0.0.1/x"
+    assert config.clean_public_http_url("http://127.0.0.1/x") is None
 
 
 def test_ssrf_fails_closed_on_dns_failure_and_pins_public_ips(monkeypatch):
@@ -726,10 +730,20 @@ def test_worker_safe_http_url_rejects_userinfo_and_controls():
     assert worker._safe_http_url("http://[bad") is None
 
 
-def test_worker_feed_dict_preserves_author_and_bio():
-    parsed = worker._row_to_feed_dict(
-        {"id": "f1", "title": "Feed", "author": "Ada Writer", "bio": "Essays"}
+def test_worker_feed_roundtrip_preserves_author_and_bio(tmp_path):
+    database = _fresh_db(tmp_path)
+    feed = database.upsert_feed(
+        {
+            "id": "f1",
+            "title": "Feed",
+            "domain": "f1.example",
+            "feedUrl": "https://f1.example/feed.xml",
+            "siteUrl": "https://f1.example",
+            "author": "Ada Writer",
+            "bio": "Essays",
+        }
     )
+    parsed = database.get_feed(feed["id"])
     assert parsed["author"] == "Ada Writer"
     assert parsed["bio"] == "Essays"
 
