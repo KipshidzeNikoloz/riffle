@@ -397,7 +397,13 @@ def _scoped_sync_status(request: Request) -> dict[str, Any]:
     try:
         database: db_mod.Database = request.app.state.db
         count = database.count_articles(user_id=int(user["id"]))
-        status = {**status, "cachedArticleCount": count, "cachedDeckCount": count}
+        degraded = database.count_degraded_feeds(user_id=int(user["id"]))
+        status = {
+            **status,
+            "cachedArticleCount": count,
+            "cachedDeckCount": count,
+            "degradedFeedCount": degraded,
+        }
     except Exception:
         pass
     return status
@@ -558,6 +564,8 @@ async def lifespan(app: Starlette):
     app.state.sync_task = None
     app.state.scheduler_task = None
     app.state.image_cache = image_mod.ImageCache()
+    app.state.image_semaphore = asyncio.Semaphore(4)
+    app.state.image_inflight = {}
     app.state.backfill_tasks = []
 
     if os.environ.get("RIFFLE_DISABLE_STARTUP_SYNC") != "1":
@@ -1754,6 +1762,36 @@ _IMAGE_RESPONSE_HEADERS = {
 }
 
 
+async def _fetch_image_shared(request: Request, url: str) -> tuple[bytes, str]:
+    app = request.app
+    inflight = getattr(app.state, "image_inflight", None)
+    if not isinstance(inflight, dict):
+        inflight = {}
+        app.state.image_inflight = inflight
+    existing = inflight.get(url)
+    if existing is not None and not existing.done():
+        return await asyncio.shield(existing)
+    semaphore = getattr(app.state, "image_semaphore", None)
+
+    async def _run() -> tuple[bytes, str]:
+        if isinstance(semaphore, asyncio.Semaphore):
+            async with semaphore:
+                return await image_mod.fetch_image(url)
+        return await image_mod.fetch_image(url)
+
+    task = asyncio.create_task(_run())
+    inflight[url] = task
+
+    def _finish(finished: asyncio.Task) -> None:
+        if inflight.get(url) is finished:
+            inflight.pop(url, None)
+        if not finished.cancelled():
+            finished.exception()
+
+    task.add_done_callback(_finish)
+    return await asyncio.shield(task)
+
+
 async def api_image(request: Request) -> Response:
     url = (request.query_params.get("url") or "").strip()
     if not url:
@@ -1769,7 +1807,7 @@ async def api_image(request: Request) -> Response:
                 content=data, media_type=content_type, headers=_IMAGE_RESPONSE_HEADERS
             )
     try:
-        data, content_type = await image_mod.fetch_image(url)
+        data, content_type = await _fetch_image_shared(request, url)
     except image_mod.ImageProxyError as exc:
         return JSONResponse({"error": exc.message}, status_code=exc.status_code)
     if cache is not None:

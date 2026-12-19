@@ -82,6 +82,20 @@ async def _url_is_allowed(url: str) -> bool:
     return await asyncio.to_thread(config.is_safe_public_url, url.strip())
 
 
+def _sniff_image_type(data: bytes) -> str | None:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if len(data) >= 12 and data[4:8] == b"ftyp" and data[8:12] in (b"avif", b"avis"):
+        return "image/avif"
+    return None
+
+
 async def fetch_image(
     url: str,
     *,
@@ -143,6 +157,8 @@ async def fetch_image(
                     data = b"".join(chunks)
                     if not data:
                         raise ImageProxyError(502, "Empty image response")
+                    if _sniff_image_type(data) != content_type:
+                        raise ImageProxyError(415, "Image bytes do not match declared type")
                     return data, content_type
     except ImageProxyError:
         raise

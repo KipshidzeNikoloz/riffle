@@ -71,15 +71,33 @@ def _safe_http_url(raw: Any) -> str | None:
     if not isinstance(raw, str):
         return None
     trimmed = raw.strip()
-    if not trimmed:
+    if not trimmed or any(ord(ch) < 32 for ch in trimmed):
         return None
     try:
         parsed = urlparse(trimmed)
     except ValueError:
         return None
-    if parsed.scheme.lower() in ("http", "https") and parsed.netloc:
-        return trimmed
-    return None
+    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
+        return None
+    if parsed.username or parsed.password:
+        return None
+    try:
+        hostname = parsed.hostname
+    except ValueError:
+        return None
+    if not hostname or "%" in hostname:
+        return None
+    return trimmed
+
+
+def _safe_urljoin(base: str, ref: Any) -> str | None:
+    if not isinstance(ref, str) or not ref.strip():
+        return None
+    try:
+        joined = urljoin(base, ref.strip())
+    except ValueError:
+        return None
+    return _safe_http_url(joined)
 
 
 async def _maybe_await(result: Any) -> Any:
@@ -483,7 +501,14 @@ async def _fetch_article_html(
                         location = resp.headers.get("location")
                         if not location:
                             return ""
-                        next_url = urljoin(current_url, location)
+                        next_url = _safe_urljoin(current_url, location)
+                        if not next_url:
+                            return ""
+                        if (
+                            urlparse(current_url).scheme.lower() == "https"
+                            and urlparse(next_url).scheme.lower() != "https"
+                        ):
+                            return ""
                         if not await asyncio.to_thread(config.is_safe_public_url, next_url):
                             return ""
                         current_url = next_url
@@ -613,6 +638,7 @@ async def _run_sync(
 
     feed_sem = asyncio.Semaphore(6)
     article_sem = asyncio.Semaphore(6)
+    extraction_sem = asyncio.Semaphore(4)
     host_locks: dict[str, asyncio.Lock] = {}
     db_lock = asyncio.Lock()
 
@@ -645,24 +671,25 @@ async def _run_sync(
             or ""
         )
 
-        raw_page_html = entry_html
-        if not _is_full_body_html(entry_html) and not (is_custom_fetcher and entry_html.strip()):
-            try:
-                async with article_sem:
+        async with article_sem:
+            raw_page_html = entry_html
+            if not _is_full_body_html(entry_html) and not (is_custom_fetcher and entry_html.strip()):
+                try:
                     fetched = await _fetch_article_html(client, entry_url, host_locks)
-                if fetched.strip():
-                    raw_page_html = fetched
-            except (httpx.HTTPError, OSError):
-                raw_page_html = entry_html
+                    if fetched.strip():
+                        raw_page_html = fetched
+                except (httpx.HTTPError, OSError):
+                    raw_page_html = entry_html
 
-        extracted = await asyncio.to_thread(
-            extract_article_from_html,
-            raw_page_html,
-            url=entry_url,
-            fallback_title=entry_title,
-            fallback_html=entry_html,
-            fallback_hero_image=entry.get("image_url") or entry.get("imageUrl"),
-        )
+            async with extraction_sem:
+                extracted = await asyncio.to_thread(
+                    extract_article_from_html,
+                    raw_page_html,
+                    url=entry_url,
+                    fallback_title=entry_title,
+                    fallback_html=entry_html,
+                    fallback_hero_image=entry.get("image_url") or entry.get("imageUrl"),
+                )
 
         now_iso = _utc_iso(now)
         ext_id = entry.get("externalId") or entry.get("external_id") or entry_url
@@ -794,6 +821,7 @@ async def _run_sync(
             async with db_lock:
                 manager.completedCount += 1
 
+    run_error: Exception | None = None
     try:
         async with httpx.AsyncClient(
             headers={"User-Agent": USER_AGENT},
@@ -808,24 +836,32 @@ async def _run_sync(
         live_cached = _count_articles_sync(db)
         if live_cached is not None:
             manager.cachedArticleCount = live_cached
+    except Exception as exc:
+        run_error = exc
+        logger.exception("Sync run failed")
     finally:
         manager.status = "idle"
         manager.lastCompletedAt = _utc_iso()
-
-    record_fn = getattr(db, "record_sync_run", None)
-    if callable(record_fn):
-        await _maybe_await(
-            record_fn(
-                kind="deck-refresh",
-                status="completed",
-                started_at=manager.startedAt,
-                completed_at=manager.lastCompletedAt,
-                feeds_total=manager.totalCount,
-                feeds_succeeded=feeds_succeeded,
-                feeds_failed=feeds_failed,
-                articles_added=articles_upserted,
-            )
-        )
+        record_fn = getattr(db, "record_sync_run", None)
+        if callable(record_fn):
+            try:
+                await _maybe_await(
+                    record_fn(
+                        kind="deck-refresh",
+                        status="failed" if run_error is not None else "completed",
+                        started_at=manager.startedAt,
+                        completed_at=manager.lastCompletedAt,
+                        feeds_total=manager.totalCount,
+                        feeds_succeeded=feeds_succeeded,
+                        feeds_failed=feeds_failed,
+                        articles_added=articles_upserted,
+                        notes=str(run_error)[:500] if run_error is not None else None,
+                    )
+                )
+            except Exception:
+                logger.exception("Could not record sync run")
+    if run_error is not None:
+        raise run_error
 
     return {
         **manager.get_status(),
