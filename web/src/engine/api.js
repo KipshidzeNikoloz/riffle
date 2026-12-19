@@ -288,11 +288,12 @@ export async function searchArticles(query, { limit = null, offset = null } = {}
   return requestJson(`/api/search?${params.toString()}`);
 }
 
-export async function searchFeeds(query, limit = 30) {
+export async function searchFeeds(query, limit = 30, offset = 0) {
   const q = String(query || '').trim();
   const params = new URLSearchParams();
   if (q) params.set('q', q);
   params.set('limit', String(limit));
+  if (offset) params.set('offset', String(offset));
   return requestJson(`/api/feeds?${params.toString()}`);
 }
 
@@ -603,6 +604,20 @@ export function putTaste(patch) {
 
 export async function getLiked() {
   return requestJson('/api/liked');
+}
+
+export async function getHistory(limit = 50, offset = 0) {
+  const params = new URLSearchParams();
+  params.set('limit', String(limit));
+  if (offset) params.set('offset', String(offset));
+  return requestJson(`/api/history?${params.toString()}`);
+}
+
+export async function clearHistory() {
+  return requestJson('/api/history', {
+    method: 'DELETE',
+    body: JSON.stringify({})
+  });
 }
 
 export async function getHighlights(articleId = null) {

@@ -896,6 +896,45 @@ button {
   pointer-events: auto;
 }
 
+.card-blog-identity {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  text-align: start;
+  background: transparent;
+  color: inherit;
+  border-radius: 12px;
+  cursor: pointer;
+}
+
+.card-blog-identity:hover .card-blog-title {
+  color: var(--accent);
+  text-decoration: underline;
+  text-decoration-thickness: 1px;
+  text-underline-offset: 2px;
+}
+
+.reader-crumb-blog {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  font: inherit;
+  color: inherit;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--border-subtle);
+  text-underline-offset: 2px;
+}
+
+.reader-crumb-blog:hover {
+  color: var(--accent);
+  text-decoration-color: currentColor;
+}
+
 #card-stage:not([data-slide="0"]) .card-blog-row {
   pointer-events: none;
 }
@@ -1213,12 +1252,26 @@ button {
 }
 
 .segmented-row.saved-view-tabs {
-  grid-template-columns: repeat(4, minmax(0, 1fr));
+  grid-template-columns: repeat(5, minmax(0, 1fr));
 }
 
 .saved-view-tabs .seg-btn {
-  padding: 6px 4px;
-  font-size: 0.74rem;
+  padding: 6px 2px;
+  font-size: 0.72rem;
+}
+
+.saved-clear-history-btn {
+  align-self: flex-start;
+  min-height: 44px;
+  padding: 8px 14px;
+  font-size: 0.82rem;
+}
+
+@media (max-width: 420px) {
+  .saved-view-tabs .seg-btn {
+    font-size: 0.64rem;
+    padding: 6px 1px;
+  }
 }
 
 .continue-progress-track {
@@ -4210,4 +4263,268 @@ button.chrome-scope-meta:focus-visible .chrome-scope-title {
   .hero-headline {
     font-size: 1.5rem;
   }
+}
+
+/* ============================================================
+   BROWSE DIRECTORY, PROFILE MASTHEAD & DOCK READ ACTION
+   ============================================================ */
+.card-dock {
+  grid-template-columns: repeat(4, 1fr);
+}
+
+.dock-read-btn {
+  background: var(--accent);
+  color: var(--accent-ink);
+}
+
+.dock-read-btn:hover {
+  background: var(--accent);
+  color: var(--accent-ink);
+  filter: brightness(1.05);
+}
+
+.browse-pill {
+  width: 44px;
+  min-width: 44px;
+  padding: 0;
+}
+
+.browse-pill .pill-label {
+  display: none;
+}
+
+.browse-panel {
+  max-width: 640px;
+}
+
+.browse-body {
+  gap: 12px;
+}
+
+.browse-count {
+  font-family: var(--font-sans);
+  font-size: 0.76rem;
+  color: var(--ink-secondary);
+  white-space: nowrap;
+}
+
+.browse-topics {
+  flex-wrap: nowrap;
+  overflow-x: auto;
+  padding-bottom: 4px;
+  scrollbar-width: thin;
+}
+
+.browse-topics .topic-chip {
+  flex: 0 0 auto;
+  min-height: 44px;
+  padding: 6px 11px;
+  font-size: 0.8rem;
+}
+
+.browse-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.browse-item {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 12px 0;
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.browse-item:last-child {
+  border-bottom: 0;
+}
+
+.browse-item-top {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+.browse-identity {
+  flex: 1;
+  min-width: 0;
+  min-height: 44px;
+  padding: 2px 4px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  text-align: left;
+  background: transparent;
+  color: inherit;
+  border-radius: 12px;
+  cursor: pointer;
+}
+
+.browse-identity:hover .discovery-item-title,
+.browse-identity:focus-visible .discovery-item-title {
+  color: var(--accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.browse-identity-text {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.browse-item-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.browse-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.browse-read-btn {
+  flex: 0 0 auto;
+  min-height: 44px;
+  padding: 6px 12px;
+  font-size: 0.8rem;
+}
+
+.browse-error {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.search-section-count {
+  margin-left: 4px;
+  font-weight: 600;
+  color: var(--ink-secondary);
+}
+
+.search-more-inline {
+  padding: 8px 4px 0;
+}
+
+.tune-browse-box {
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.tune-browse-box > div {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.creator-profile-body {
+  gap: 12px;
+}
+
+.creator-masthead {
+  border: 1px solid var(--border-subtle);
+  border-radius: 18px;
+  overflow: hidden;
+  background: var(--glass-bg-soft);
+}
+
+.creator-cover {
+  height: 82px;
+  background: linear-gradient(135deg, var(--creator-accent, var(--accent)), var(--bg-elevated));
+}
+
+.creator-masthead-inner {
+  display: flex;
+  align-items: flex-end;
+  gap: 12px;
+  padding: 0 16px;
+  margin-top: -28px;
+  position: relative;
+  min-width: 0;
+}
+
+.creator-masthead .creator-avatar {
+  width: 64px;
+  height: 64px;
+  border-radius: 18px;
+  border: 2px solid var(--bg-card);
+  box-shadow: 0 4px 14px rgba(40, 25, 10, 0.18);
+  font-size: 1.5rem;
+  flex-shrink: 0;
+}
+
+.creator-masthead-inner .creator-identity {
+  padding-bottom: 2px;
+}
+
+.creator-masthead-body {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 16px 16px;
+}
+
+.creator-mute-btn.is-muted {
+  border-color: var(--accent);
+  color: var(--accent);
+  background: var(--accent-soft);
+}
+
+@media (min-width: 720px) {
+  .browse-pill {
+    width: auto;
+    padding: 6px 11px;
+  }
+
+  .browse-pill .pill-label {
+    display: inline;
+  }
+}
+
+@media (max-width: 480px) {
+  .top-brand .brand-name {
+    display: none;
+  }
+}
+
+.top-chrome-actions .chrome-pill {
+  min-width: 44px;
+}
+
+@media (max-width: 480px) {
+  .top-chrome-actions .pill-label {
+    display: none;
+  }
+
+  .top-chrome-actions .chrome-pill {
+    width: 44px;
+    padding: 0;
+  }
+}
+
+@media (max-width: 340px) {
+  .top-brand {
+    display: none;
+  }
+
+  .top-chrome {
+    gap: 2px;
+    padding-left: 4px;
+    padding-right: 4px;
+  }
+}
+
+.sheet-backdrop.search-backdrop .search-panel {
+  max-height: min(82dvh, 760px);
 }

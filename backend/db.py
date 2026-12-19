@@ -803,11 +803,16 @@ class Database:
             return [self._row_to_feed(r, edge_map.get(r["id"], [])) for r in rows]
 
     def search_feeds(
-        self, query: str = "", limit: int = 40, user_id: int | None = None
+        self,
+        query: str = "",
+        limit: int = 40,
+        user_id: int | None = None,
+        offset: int = 0,
     ) -> list[dict[str, Any]]:
         """Return visible feeds matching title, domain, bio, or topics."""
         cleaned = (query or "").strip()
-        limit_val = max(1, min(100, int(limit)))
+        limit_val = max(1, min(500, int(limit)))
+        offset_val = max(0, int(offset))
         params: list[Any] = []
         clauses: list[str] = ["f.status != 'removed'"]
         if user_id is not None:
@@ -833,9 +838,9 @@ class Database:
                 FROM feeds f
                 {where_sql}
                 ORDER BY f.title COLLATE NOCASE ASC
-                LIMIT ?
+                LIMIT ? OFFSET ?
                 """,
-                (*params, limit_val),
+                (*params, limit_val, offset_val),
             ).fetchall()
             edge_map = self._load_blogroll_map(conn)
             output: list[dict[str, Any]] = []

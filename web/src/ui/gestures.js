@@ -420,8 +420,14 @@ export function attachGestures({
 
     if (Math.abs(e.deltaY) >= 24 && Math.abs(e.deltaY) >= Math.abs(e.deltaX)) {
       wheelLocked = true;
-      if (e.deltaY > 0) onNextPost();
-      else onPrevPost();
+      if (e.deltaY > 0) {
+        if (isAtLastSlide()) onNextPost();
+        else onNextSlide();
+      } else if (isAtFirstSlide()) {
+        onPrevPost();
+      } else {
+        onPrevSlide();
+      }
     } else if (Math.abs(e.deltaX) >= 24 && Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
       wheelLocked = true;
       if (e.deltaX > 0) {
@@ -481,17 +487,13 @@ export function attachGestures({
         onPrevSlide();
         break;
       case 'Enter':
-        if (tag !== 'button' && tag !== 'a') {
-          e.preventDefault();
-          onOpenReader();
-        }
+        e.preventDefault();
+        onOpenReader();
         break;
       case ' ':
-        if (tag !== 'button' && tag !== 'a') {
-          e.preventDefault();
-          if (isAtLastSlide()) onNextPost();
-          else onNextSlide();
-        }
+        e.preventDefault();
+        if (isAtLastSlide()) onNextPost();
+        else onNextSlide();
         break;
       case 's':
         e.preventDefault();

@@ -1046,11 +1046,19 @@ async def api_feeds(request: Request) -> JSONResponse:
     user_id = int(request.state.user["id"])
     q = request.query_params.get("q", "").strip()
     try:
-        limit = max(1, min(100, int(request.query_params.get("limit", "40"))))
+        limit = max(1, min(500, int(request.query_params.get("limit", "40"))))
     except ValueError:
         limit = 40
+    try:
+        offset = max(0, int(request.query_params.get("offset", "0")))
+    except ValueError:
+        offset = 0
+    rows = database.search_feeds(
+        q, limit=limit + 1, user_id=user_id, offset=offset
+    )
+    has_more = len(rows) > limit
     return JSONResponse(
-        {"query": q, "feeds": database.search_feeds(q, limit=limit, user_id=user_id)}
+        {"query": q, "feeds": rows[:limit], "hasMore": has_more}
     )
 
 
@@ -2124,6 +2132,7 @@ routes = [
     Route("/saved/highlights", spa_index, methods=["GET"]),
     Route("/saved/liked", spa_index, methods=["GET"]),
     Route("/saved/continue", spa_index, methods=["GET"]),
+    Route("/saved/history", spa_index, methods=["GET"]),
     Mount("/", app=StaticFiles(directory=str(WEB_DIR), html=True), name="web"),
 ]
 
