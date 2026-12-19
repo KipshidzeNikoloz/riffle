@@ -175,6 +175,7 @@ let deck = [];
 let blogRelatedBlogs = [];
 let starterBlogs = [];
 let deckLoading = false;
+let deckError = '';
 let isOffline = false;
 let postIndex = 0;
 let slideIndex = 0;
@@ -1287,6 +1288,7 @@ async function loadActiveDeck({ avoidArticleId = null, restorePostId = null, res
   const targetBlogId = scopedBlogId;
   const token = ++deckLoadToken;
   deckLoading = true;
+  deckError = '';
   renderStream();
 
   try {
@@ -1298,9 +1300,25 @@ async function loadActiveDeck({ avoidArticleId = null, restorePostId = null, res
 
     ingestDeckPayload(data, { avoidArticleId, restorePostId, restoreSlide });
     saveCurrentStreamToCache();
-  } catch {
+  } catch (err) {
     if (token === deckLoadToken) {
-      showToast('Could not load deck — check server connection');
+      const status = Number(err?.status || 0);
+      if (deck.length > 0) {
+        showToast(
+          status
+            ? 'Could not refresh stream — showing the last loaded deck'
+            : 'Could not reach server — showing the last loaded deck'
+        );
+      } else {
+        const offlineNow =
+          !status &&
+          (isOffline || (typeof navigator !== 'undefined' && navigator.onLine === false));
+        deckError = offlineNow
+          ? 'You’re offline and no cached stream is available. Reconnect to load your stream.'
+          : status === 401
+          ? 'Your session expired. Please sign in again.'
+          : 'Could not load your stream from the server. Check the connection and try again.';
+      }
     }
   } finally {
     if (token === deckLoadToken) {
@@ -5510,6 +5528,27 @@ function renderStream() {
     return;
   }
 
+  if (deckError && deck.length === 0) {
+    streamMount.innerHTML = `
+      <div class="stream-shell">
+        ${topChromeHtml}
+        <main id="main-content" class="stage-wrap" tabindex="-1">
+          <div class="stage-card-column">
+            <div class="post-card live-sync-card deck-error-card">
+              <h1 class="live-sync-title">Couldn’t load your stream</h1>
+              <p class="hero-hook">${esc(deckError)}</p>
+              <div style="display: flex; gap: 8px; flex-wrap: wrap;">
+                <button type="button" class="btn-primary" data-action="retry-deck">Try again</button>
+                <button type="button" class="btn-secondary" data-action="open-tune">Open Tune</button>
+              </div>
+            </div>
+          </div>
+        </main>
+      </div>
+    `;
+    return;
+  }
+
   const card = currentCard();
   if (!card) {
     streamMount.innerHTML = `
@@ -8311,6 +8350,9 @@ appEl.addEventListener('click', async (e) => {
       break;
     case 'open-browse':
       openBrowseSheet();
+      break;
+    case 'retry-deck':
+      await loadActiveDeck();
       break;
     case 'close-browse':
       closeActiveModal();

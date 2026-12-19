@@ -1,4 +1,4 @@
-const CACHE_NAME = 'riffle-web-v6';
+const CACHE_NAME = 'riffle-web-v7';
 const MAX_CACHE_ENTRIES = 80;
 const ASSETS = [
   './',
@@ -84,7 +84,32 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Stale-While-Revalidate for same-origin static assets.
+  // App shell code/styles are network-first so a new deploy never mixes a
+  // fresh index with stale modules; offline falls back to the cached copy.
+  if (
+    url.pathname === '/' ||
+    url.pathname === '/index.html' ||
+    url.pathname === '/manifest.webmanifest' ||
+    url.pathname.startsWith('/src/') ||
+    url.pathname.startsWith('/styles/')
+  ) {
+    event.respondWith(
+      (async () => {
+        try {
+          const res = await fetch(event.request);
+          if (isCacheableResponse(res)) {
+            await putBounded(event.request, res.clone());
+          }
+          return res;
+        } catch {
+          return (await caches.match(event.request)) || Response.error();
+        }
+      })()
+    );
+    return;
+  }
+
+  // Stale-While-Revalidate for remaining same-origin static assets (fonts, icons).
   event.respondWith(
     caches.match(event.request).then((cached) => {
       const networkFetch = fetch(event.request)

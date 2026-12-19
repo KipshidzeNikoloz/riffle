@@ -12,6 +12,10 @@ function normalizeKey(key) {
   return key.url;
 }
 
+function cloneCached(value) {
+  return value && typeof value.clone === 'function' ? value.clone() : value;
+}
+
 function makeCache(name) {
   if (!cacheStores.has(name)) cacheStores.set(name, new Map());
   const store = cacheStores.get(name);
@@ -23,7 +27,7 @@ function makeCache(name) {
       for (const url of urls) store.set(normalizeKey(url), { status: 200, body: url });
     },
     async match(key) {
-      return store.get(normalizeKey(key));
+      return cloneCached(store.get(normalizeKey(key)));
     },
     async keys() {
       return Array.from(store.keys()).map((url) => ({ url }));
@@ -52,7 +56,7 @@ const sandbox = {
     async match(key) {
       for (const store of cacheStores.values()) {
         if (store.has(normalizeKey(key))) {
-          return store.get(normalizeKey(key));
+          return cloneCached(store.get(normalizeKey(key)));
         }
       }
       return undefined;
@@ -160,5 +164,33 @@ for (let i = 0; i < 100; i += 1) {
 }
 await new Promise((resolve) => setTimeout(resolve, 0));
 assert.ok(store.size <= 80, `cache grew to ${store.size}`);
+
+// App code assets are network-first, updating the cache and falling back when offline.
+const appAsset = 'https://app.example/src/app.js';
+store.set(appAsset, new Response('stale', { status: 200 }));
+const fresh = await runFetch(
+  { method: 'GET', mode: 'cors', url: appAsset },
+  async () => new Response('fresh', { status: 200 })
+);
+assert.equal(await fresh.text(), 'fresh');
+const cachedFresh = await sandbox.caches.match(appAsset);
+assert.equal(await cachedFresh.text(), 'fresh');
+const offlineFallback = await runFetch(
+  { method: 'GET', mode: 'cors', url: appAsset },
+  async () => {
+    throw new Error('offline');
+  }
+);
+assert.equal(await offlineFallback.text(), 'fresh');
+
+// Non-code static assets keep stale-while-revalidate behavior.
+const fontAsset = 'https://app.example/fonts/newsreader-latin.woff2';
+store.set(fontAsset, new Response('cached-font', { status: 200 }));
+const fontRes = await runFetch(
+  { method: 'GET', mode: 'cors', url: fontAsset },
+  async () => new Response('new-font', { status: 200 })
+);
+assert.equal(await fontRes.text(), 'cached-font');
+await new Promise((resolve) => setTimeout(resolve, 0));
 
 console.log('frontend PWA tests passed');
