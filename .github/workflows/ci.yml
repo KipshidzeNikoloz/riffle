@@ -62,7 +62,9 @@ jobs:
           echo "ready: $ready"
           test -n "$ready"
           curl -fsS http://127.0.0.1:8876/api/health
-          test "$(docker exec riffle-smoke id -u)" = "1000"
+          app_uid=$(docker exec riffle-smoke awk '/^Uid:/{print $2}' /proc/1/status)
+          test "$app_uid" = "1000"
+          test "$(docker exec riffle-smoke stat -c %u /data)" = "1000"
           test "$(docker exec riffle-smoke stat -c %u /app/backend/app.py)" = "0"
 
       - name: Stop container
