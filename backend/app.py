@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
 import json
 import logging
+import math
 import os
 import hmac
 import sqlite3
@@ -919,7 +920,7 @@ async def api_search(request: Request) -> JSONResponse:
     except ValueError:
         limit = 20
     try:
-        offset = max(0, int(request.query_params.get("offset", "0")))
+        offset = max(0, min(500, int(request.query_params.get("offset", "0"))))
     except ValueError:
         offset = 0
     fetched = database.search_articles(q, limit=limit + 1, offset=offset, user_id=user_id)
@@ -1378,11 +1379,14 @@ async def api_put_taste(request: Request) -> JSONResponse:
         taste["selectedTopics"] = topics_out
     if isinstance(patch.get("dials"), dict):
         d = patch["dials"]
-        if "explorationRatio" in d:
+        raw_ratio = d.get("explorationRatio")
+        if raw_ratio is not None and not isinstance(raw_ratio, bool):
             try:
-                taste["dials"]["explorationRatio"] = max(0.1, min(0.5, float(d["explorationRatio"])))
+                ratio = float(raw_ratio)
             except (TypeError, ValueError):
-                pass
+                ratio = None
+            if ratio is not None and math.isfinite(ratio):
+                taste["dials"]["explorationRatio"] = max(0.1, min(0.5, ratio))
         if d.get("lengthPreference") in ("quick", "balanced", "deep"):
             taste["dials"]["lengthPreference"] = d["lengthPreference"]
 

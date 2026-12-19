@@ -143,3 +143,145 @@ def test_search_v2_falls_back_to_like_when_fts_unavailable(tmp_path, monkeypatch
         res = client.get("/api/search", params={"q": "platypus monotreme"})
         assert res.status_code == 200
         assert [item["id"] for item in res.json()["results"]] == ["art-search-like"]
+
+        # Offset is clamped and response items contain summaries, not full article blobs.
+        clamped = client.get("/api/search", params={"q": "platypus", "offset": 999999})
+        assert clamped.status_code == 200
+        assert clamped.json()["offset"] == 500
+        assert clamped.json()["results"] == []
+
+
+def test_search_fts_strips_html_quotes_terms_and_updates_on_rename(tmp_path, monkeypatch):
+    with _client(tmp_path, monkeypatch) as client:
+        _setup_admin(client)
+        database = app_mod.app.state.db
+        feed = database.upsert_feed(
+            {
+                "id": "feed-fts-rename",
+                "title": "Qzxvfeedalpha",
+                "domain": "qzxvalpha.example",
+                "feedUrl": "https://qzxvalpha.example/feed.xml",
+                "siteUrl": "https://qzxvalpha.example",
+                "ownerUserId": 1,
+                "sourceTier": "imported",
+                "topics": ["indie-tech"],
+            }
+        )
+        _article(
+            database,
+            feed["id"],
+            "art-fts-strip",
+            title="Neutral Field Notes",
+            body='Heartbeat word <a href="https://secret.example/hidden" class="blockquote">visibleword</a> not or and.',
+        )
+
+        # HTML tags/attributes are not indexed.
+        with sqlite3.connect(database.db_path) as conn:
+            trigger_sql = dict(
+                conn.execute(
+                    "SELECT name, sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'articles_fts_%'"
+                ).fetchall()
+            )
+        assert {"articles_fts_ai", "articles_fts_au", "articles_fts_ad"} <= set(trigger_sql)
+        for name in ("articles_fts_au", "articles_fts_ad"):
+            assert "OLD.rowid" in trigger_sql[name]
+            assert "OLD.id" not in trigger_sql[name]
+        assert "NEW.rowid" in trigger_sql["articles_fts_ai"]
+        assert "NEW.rowid" in trigger_sql["articles_fts_au"]
+
+        def forbidden_like(*args, **kwargs):
+            raise AssertionError("LIKE fallback should not run after successful FTS query")
+
+        monkeypatch.setattr(database, "_search_articles_like", forbidden_like)
+        assert database.search_articles("blockquote") == []
+        assert database.search_articles("secret.example") == []
+        assert database.search_articles("heartbeat")[0]["id"] == "art-fts-strip"
+        # Uppercase FTS operators are quoted as terms instead of syntax errors.
+        assert database.search_articles("NOT OR AND")[0]["id"] == "art-fts-strip"
+        # Zero-hit FTS queries do not fall through to a LIKE table scan.
+        assert database.search_articles("zznonexistenttoken") == []
+
+        # Feed renames update FTS immediately.
+        assert database.search_articles("Qzxvfeedalpha")[0]["id"] == "art-fts-strip"
+        database.update_feed_metadata(feed["id"], {"title": "Qzxvfeedbeta"})
+        assert database.search_articles("Qzxvfeedbeta")[0]["id"] == "art-fts-strip"
+        assert database.search_articles("Qzxvfeedalpha") == []
+
+        # Updating article body reindexes via the UPDATE trigger.
+        _article(
+            database,
+            feed["id"],
+            "art-fts-strip",
+            title="Neutral Field Notes",
+            body="Replacement xylophone content.",
+        )
+        assert database.search_articles("xylophone")[0]["id"] == "art-fts-strip"
+        assert database.search_articles("heartbeat") == []
+
+
+def test_search_like_fallback_uses_search_text_column(tmp_path, monkeypatch):
+    with _client(tmp_path, monkeypatch) as client:
+        _setup_admin(client)
+        database = app_mod.app.state.db
+        feed = database.get_feeds()[0]
+        _article(
+            database,
+            feed["id"],
+            "art-search-notext",
+            title="Neutral Field Notes",
+            body="Fallback only body sentence.",
+        )
+        with sqlite3.connect(database.db_path) as conn:
+            conn.execute("DROP TABLE articles_fts")
+            conn.commit()
+        assert [item["id"] for item in database.search_articles("fallback sentence")] == [
+            "art-search-notext"
+        ]
+
+
+def test_taste_rejects_nan_and_ranking_guards_bad_weights(tmp_path, monkeypatch):
+    import math
+
+    from backend import ranking
+
+    assert math.isfinite(ranking._clamp(float("nan"), 0.0, 1.0))
+    assert ranking._clamp(float("nan"), -1.0, 2.0) == -1.0
+    state = ranking.default_taste()
+    state["topicWeights"] = {"indie-tech": float("nan")}
+    state["blogWeights"] = {"f1": "not-a-number"}
+    state["dials"]["explorationRatio"] = float("nan")
+    article = {
+        "id": "art-nan",
+        "feedId": "f1",
+        "title": "NaN article",
+        "topics": ["indie-tech"],
+        "wordCount": 200,
+        "estimatedReadMinutes": 2,
+        "qualityScore": float("nan"),
+        "publishedAt": "2026-12-10T00:00:00Z",
+    }
+    blog = {
+        "id": "f1",
+        "title": "Blog",
+        "domain": "f1.example",
+        "topics": ["indie-tech"],
+        "qualityScore": float("nan"),
+        "postsPerWeekAvg": float("nan"),
+    }
+    updated = ranking.apply_event(state, "like", article, blog)
+    assert all(math.isfinite(v) for v in updated["topicWeights"].values())
+    assert all(math.isfinite(v) for v in updated["blogWeights"].values())
+    deck = ranking.compose_deck("for-you", updated, [article], [blog])
+    assert deck["items"]
+    assert math.isfinite(deck["items"][0]["score"])
+
+    with _client(tmp_path, monkeypatch) as client:
+        headers = _setup_admin(client)
+        res = client.put(
+            "/api/taste",
+            content='{"dials":{"explorationRatio":NaN}}',
+            headers=headers,
+        )
+        assert res.status_code == 200
+        assert "NaN" not in res.text
+        assert res.json()["taste"]["dials"]["explorationRatio"] == 0.25

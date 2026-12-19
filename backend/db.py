@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import html
 import json
 import logging
 import re
@@ -370,7 +371,69 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_backfill_runs_one_active
 ON backfill_runs(feed_id) WHERE status IN ('queued', 'running');
 """
 
-SCHEMA_VERSION = 9
+_MIGRATION_10_SQL = """
+DROP TRIGGER IF EXISTS articles_fts_ai;
+DROP TRIGGER IF EXISTS articles_fts_au;
+DROP TRIGGER IF EXISTS articles_fts_ad;
+DROP TRIGGER IF EXISTS feeds_fts_au;
+DROP TABLE IF EXISTS articles_fts;
+ALTER TABLE articles ADD COLUMN search_text TEXT NOT NULL DEFAULT '';
+UPDATE articles SET search_text = riffle_strip_html(reader_html);
+CREATE VIRTUAL TABLE articles_fts USING fts5(
+    title,
+    hook_excerpt,
+    author,
+    blog_title,
+    blog_domain,
+    topics,
+    body,
+    tokenize = 'unicode61'
+);
+INSERT INTO articles_fts (rowid, title, hook_excerpt, author, blog_title, blog_domain, topics, body)
+SELECT
+    a.rowid, COALESCE(a.title, ''), COALESCE(a.hook_excerpt, ''),
+    COALESCE(a.author, ''), COALESCE(f.title, ''), COALESCE(f.domain, ''),
+    COALESCE(a.topics_json, ''), COALESCE(a.search_text, '')
+FROM articles a LEFT JOIN feeds f ON f.id = a.feed_id;
+CREATE TRIGGER articles_fts_ai AFTER INSERT ON articles BEGIN
+    INSERT INTO articles_fts (
+        rowid, title, hook_excerpt, author, blog_title, blog_domain, topics, body
+    )
+    SELECT
+        NEW.rowid, COALESCE(NEW.title, ''), COALESCE(NEW.hook_excerpt, ''),
+        COALESCE(NEW.author, ''), COALESCE(f.title, ''), COALESCE(f.domain, ''),
+        COALESCE(NEW.topics_json, ''), COALESCE(NEW.search_text, '')
+    FROM feeds f WHERE f.id = NEW.feed_id;
+END;
+CREATE TRIGGER articles_fts_ad AFTER DELETE ON articles BEGIN
+    DELETE FROM articles_fts WHERE rowid = OLD.rowid;
+END;
+CREATE TRIGGER articles_fts_au
+AFTER UPDATE OF title, hook_excerpt, author, topics_json, search_text, feed_id ON articles BEGIN
+    DELETE FROM articles_fts WHERE rowid = OLD.rowid;
+    INSERT INTO articles_fts (
+        rowid, title, hook_excerpt, author, blog_title, blog_domain, topics, body
+    )
+    SELECT
+        NEW.rowid, COALESCE(NEW.title, ''), COALESCE(NEW.hook_excerpt, ''),
+        COALESCE(NEW.author, ''), COALESCE(f.title, ''), COALESCE(f.domain, ''),
+        COALESCE(NEW.topics_json, ''), COALESCE(NEW.search_text, '')
+    FROM feeds f WHERE f.id = NEW.feed_id;
+END;
+CREATE TRIGGER feeds_fts_au AFTER UPDATE OF title, domain ON feeds BEGIN
+    UPDATE articles_fts
+    SET blog_title = NEW.title, blog_domain = NEW.domain
+    WHERE rowid IN (SELECT rowid FROM articles WHERE feed_id = NEW.id);
+END;
+CREATE INDEX IF NOT EXISTS idx_articles_feed_published
+ON articles(feed_id, published_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_user_saved_user_saved_article
+ON user_saved_items(user_id, saved_at DESC, article_id ASC);
+CREATE INDEX IF NOT EXISTS idx_highlights_user_created_id
+ON highlights(user_id, created_at DESC, id DESC);
+"""
+
+SCHEMA_VERSION = 10
 
 # Ordered, append-only schema migrations. Each entry runs once and bumps
 # PRAGMA user_version, so existing deployed databases gain new schema safely.
@@ -384,7 +447,16 @@ _MIGRATIONS: tuple[tuple[int, str], ...] = (
     (7, _MIGRATION_7_SQL),
     (8, _MIGRATION_8_SQL),
     (9, _MIGRATION_9_SQL),
+    (10, _MIGRATION_10_SQL),
 )
+
+
+def _strip_html_for_search(raw_html: Any) -> str:
+    if not isinstance(raw_html, str) or not raw_html:
+        return ""
+    text = re.sub(r"<(script|style)\b[^>]*>.*?</\1>", " ", raw_html, flags=re.IGNORECASE | re.DOTALL)
+    text = re.sub(r"<[^>]+>", " ", text)
+    return re.sub(r"\s+", " ", html.unescape(text)).strip()
 
 
 def _utc_now_iso() -> str:
@@ -452,6 +524,10 @@ class Database:
             if version == 8:
                 pre_pragmas = "PRAGMA foreign_keys=OFF;\nPRAGMA legacy_alter_table=ON;\n"
                 post_pragmas = "\nPRAGMA legacy_alter_table=OFF;\nPRAGMA foreign_keys=ON;"
+            if version == 10:
+                conn.create_function(
+                    "riffle_strip_html", 1, _strip_html_for_search, deterministic=True
+                )
             script = (
                 f"{pre_pragmas}BEGIN IMMEDIATE;\n{statement}\n"
                 f"PRAGMA user_version = {int(version)};\nCOMMIT;{post_pragmas}"
@@ -1385,6 +1461,26 @@ class Database:
             result["codePreviewSnippet"] = code_snippet
         return result
 
+    def _row_to_search_summary(self, row: sqlite3.Row) -> dict[str, Any]:
+        result: dict[str, Any] = {
+            "id": row["id"],
+            "feedId": row["feed_id"],
+            "canonicalUrl": row["canonical_url"],
+            "title": row["title"],
+            "author": row["author"],
+            "publishedAt": row["published_at"],
+            "estimatedReadMinutes": row["estimated_read_minutes"],
+            "isEvergreen": bool(row["is_evergreen"]),
+            "topics": _json_loads(row["topics_json"], []),
+            "heroArchetype": row["hero_archetype"],
+            "hookExcerpt": row["hook_excerpt"],
+            "carouselMode": row["carousel_mode"],
+        }
+        hero_img = _json_loads(row["hero_image_json"], None)
+        if hero_img is not None:
+            result["heroImage"] = hero_img
+        return result
+
     def _upsert_article_row(self, conn: sqlite3.Connection, article: dict[str, Any], now: str) -> str:
         feed_id = article.get("feedId") or article.get("feed_id") or ""
         canonical_url = article.get("canonicalUrl") or article.get("canonical_url") or article.get("url") or ""
@@ -1396,19 +1492,35 @@ class Database:
         if existing_row is not None:
             article_id = existing_row["id"]
         else:
-            article_id = article.get("id") or _stable_id("art", f"{feed_id}:{external_id or canonical_url}")
+            candidate = article.get("id") or _stable_id(
+                "art", f"{feed_id}:{external_id or canonical_url}"
+            )
+            id_row = conn.execute(
+                "SELECT feed_id FROM articles WHERE id = ?", (candidate,)
+            ).fetchone()
+            if id_row is not None and str(id_row["feed_id"]) != str(feed_id):
+                candidate = _stable_id(
+                    "art", f"{feed_id}:{canonical_url}:{external_id}"
+                )
+                id_row = conn.execute(
+                    "SELECT feed_id FROM articles WHERE id = ?", (candidate,)
+                ).fetchone()
+                if id_row is not None and str(id_row["feed_id"]) != str(feed_id):
+                    raise ValueError("article_id_conflict")
+            article_id = candidate
         hero_image = article.get("heroImage", article.get("hero_image"))
         code_preview = article.get("codePreviewSnippet", article.get("code_preview"))
-
-        conn.execute(
-            """
+        reader_html = article.get("readerHtml", article.get("reader_html", ""))
+        search_text = _strip_html_for_search(reader_html)
+        sql = """
             INSERT INTO articles (
                 id, feed_id, external_id, canonical_url, title, author,
                 published_at, ingested_at, word_count, estimated_read_minutes,
                 is_evergreen, language, topics_json, hero_archetype,
                 hero_image_json, code_preview_json, hook_excerpt, carousel_mode,
-                quality_score, blocks_json, slides_json, reader_html, outbound_urls_json
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                quality_score, blocks_json, slides_json, reader_html, search_text,
+                outbound_urls_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
                 external_id = excluded.external_id,
                 canonical_url = excluded.canonical_url,
@@ -1429,35 +1541,54 @@ class Database:
                 blocks_json = excluded.blocks_json,
                 slides_json = excluded.slides_json,
                 reader_html = excluded.reader_html,
+                search_text = excluded.search_text,
                 outbound_urls_json = excluded.outbound_urls_json
-            """,
-            (
-                article_id,
-                feed_id,
-                external_id,
-                canonical_url,
-                article.get("title", ""),
-                article.get("author", ""),
-                article.get("publishedAt") or article.get("published_at") or now,
-                article.get("ingestedAt") or article.get("ingested_at") or now,
-                int(article.get("wordCount", article.get("word_count", 0))),
-                int(article.get("estimatedReadMinutes", article.get("estimated_read_minutes", 1))),
-                1 if article.get("isEvergreen", article.get("is_evergreen", False)) else 0,
-                article.get("language", "en"),
-                json.dumps(article.get("topics", [])),
-                article.get("heroArchetype", article.get("hero_archetype", "typographic-poster")),
-                json.dumps(hero_image) if hero_image is not None else None,
-                json.dumps(code_preview) if code_preview is not None else None,
-                article.get("hookExcerpt", article.get("hook_excerpt", "")),
-                article.get("carouselMode", article.get("carousel_mode", "complete")),
-                float(article.get("qualityScore", article.get("quality_score", 0.85))),
-                json.dumps(article.get("blocks", [])),
-                json.dumps(article.get("slides", [])),
-                article.get("readerHtml", article.get("reader_html", "")),
-                json.dumps(article.get("outboundBlogUrls", article.get("outbound_urls", []))),
-            ),
+        """
+        values = (
+            article_id,
+            feed_id,
+            external_id,
+            canonical_url,
+            article.get("title", ""),
+            article.get("author", ""),
+            article.get("publishedAt") or article.get("published_at") or now,
+            article.get("ingestedAt") or article.get("ingested_at") or now,
+            int(article.get("wordCount", article.get("word_count", 0))),
+            int(article.get("estimatedReadMinutes", article.get("estimated_read_minutes", 1))),
+            1 if article.get("isEvergreen", article.get("is_evergreen", False)) else 0,
+            article.get("language", "en"),
+            json.dumps(article.get("topics", [])),
+            article.get("heroArchetype", article.get("hero_archetype", "typographic-poster")),
+            json.dumps(hero_image) if hero_image is not None else None,
+            json.dumps(code_preview) if code_preview is not None else None,
+            article.get("hookExcerpt", article.get("hook_excerpt", "")),
+            article.get("carouselMode", article.get("carousel_mode", "complete")),
+            float(article.get("qualityScore", article.get("quality_score", 0.85))),
+            json.dumps(article.get("blocks", [])),
+            json.dumps(article.get("slides", [])),
+            reader_html,
+            search_text,
+            json.dumps(article.get("outboundBlogUrls", article.get("outbound_urls", []))),
         )
-        return article_id
+        for _ in range(2):
+            try:
+                conn.execute(sql, values)
+                break
+            except sqlite3.IntegrityError:
+                existing_row = conn.execute(
+                    "SELECT id FROM articles WHERE feed_id = ? AND canonical_url = ?",
+                    (feed_id, canonical_url),
+                ).fetchone()
+                if existing_row is not None and str(existing_row["id"]) != str(article_id):
+                    article_id = existing_row["id"]
+                    values = (article_id, *values[1:])
+                    continue
+                raise
+        actual_row = conn.execute(
+            "SELECT id FROM articles WHERE feed_id = ? AND canonical_url = ?",
+            (feed_id, canonical_url),
+        ).fetchone()
+        return str(actual_row["id"]) if actual_row is not None else str(article_id)
 
     def _search_articles_like(
         self,
@@ -1481,14 +1612,19 @@ class Database:
                 "(a.title LIKE ? ESCAPE '\\' OR a.hook_excerpt LIKE ? ESCAPE '\\' "
                 "OR a.author LIKE ? ESCAPE '\\' OR f.title LIKE ? ESCAPE '\\' "
                 "OR f.domain LIKE ? ESCAPE '\\' OR a.topics_json LIKE ? ESCAPE '\\' "
-                "OR a.reader_html LIKE ? ESCAPE '\\')"
+                "OR a.search_text LIKE ? ESCAPE '\\')"
             )
             params.extend([pattern] * 7)
         params.extend([limit_val, offset_val])
         with self._connect() as conn:
             rows = conn.execute(
                 f"""
-                SELECT a.* FROM articles a
+                SELECT
+                    a.id, a.feed_id, a.canonical_url, a.title, a.author,
+                    a.published_at, a.estimated_read_minutes, a.is_evergreen,
+                    a.topics_json, a.hero_archetype, a.hook_excerpt,
+                    a.carousel_mode, a.hero_image_json
+                FROM articles a
                 JOIN feeds f ON f.id = a.feed_id
                 WHERE {' AND '.join(clauses)}
                 ORDER BY a.published_at DESC
@@ -1496,7 +1632,7 @@ class Database:
                 """,
                 params,
             ).fetchall()
-            return [self._row_to_article(r) for r in rows]
+            return [self._row_to_search_summary(r) for r in rows]
 
     def search_articles(
         self,
@@ -1510,35 +1646,40 @@ class Database:
         if len("".join(raw_query.split())) < 2:
             return []
         limit_val = max(1, min(100, int(limit)))
-        offset_val = max(0, int(offset))
+        offset_val = max(0, min(500, int(offset)))
         tokens = [
             token
             for token in re.findall(r"[^\W_]+", raw_query, flags=re.UNICODE)
             if token
         ]
-        if tokens:
-            match_query = " AND ".join(f"{token}*" for token in tokens[:8])
-            try:
-                with self._connect() as conn:
-                    rows = conn.execute(
-                        """
-                        SELECT a.* FROM articles_fts
-                        JOIN articles a ON a.id = articles_fts.article_id
-                        JOIN feeds f ON f.id = a.feed_id
-                        WHERE articles_fts MATCH ?
-                          AND f.status != 'removed'
-                          AND (? IS NULL OR f.owner_user_id IS NULL OR f.owner_user_id = ?)
-                        ORDER BY bm25(articles_fts), a.published_at DESC
-                        LIMIT ? OFFSET ?
-                        """,
-                        (match_query, user_id, user_id, limit_val, offset_val),
-                    ).fetchall()
-                    if rows:
-                        return [self._row_to_article(r) for r in rows]
-            except sqlite3.OperationalError:
-                pass
-        fallback_tokens = tokens or [raw_query]
-        return self._search_articles_like(fallback_tokens, limit_val, offset_val, user_id)
+        if not tokens:
+            return []
+        match_query = " AND ".join(
+            f'"{token.replace(chr(34), "")}"*' for token in tokens[:8]
+        )
+        try:
+            with self._connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT
+                        a.id, a.feed_id, a.canonical_url, a.title, a.author,
+                        a.published_at, a.estimated_read_minutes, a.is_evergreen,
+                        a.topics_json, a.hero_archetype, a.hook_excerpt,
+                        a.carousel_mode, a.hero_image_json
+                    FROM articles_fts
+                    JOIN articles a ON a.rowid = articles_fts.rowid
+                    JOIN feeds f ON f.id = a.feed_id
+                    WHERE articles_fts MATCH ?
+                      AND f.status != 'removed'
+                      AND (? IS NULL OR f.owner_user_id IS NULL OR f.owner_user_id = ?)
+                    ORDER BY bm25(articles_fts), a.published_at DESC
+                    LIMIT ? OFFSET ?
+                    """,
+                    (match_query, user_id, user_id, limit_val, offset_val),
+                ).fetchall()
+                return [self._row_to_search_summary(r) for r in rows]
+        except sqlite3.OperationalError:
+            return self._search_articles_like(tokens[:8], limit_val, offset_val, user_id)
 
     def get_articles(self, limit: int = 200, user_id: int | None = None) -> list[dict[str, Any]]:
         """Return articles ordered newest-first up to limit, scoped if user_id is set."""
@@ -1799,18 +1940,18 @@ class Database:
     def get_taste(self, user_id: int) -> dict[str, Any]:
         """Return a user's merged taste profile dictionary."""
         with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO user_taste_state (user_id, state_json, updated_at)
+                VALUES (?, ?, ?)
+                """,
+                (int(user_id), json.dumps(DEFAULT_TASTE_STATE), _utc_now_iso()),
+            )
             row = conn.execute(
                 "SELECT state_json FROM user_taste_state WHERE user_id = ?", (int(user_id),)
             ).fetchone()
-            if row is None:
-                now = _utc_now_iso()
-                conn.execute(
-                    "INSERT INTO user_taste_state (user_id, state_json, updated_at) VALUES (?, ?, ?)",
-                    (int(user_id), json.dumps(DEFAULT_TASTE_STATE), now),
-                )
-                return json.loads(json.dumps(DEFAULT_TASTE_STATE))
             merged = json.loads(json.dumps(DEFAULT_TASTE_STATE))
-            stored = _json_loads(row["state_json"], {})
+            stored = _json_loads(row["state_json"], {}) if row is not None else {}
             if isinstance(stored, dict):
                 merged.update(stored)
             return merged
@@ -1818,7 +1959,7 @@ class Database:
     def save_taste(self, user_id: int, taste: dict[str, Any]) -> dict[str, Any]:
         """Persist a user's taste profile dictionary and return it."""
         now = _utc_now_iso()
-        serialized = json.dumps(taste)
+        serialized = json.dumps(taste, allow_nan=False)
         with self._connect() as conn:
             conn.execute(
                 """
