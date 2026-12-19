@@ -2,10 +2,22 @@ services:
   riffle:
     image: ghcr.io/kipshidzenikoloz/riffle:latest
     container_name: riffle
+    init: true
     ports:
       - "${RIFFLE_BIND:-0.0.0.0}:8768:8768"
     volumes:
       - ./data:/data
     environment:
-      - RIFFLE_DATA_DIR=/data
+      RIFFLE_DATA_DIR: /data
+      RIFFLE_SETUP_TOKEN: ${RIFFLE_SETUP_TOKEN:-}
+      RIFFLE_ALLOWED_ORIGINS: ${RIFFLE_ALLOWED_ORIGINS:-}
+      RIFFLE_TRUST_PROXY_HEADERS: ${RIFFLE_TRUST_PROXY_HEADERS:-0}
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    # Optional: only if ./data is already owned by UID/GID 1000:1000 and
+    # you want to skip the root entrypoint chown entirely.
+    # user: "1000:1000"
     restart: unless-stopped

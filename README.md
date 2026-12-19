@@ -69,20 +69,26 @@ docker compose up -d
 # Open http://127.0.0.1:8768
 ```
 
-The example `docker-compose.yml` pulls `ghcr.io/kipshidzenikoloz/riffle:latest`, publishes `8768` on all interfaces by default (set `RIFFLE_BIND=127.0.0.1` for loopback-only or restrict with firewall/Tailscale), mounts the host `./data` bind mount at `/data`, and sets `RIFFLE_DATA_DIR=/data`. Update to the latest published image with:
+The example `docker-compose.yml` pulls `ghcr.io/kipshidzenikoloz/riffle:latest`, publishes `8768` on all interfaces by default (set `RIFFLE_BIND=127.0.0.1` in `.env` for loopback-only or restrict with firewall/Tailscale), mounts the host `./data` bind mount at `/data`, and sets `RIFFLE_DATA_DIR=/data`. Copy `.env.example` to `.env` to configure `RIFFLE_BIND`, `RIFFLE_SETUP_TOKEN`, `RIFFLE_ALLOWED_ORIGINS`, and `RIFFLE_TRUST_PROXY_HEADERS`.
+
+Riffle must be served at the root of its origin (`https://riffle.example.com/`); sub-path hosting (`https://example.com/riffle/`) is not supported. See [docs/deployment.md](docs/deployment.md) for Caddy/nginx reverse-proxy examples, TLS, health checks, backup/restore, and upgrade/rollback guidance.
+
+Back up before upgrading, then pull and recreate:
 
 ```bash
 docker compose pull && docker compose up -d
 ```
 
-To build from source instead, run `docker build -t riffle:local .` and set `image: riffle:local` in the compose file. Published images carry `main`, commit-SHA, and semver tags when tagged. The image includes a healthcheck against `/api/health`; `/api/ready` additionally reports database readiness/schema state.
+Pin a release tag (`vX.Y.Z`) instead of `latest` for deliberate upgrades; `latest` follows `main` after CI succeeds. Before migrating an existing database, Riffle writes a pre-migration backup at `/data/riffle.db.v<old>.bak`. Migrations are forward-only; restore that backup and the previous image version if an upgrade fails.
+
+To build from source instead, run `docker build -t riffle:local .` and set `image: riffle:local` in the compose file. Published images also carry branch, commit-SHA, and semver tags. The image includes a healthcheck against `/api/health`; `/api/ready` additionally reports database readiness/schema state.
 
 ### Backup, Restore & Data Export
 
 SQLite runs in WAL mode, so use SQLite’s online backup API (or stop the container before copying) instead of copying only `riffle.db` while it is live. From the running container (run as the unprivileged `riffle` user so the backup is writable as non-root):
 
 ```bash
-docker compose exec -u riffle riffle python -c "import sqlite3; src=sqlite3.connect('/data/riffle.db'); dst=sqlite3.connect('/data/riffle-backup.db'); src.backup(dst); dst.close(); src.close()"
+docker compose exec -T -u riffle riffle python -c "import sqlite3; src=sqlite3.connect('/data/riffle.db'); dst=sqlite3.connect('/data/riffle-backup.db'); src.backup(dst); dst.close(); src.close()"
 ```
 
 The example compose file uses a host bind mount (`./data:/data`), so the backup file appears at `./data/riffle-backup.db` on the host and survives `docker compose down` (do not use `-v` unless you intend to remove it). Startup chowns the data directory for UID/GID 1000, which can take a moment on large data directories. To restore: stop the service, replace `data/riffle.db` with the backup, delete stale `data/riffle.db-wal` and `data/riffle.db-shm` files, then start the service again.
@@ -125,6 +131,7 @@ node tests/test_frontend_pwa.mjs
 | [02-ui-and-ux-spec.md](docs/02-ui-and-ux-spec.md) | Full UI/UX blueprint combining the **Hero Card** and **Horizontal Carousel**, full reader mode, gesture/keyboard map, wireframes, calm visual system, onboarding, and Tune drawer. |
 | [03-data-and-app-model.md](docs/03-data-and-app-model.md) | Domain entities, schemas, client/server split, and the RSS-to-Card/Carousel content transformation pipeline. |
 | [04-discovery-and-ranking-engine.md](docs/04-discovery-and-ranking-engine.md) | Cold-start starter packs, transparent scoring math, the 10-card Deck Composer, the Blogroll Discovery Graph, and anti-firehose safeguards. |
+| [deployment.md](docs/deployment.md) | Docker env vars, reverse-proxy/TLS examples, root-origin hosting, health checks, backups, and upgrade/rollback notes. |
 
 ## License
 
