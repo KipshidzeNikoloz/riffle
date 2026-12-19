@@ -447,15 +447,25 @@ export function attachGestures({
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.target?.closest?.('[data-slide-rail]')) return;
 
-    const interactiveTarget = e.target?.closest?.(
-      'input, textarea, select, button, a, summary, [contenteditable=""], [contenteditable="true"]'
+    const textEntryTarget = e.target?.closest?.(
+      'input, textarea, select, [contenteditable=""], [contenteditable="true"], [role="textbox"]'
     );
-    if (interactiveTarget || e.target?.isContentEditable) {
+    if (textEntryTarget || e.target?.isContentEditable) {
       if (e.key === 'Escape' && isModalOpen()) {
         e.preventDefault();
         onCloseModal();
       }
       return;
+    }
+    const controlTarget = e.target?.closest?.('button, a, summary');
+    if (controlTarget) {
+      if (e.key === 'Escape' && isModalOpen()) {
+        e.preventDefault();
+        onCloseModal();
+        return;
+      }
+      // Let native controls keep Enter/Space activation while stream keys still work.
+      if (e.key === 'Enter' || e.key === ' ') return;
     }
 
     if (e.key === 'Escape') {
