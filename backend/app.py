@@ -711,6 +711,7 @@ async def api_auth_status(request: Request) -> JSONResponse:
     return JSONResponse(
         {
             "needsSetup": database.count_users() == 0,
+            "setupTokenRequired": bool(os.environ.get(_SETUP_TOKEN_ENV, "").strip()),
             "authenticated": bool(user),
             "user": user,
         }
@@ -910,12 +911,25 @@ async def api_users_delete(request: Request) -> JSONResponse:
     return JSONResponse({"ok": True})
 
 
+def _sanitize_taste_feed_ids(taste: dict[str, Any], feeds: list[dict[str, Any]]) -> dict[str, Any]:
+    visible = {f["id"] for f in feeds if isinstance(f, dict) and f.get("id")}
+    cleaned = dict(taste)
+    for key in ("followedFeedIds", "mutedFeedIds"):
+        raw = cleaned.get(key)
+        if isinstance(raw, list):
+            cleaned[key] = [
+                fid for fid in raw if isinstance(fid, str) and fid in visible
+            ]
+    return cleaned
+
+
 async def api_bootstrap(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
     sync_mgr: worker.SyncManager = request.app.state.sync_manager
     user_id = int(request.state.user["id"])
     taste = _merged_taste(database, user_id)
     feeds = database.get_feeds(user_id=user_id)
+    taste = _sanitize_taste_feed_ids(taste, feeds)
     article_count = database.count_articles(user_id=user_id)
     article_feed_ids = database.get_feed_ids_with_articles(user_id=user_id)
     ordered_feeds = sorted(feeds, key=lambda f: f["id"] not in article_feed_ids)
@@ -975,6 +989,7 @@ async def api_deck(request: Request) -> JSONResponse:
     user_id = int(request.state.user["id"])
     taste = _merged_taste(database, user_id)
     feeds = database.get_feeds(user_id=user_id)
+    taste = _sanitize_taste_feed_ids(taste, feeds)
     if mode == "blog":
         try:
             cursor = _decode_archive_cursor(request.query_params.get("cursor"))
@@ -1170,6 +1185,8 @@ async def api_feed_create(request: Request) -> JSONResponse:
     ok, probe_error = await _probe_feed_url(feed_url)
     if not ok:
         return JSONResponse({"error": probe_error}, status_code=400)
+    if database.feed_url_exists(feed_url, user_id=user_id):
+        return JSONResponse({"error": "Feed already exists"}, status_code=409)
 
     parsed_feed = urlparse(feed_url)
     if not site_url:
@@ -1262,6 +1279,7 @@ async def api_feed_delete(request: Request) -> JSONResponse:
     if feed.get("ownerUserId") is None or int(feed["ownerUserId"]) != user_id:
         return JSONResponse({"error": "Only your imported feeds can be removed"}, status_code=403)
     database.update_feed_metadata(feed_id, {"status": "removed"})
+    database.fail_active_backfill_runs(feed_id, "Feed removed")
 
     def remove_imported(conn: sqlite3.Connection, stored: dict[str, Any]) -> dict[str, Any]:
         taste = _taste_in_conn(conn, user_id, stored)
@@ -1465,6 +1483,21 @@ async def api_events(request: Request) -> JSONResponse:
     user_id = int(request.state.user["id"])
     feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)}
     now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    requested_article_ids = [
+        ev.get("articleId")
+        for ev in events
+        if isinstance(ev, dict) and isinstance(ev.get("articleId"), str)
+    ]
+    article_refs = (
+        {
+            a["id"]: a
+            for a in database.get_article_event_refs(
+                requested_article_ids, user_id=user_id
+            )
+        }
+        if requested_article_ids
+        else {}
+    )
     actions: list[
         tuple[str, dict[str, Any] | None, dict[str, Any] | None, str]
     ] = []
@@ -1479,12 +1512,10 @@ async def api_events(request: Request) -> JSONResponse:
         feed_id = ev.get("feedId") if isinstance(ev.get("feedId"), str) else None
         article = None
         if article_id:
-            candidate = database.get_article(article_id)
-            if candidate:
-                candidate_feed = database.get_feed(candidate["feedId"])
-                if _feed_visible_to_user(candidate_feed, user_id):
-                    article = candidate
-                    feed_id = candidate["feedId"]
+            candidate = article_refs.get(article_id)
+            if candidate and feeds_by_id.get(candidate["feedId"]):
+                article = candidate
+                feed_id = candidate["feedId"]
             if article is None:
                 continue
         else:
@@ -1502,7 +1533,9 @@ async def api_events(request: Request) -> JSONResponse:
             if signal in ("save", "unsave") and article is not None:
                 if signal == "save":
                     try:
-                        database._save_article_in_conn(conn, user_id, article["id"], now)
+                        database._save_article_in_conn(
+                            conn, user_id, article["id"], viewed_at
+                        )
                     except ValueError:
                         pass
                 else:
@@ -1523,7 +1556,7 @@ async def api_events(request: Request) -> JSONResponse:
                     opened_at=viewed_at if signal in ("reader-open", "open-original") else None,
                 )
         saved_rows = conn.execute(
-            "SELECT article_id FROM user_saved_items WHERE user_id = ? ORDER BY saved_at DESC",
+            "SELECT article_id FROM user_saved_items WHERE user_id = ? ORDER BY saved_at DESC, article_id ASC",
             (user_id,),
         ).fetchall()
         taste["savedIds"] = [r["article_id"] for r in saved_rows]
@@ -1654,6 +1687,17 @@ async def api_history_clear(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
     user_id = int(request.state.user["id"])
     cleared = database.clear_history(user_id)
+
+    def clear_seen(conn: sqlite3.Connection, stored: dict[str, Any]) -> dict[str, Any]:
+        taste = _taste_in_conn(conn, user_id, stored)
+        taste["seenArticleIds"] = []
+        if isinstance(taste.get("recentFeedAppearances"), dict):
+            taste["recentFeedAppearances"] = {}
+        elif isinstance(taste.get("recentFeedAppearances"), list):
+            taste["recentFeedAppearances"] = []
+        return taste
+
+    database.mutate_taste(user_id, clear_seen)
     return JSONResponse({"ok": True, "cleared": cleared})
 
 
@@ -1678,6 +1722,7 @@ async def api_export(request: Request) -> JSONResponse:
         "taste": taste,
         "saved": database.get_saved_rows(user_id),
         "highlights": database.list_highlights(user_id),
+        "history": database.list_history(user_id, limit=1000),
         "importedFeeds": imported_feeds,
     }
     return JSONResponse(
@@ -1729,13 +1774,26 @@ async def api_saved(request: Request) -> JSONResponse:
         article = article_map.get(saved["articleId"])
         if article is None:
             snapshot = saved.get("snapshot") or {}
+            feed_id = snapshot.get("feedId") or ""
+            snapshot_blog = feeds_by_id.get(feed_id) or {
+                "id": feed_id,
+                "title": snapshot.get("feedTitle") or "Independent Blog",
+                "domain": snapshot.get("feedDomain") or "",
+            }
             article = {
                 "id": saved["articleId"],
+                "feedId": feed_id,
                 "title": snapshot.get("title") or saved["articleId"],
                 "canonicalUrl": snapshot.get("canonicalUrl") or "",
                 "estimatedReadMinutes": snapshot.get("estimatedReadMinutes") or 3,
                 "hookExcerpt": snapshot.get("hookExcerpt") or "",
                 "heroImage": snapshot.get("heroImage"),
+                "readerHtml": snapshot.get("readerHtml") or "",
+                "blocks": snapshot.get("blocks") or [],
+                "slides": snapshot.get("slides") or [],
+                "feedTitle": snapshot.get("feedTitle") or snapshot_blog.get("title") or "",
+                "feedDomain": snapshot.get("feedDomain") or snapshot_blog.get("domain") or "",
+                "blog": snapshot_blog,
                 "snapshotOnly": True,
             }
         mins = article.get("estimatedReadMinutes", 3)
@@ -1748,7 +1806,7 @@ async def api_saved(request: Request) -> JSONResponse:
                 {
                     **article,
                     "savedAt": saved.get("savedAt"),
-                    "blog": feeds_by_id.get(article.get("feedId")),
+                    "blog": article.get("blog") or feeds_by_id.get(article.get("feedId")),
                 }
             )
         )

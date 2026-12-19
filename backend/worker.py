@@ -652,7 +652,7 @@ async def _run_sync(
         entry_url = _safe_http_url(
             entry.get("canonicalUrl") or entry.get("url") or entry.get("link")
         )
-        if not entry_url:
+        if not entry_url or not config.is_public_http_url_syntax(entry_url):
             return False
 
         async with db_lock:
@@ -716,6 +716,11 @@ async def _run_sync(
             ],
         }
         async with db_lock:
+            get_feed = getattr(db, "get_feed", None)
+            if callable(get_feed):
+                current_feed = await _maybe_await(get_feed(feed_id))
+                if not current_feed or current_feed.get("status") == "removed":
+                    return False
             if await _has_full_article(db, feed_id, entry_url):
                 return False
             await _upsert_article(db, article_record)

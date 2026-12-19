@@ -168,6 +168,7 @@ def test_auth_atomic_setup_failure_rotation_and_token(tmp_path, monkeypatch):
 
     with TestClient(app_mod.app) as client:
         monkeypatch.setenv("RIFFLE_SETUP_TOKEN", "setup-secret")
+        assert client.get("/api/auth/status").json()["setupTokenRequired"] is True
         assert (
             client.post(
                 "/api/auth/setup",

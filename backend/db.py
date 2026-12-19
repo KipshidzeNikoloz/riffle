@@ -566,6 +566,29 @@ class Database:
                     conn.commit()
                     current = version
                     continue
+                if version == 10 and isinstance(exc, sqlite3.OperationalError) and "fts5" in str(exc).lower():
+                    # SQLite build lacks FTS5: apply the non-FTS parts and rely on LIKE search.
+                    fallback = """
+BEGIN IMMEDIATE;
+DROP TRIGGER IF EXISTS articles_fts_ai;
+DROP TRIGGER IF EXISTS articles_fts_au;
+DROP TRIGGER IF EXISTS articles_fts_ad;
+DROP TRIGGER IF EXISTS feeds_fts_au;
+DROP TABLE IF EXISTS articles_fts;
+ALTER TABLE articles ADD COLUMN search_text TEXT NOT NULL DEFAULT '';
+UPDATE articles SET search_text = riffle_strip_html(reader_html);
+CREATE INDEX IF NOT EXISTS idx_articles_feed_published
+ON articles(feed_id, published_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS idx_user_saved_user_saved_article
+ON user_saved_items(user_id, saved_at DESC, article_id ASC);
+CREATE INDEX IF NOT EXISTS idx_highlights_user_created_id
+ON highlights(user_id, created_at DESC, id DESC);
+PRAGMA user_version = 10;
+COMMIT;
+"""
+                    conn.executescript(fallback)
+                    current = version
+                    continue
                 raise
             current = version
         return current
@@ -1415,6 +1438,19 @@ class Database:
             ).fetchone()
             return int(row[0]) if row else 0
 
+    def fail_active_backfill_runs(self, feed_id: str, error: str = "Feed removed") -> int:
+        now = _utc_now_iso()
+        with self._connect() as conn:
+            cur = conn.execute(
+                """
+                UPDATE backfill_runs
+                SET status = 'failed', error = ?, updated_at = ?, completed_at = ?
+                WHERE feed_id = ? AND status IN ('queued', 'running')
+                """,
+                (error[:500], now, now, feed_id),
+            )
+            return int(cur.rowcount or 0)
+
     def count_articles(self, user_id: int | None = None) -> int:
         """Return total visible non-removed cached articles, optionally scoped to a user."""
         with self._connect() as conn:
@@ -1954,6 +1990,53 @@ class Database:
             rows.sort(key=lambda r: r["published_at"] or "", reverse=True)
             return [self._row_to_article(r) for r in rows]
 
+    def get_article_event_refs(
+        self, ids: list[str], user_id: int | None = None
+    ) -> list[dict[str, Any]]:
+        """Return lightweight article references for event ingestion."""
+        clean: list[str] = []
+        seen: set[str] = set()
+        for raw in ids or []:
+            if isinstance(raw, str) and raw and raw not in seen:
+                seen.add(raw)
+                clean.append(raw)
+        if not clean:
+            return []
+        with self._connect() as conn:
+            rows: list[sqlite3.Row] = []
+            for start in range(0, len(clean), 500):
+                chunk = clean[start:start + 500]
+                placeholders = ", ".join(["?"] * len(chunk))
+                if user_id is None:
+                    rows.extend(
+                        conn.execute(
+                            f"SELECT id, feed_id, topics_json FROM articles WHERE id IN ({placeholders})",
+                            chunk,
+                        ).fetchall()
+                    )
+                else:
+                    rows.extend(
+                        conn.execute(
+                            f"""
+                            SELECT a.id, a.feed_id, a.topics_json
+                            FROM articles a
+                            JOIN feeds f ON f.id = a.feed_id
+                            WHERE a.id IN ({placeholders})
+                              AND f.status != 'removed'
+                              AND (f.owner_user_id IS NULL OR f.owner_user_id = ?)
+                            """,
+                            (*chunk, int(user_id)),
+                        ).fetchall()
+                    )
+            return [
+                {
+                    "id": row["id"],
+                    "feedId": row["feed_id"],
+                    "topics": _json_loads(row["topics_json"], []),
+                }
+                for row in rows
+            ]
+
     def get_articles_by_feed(
         self, feed_id: str, limit: int = 200, user_id: int | None = None
     ) -> list[dict[str, Any]]:
@@ -2172,7 +2255,7 @@ class Database:
                 """
                 SELECT article_id FROM user_saved_items
                 WHERE user_id = ?
-                ORDER BY saved_at DESC
+                ORDER BY saved_at DESC, article_id ASC
                 """,
                 (int(user_id),),
             ).fetchall()
@@ -2183,8 +2266,9 @@ class Database:
     ) -> bool:
         row = conn.execute(
             """
-            SELECT a.title, a.canonical_url, a.estimated_read_minutes, a.hook_excerpt,
-                   a.hero_image_json, f.title AS feed_title, f.domain AS feed_domain,
+            SELECT a.feed_id, a.title, a.canonical_url, a.estimated_read_minutes,
+                   a.hook_excerpt, a.hero_image_json, a.reader_html, a.blocks_json,
+                   a.slides_json, f.title AS feed_title, f.domain AS feed_domain,
                    f.owner_user_id AS feed_owner_id, f.status AS feed_status
             FROM articles a
             JOIN feeds f ON f.id = a.feed_id
@@ -2203,11 +2287,15 @@ class Database:
             raise ValueError(f"Article not found: {article_id}")
 
         snapshot = {
+            "feedId": row["feed_id"],
             "title": row["title"],
             "canonicalUrl": row["canonical_url"],
             "estimatedReadMinutes": row["estimated_read_minutes"],
             "hookExcerpt": row["hook_excerpt"],
             "heroImage": _json_loads(row["hero_image_json"], None),
+            "readerHtml": row["reader_html"] or "",
+            "blocks": _json_loads(row["blocks_json"], []),
+            "slides": _json_loads(row["slides_json"], []),
             "feedTitle": row["feed_title"],
             "feedDomain": row["feed_domain"],
         }
