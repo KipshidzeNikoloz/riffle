@@ -83,6 +83,10 @@ def _normalize_origin(raw: str) -> str | None:
         return None
     if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
         return None
+    if parsed.path not in ("", "/") or parsed.query or parsed.fragment:
+        return None
+    if parsed.username or parsed.password:
+        return None
     return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
 
 
@@ -172,15 +176,15 @@ class ApiGuardMiddleware:
 
         if "sec-fetch-site" in headers:
             sec_fetch_site = headers["sec-fetch-site"].strip().lower()
-            if sec_fetch_site not in ("same-origin", "same-site", "none"):
+            if sec_fetch_site != "same-origin":
                 await _send_json_error(send, 403, "Cross-site request blocked")
                 return
         origin = headers.get("origin")
-        if origin is not None and not _origin_is_allowed(scope, headers, origin):
-            await _send_json_error(send, 403, "Origin not allowed")
+        if origin is None or not origin.strip():
+            await _send_json_error(send, 403, "Origin header required")
             return
-        if origin is None and not headers.get("sec-fetch-site", "").strip():
-            await _send_json_error(send, 403, "Origin or Sec-Fetch-Site required")
+        if not _origin_is_allowed(scope, headers, origin):
+            await _send_json_error(send, 403, "Origin not allowed")
             return
 
         max_bytes = _MAX_OPML_IMPORT_BODY_BYTES if path == "/api/opml/import" else _MAX_JSON_BODY_BYTES
@@ -307,8 +311,23 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-def _login_rate_key(request: Request, username: str) -> str:
-    return f"{_client_ip(request)}:{username[:64]}"
+def _auth_rate_keys(request: Request, username: str) -> tuple[str, str, str]:
+    client_ip = _client_ip(request)[:64]
+    normalized = username[:64]
+    return (
+        f"{client_ip}:{normalized}",
+        f"ip:{client_ip}",
+        f"user:{normalized}",
+    )
+
+
+_LOGIN_CREDENTIAL_MAX_ATTEMPTS = 5
+_LOGIN_IP_MAX_ATTEMPTS = 20
+_LOGIN_USER_MAX_ATTEMPTS = 25
+
+
+def _auth_rate_limited(database: db_mod.Database, keys: tuple[str, ...]) -> bool:
+    return any(database.auth_lock_until(key) for key in keys)
 
 
 async def _json_object(request: Request) -> dict[str, Any] | None:
@@ -558,6 +577,13 @@ async def _periodic_sync_loop(app: Starlette, interval_seconds: int = 1800) -> N
     while True:
         await asyncio.sleep(interval_seconds)
         try:
+            database = getattr(app.state, "db", None)
+            if database is not None:
+                database.cleanup_expired_sessions()
+                database.cleanup_auth_attempts()
+        except Exception:
+            logger.exception("Periodic cleanup failed")
+        try:
             task = _start_sync_task(app)
             await task
         except asyncio.CancelledError:
@@ -572,6 +598,8 @@ async def lifespan(app: Starlette):
     database = db_mod.Database()
     database.init_and_seed()
     database.recover_interrupted_backfill_runs()
+    database.cleanup_expired_sessions()
+    database.cleanup_auth_attempts()
     sync_mgr = worker.SyncManager(database)
     app.state.db = database
     app.state.sync_manager = sync_mgr
@@ -640,6 +668,14 @@ async def api_auth_status(request: Request) -> JSONResponse:
     )
 
 
+def _optional_display_name(raw: Any) -> str | None:
+    if raw is None:
+        return ""
+    if not isinstance(raw, str):
+        return None
+    return raw.strip()[:80]
+
+
 async def api_auth_setup(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
     if database.count_users() > 0:
@@ -664,7 +700,9 @@ async def api_auth_setup(request: Request) -> JSONResponse:
             {"error": f"Password must be {auth_mod.MIN_PASSWORD_LENGTH}-{auth_mod.MAX_PASSWORD_LENGTH} characters."},
             status_code=400,
         )
-    display_name = str(payload.get("displayName") or "").strip()[:80]
+    display_name = _optional_display_name(payload.get("displayName"))
+    if display_name is None:
+        return JSONResponse({"error": "displayName must be a string"}, status_code=400)
     password_hash = await asyncio.to_thread(auth_mod.hash_password, password)
     user = database.create_first_admin(
         username,
@@ -690,16 +728,18 @@ async def api_auth_login(request: Request) -> JSONResponse:
     password = payload.get("password")
     if username is None or not isinstance(password, str) or not password:
         return JSONResponse({"error": "Invalid username or password"}, status_code=401)
-    rate_key = _login_rate_key(request, username)
-    if database.auth_lock_until(rate_key):
+    auth_keys = _auth_rate_keys(request, username)
+    if _auth_rate_limited(database, auth_keys):
         return JSONResponse({"error": "Too many attempts. Try again later."}, status_code=429)
     user_row = database.get_user_by_username(username, include_hash=True)
     stored_hash = user_row.get("passwordHash") if user_row else _DUMMY_PASSWORD_HASH
     verified = await asyncio.to_thread(auth_mod.verify_password, password, stored_hash)
     if not user_row or not verified:
-        database.record_auth_failure(rate_key)
+        database.record_auth_failure(auth_keys[0], max_attempts=_LOGIN_CREDENTIAL_MAX_ATTEMPTS)
+        database.record_auth_failure(auth_keys[1], max_attempts=_LOGIN_IP_MAX_ATTEMPTS)
+        database.record_auth_failure(auth_keys[2], max_attempts=_LOGIN_USER_MAX_ATTEMPTS)
         return JSONResponse({"error": "Invalid username or password"}, status_code=401)
-    database.clear_auth_attempts(rate_key)
+    database.clear_auth_attempts(auth_keys[0])
     user = database.get_user(user_row["id"])
     response = JSONResponse({"user": user})
     _issue_session(database, user["id"], request, response)
@@ -722,6 +762,9 @@ async def api_auth_password(request: Request) -> JSONResponse:
     payload = await _json_object(request)
     if payload is None:
         return JSONResponse({"error": "JSON body must be an object"}, status_code=400)
+    password_rate_key = f"password:{int(user['id'])}"
+    if database.auth_lock_until(password_rate_key):
+        return JSONResponse({"error": "Too many password attempts. Try again later."}, status_code=429)
     current_password = payload.get("currentPassword")
     new_password = payload.get("newPassword")
     row = database.get_user_by_username(user["username"], include_hash=True)
@@ -731,12 +774,14 @@ async def api_auth_password(request: Request) -> JSONResponse:
         else False
     )
     if not row or not verified:
+        database.record_auth_failure(password_rate_key, max_attempts=5)
         return JSONResponse({"error": "Current password is incorrect"}, status_code=403)
     if not auth_mod.validate_password(new_password):
         return JSONResponse(
             {"error": f"Password must be {auth_mod.MIN_PASSWORD_LENGTH}-{auth_mod.MAX_PASSWORD_LENGTH} characters."},
             status_code=400,
         )
+    database.clear_auth_attempts(password_rate_key)
     new_hash = await asyncio.to_thread(auth_mod.hash_password, new_password)
     database.update_user_password(user["id"], new_hash)
     database.delete_user_sessions(user["id"])
@@ -782,14 +827,18 @@ async def api_users_create(request: Request) -> JSONResponse:
             {"error": f"Password must be {auth_mod.MIN_PASSWORD_LENGTH}-{auth_mod.MAX_PASSWORD_LENGTH} characters."},
             status_code=400,
         )
-    display_name = str(payload.get("displayName") or "").strip()[:80]
+    if "isAdmin" in payload and not isinstance(payload.get("isAdmin"), bool):
+        return JSONResponse({"error": "isAdmin must be a boolean"}, status_code=400)
+    display_name = _optional_display_name(payload.get("displayName"))
+    if display_name is None:
+        return JSONResponse({"error": "displayName must be a string"}, status_code=400)
     password_hash = await asyncio.to_thread(auth_mod.hash_password, password)
     try:
         created = database.create_user(
             username,
             password_hash,
             display_name=display_name,
-            is_admin=bool(payload.get("isAdmin")),
+            is_admin=payload.get("isAdmin") is True,
         )
     except ValueError:
         return JSONResponse({"error": "Username already exists"}, status_code=409)
