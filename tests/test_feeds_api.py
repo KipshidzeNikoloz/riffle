@@ -67,6 +67,16 @@ def test_feeds_directory_creator_profile_and_archive_pagination(tmp_path, monkey
         topic_matches = client.get(f"/api/feeds?q={topic}").json()["feeds"]
         assert any(f["id"] == feed["id"] for f in topic_matches)
 
+        # Directory is paginatable past 100 feeds (full curated catalog).
+        all_feeds = client.get("/api/feeds?limit=500").json()
+        assert len(all_feeds["feeds"]) > 100
+        assert all_feeds["hasMore"] is False
+        page1 = client.get("/api/feeds?limit=10&offset=0").json()
+        page2 = client.get("/api/feeds?limit=10&offset=10").json()
+        assert len(page1["feeds"]) == 10 and page1["hasMore"] is True
+        assert len(page2["feeds"]) == 10
+        assert {f["id"] for f in page1["feeds"]}.isdisjoint({f["id"] for f in page2["feeds"]})
+
         # Creator profile returns metadata plus related blogs from the blogroll.
         seeded_with_blogroll = next(
             (f for f in database.get_feeds() if f.get("blogrollIds")),
