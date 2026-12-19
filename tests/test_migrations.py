@@ -185,9 +185,11 @@ def test_failed_migration_rolls_back_and_retries_with_backup(tmp_path, monkeypat
     assert database.get_feed("feed-rollback")["title"] == "Rollback Blog"
 
 
-def test_migration_9_recovers_active_backfill_rows(tmp_path):
+def test_migration_9_recovers_active_backfill_rows(tmp_path, monkeypatch):
     db_path = tmp_path / "backfill-migration.db"
     database = db_mod.Database(db_path)
+    real_migrations = db_mod._MIGRATIONS
+    monkeypatch.setattr(db_mod, "_MIGRATIONS", real_migrations[:8])
     database.init_and_seed(tmp_path / "missing-seed.json")
     feed = database.upsert_feed(
         {
@@ -200,7 +202,6 @@ def test_migration_9_recovers_active_backfill_rows(tmp_path):
         }
     )
     with database._connect() as conn:
-        conn.execute("DROP INDEX IF EXISTS idx_backfill_runs_one_active")
         conn.execute(
             """
             INSERT INTO backfill_runs (
@@ -210,8 +211,8 @@ def test_migration_9_recovers_active_backfill_rows(tmp_path):
             """,
             (feed["id"], "https://bf.example/sitemap.xml", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"),
         )
-        conn.execute("PRAGMA user_version = 8")
-    # Re-open: init_and_seed runs migration 9 because user_version was forced back to 8.
+    assert database.get_schema_version() == 8
+    monkeypatch.setattr(db_mod, "_MIGRATIONS", real_migrations)
     database.init_and_seed(tmp_path / "missing-seed.json")
     assert database.get_schema_version() == db_mod.SCHEMA_VERSION
     runs = database.list_backfill_runs(feed["id"])
