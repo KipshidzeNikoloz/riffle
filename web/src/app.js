@@ -3612,8 +3612,14 @@ async function refreshLikedShelf() {
     const items = Array.isArray(data) ? data : data?.items || [];
     items.forEach((item) => registerArticle(item));
     likedItemsList = items;
-  } catch {
-    likedError = 'Could not load liked articles. Try again when online.';
+  } catch (err) {
+    const fallback = state.likedIds.map((id) => articleById.get(id)).filter(Boolean);
+    if (fallback.length > 0 || !err?.status || err.status >= 500) {
+      likedItemsList = fallback;
+      likedError = '';
+    } else {
+      likedError = 'Could not load liked articles. Try again when online.';
+    }
   } finally {
     likedLoading = false;
     if (savedShelfOpen && savedView === 'liked') {
@@ -5481,7 +5487,24 @@ function currentReaderSelectionInfo() {
       suffix = normalizeHighlightText(post.toString()).slice(0, 120);
     } catch {}
   }
-  return { articleId: readerState.articleId, quote, prefix, suffix };
+  let blockId = '';
+  const article = articleById.get(readerState.articleId);
+  const blocks = Array.isArray(article?.blocks) ? article.blocks : [];
+  if (blocks.length > 0) {
+    const selectedBlockText = blockEl === articleEl ? '' : normalizeHighlightText(blockEl.textContent || '');
+    const match =
+      blocks.find(
+        (b) =>
+          b?.blockId &&
+          selectedBlockText &&
+          normalizeHighlightText(b.text || '') === selectedBlockText
+      ) ||
+      blocks.find(
+        (b) => b?.blockId && normalizeHighlightText(b.text || '').includes(quote)
+      );
+    blockId = match?.blockId || '';
+  }
+  return { articleId: readerState.articleId, quote, prefix, suffix, blockId };
 }
 
 function hideHighlightSelectionBar() {
@@ -5561,37 +5584,56 @@ function pendingToHighlight(item) {
   };
 }
 
-async function flushPendingHighlights() {
-  const queue = loadPendingHighlights();
-  if (queue.length === 0) return { flushed: 0 };
-  let flushed = 0;
-  while (queue.length > 0) {
-    const item = queue[0];
-    try {
-      await createHighlight({
-        articleId: item.articleId,
-        quote: item.quote,
-        prefix: item.prefix || '',
-        suffix: item.suffix || '',
-        note: item.note || '',
-        blockId: item.blockId || ''
-      });
-      queue.shift();
-      savePendingHighlights(queue);
-      flushed += 1;
-    } catch (err) {
-      if (!err?.status || err.status >= 500) break;
-      queue.shift();
-      savePendingHighlights(queue);
+let pendingHighlightsFlush = null;
+
+function flushPendingHighlights() {
+  if (pendingHighlightsFlush) return pendingHighlightsFlush;
+  pendingHighlightsFlush = (async () => {
+    let flushed = 0;
+    while (true) {
+      const queue = loadPendingHighlights();
+      if (queue.length === 0) break;
+      const item = queue[0];
+      try {
+        const res = await createHighlight({
+          articleId: item.articleId,
+          quote: item.quote,
+          prefix: item.prefix || '',
+          suffix: item.suffix || '',
+          note: item.note || '',
+          blockId: item.blockId || ''
+        });
+        const remaining = loadPendingHighlights().filter((entry) => entry.tempId !== item.tempId);
+        savePendingHighlights(remaining);
+        const created = res?.highlight;
+        if (created) {
+          readerHighlights = readerHighlights.map((h) => (h.id === item.tempId ? created : h));
+          savedHighlights = savedHighlights.map((h) => (h.id === item.tempId ? created : h));
+        }
+        flushed += 1;
+      } catch (err) {
+        const retryable =
+          !err?.status || err.status >= 500 || [401, 403, 408, 429].includes(err.status);
+        if (retryable) break;
+        const remaining = loadPendingHighlights().filter((entry) => entry.tempId !== item.tempId);
+        savePendingHighlights(remaining);
+      }
     }
-  }
-  if (flushed > 0) {
-    if (readerState) refreshReaderHighlights(readerState.articleId);
-    showToast(
-      flushed === 1 ? 'Offline highlight synced' : `${flushed} offline highlights synced`
-    );
-  }
-  return { flushed };
+    if (flushed > 0) {
+      if (readerState) {
+        patchReaderHighlights();
+        applyReaderHighlights();
+      }
+      if (savedShelfOpen && savedView === 'highlights') patchSavedResultsAndCount();
+      showToast(
+        flushed === 1 ? 'Offline highlight synced' : `${flushed} offline highlights synced`
+      );
+    }
+    return { flushed };
+  })().finally(() => {
+    pendingHighlightsFlush = null;
+  });
+  return pendingHighlightsFlush;
 }
 
 function markArticleSavedLocally(articleId) {
@@ -5608,11 +5650,12 @@ function markArticleSavedLocally(articleId) {
 }
 
 function renderReaderHighlightsHtml() {
-  if (readerHighlightsError) {
-    return `<p class="reader-highlights-state" role="alert">${esc(readerHighlightsError)}</p>`;
-  }
-  if (!readerHighlights.length) return '';
+  const errorHtml = readerHighlightsError
+    ? `<p class="reader-highlights-state" role="alert">${esc(readerHighlightsError)}</p>`
+    : '';
+  if (!readerHighlights.length) return errorHtml;
   return `
+    ${errorHtml}
     <section class="reader-highlights" aria-label="Your highlights">
       <div class="reader-highlights-head">
         <span>Your highlights</span>
@@ -5680,7 +5723,6 @@ function patchReaderHighlights() {
 function applyReaderHighlights() {
   const articleEl = readerMount.querySelector('.reader-article');
   if (!articleEl) return;
-  // shortcut: re-anchors quotes contained within a single text node; multi-node selections stay listed but unmarked.
   articleEl.querySelectorAll('mark.reader-highlight').forEach((mark) => {
     const parent = mark.parentNode;
     mark.replaceWith(document.createTextNode(mark.textContent || ''));
@@ -5689,34 +5731,114 @@ function applyReaderHighlights() {
   if (!readerHighlights.length) return;
   const skipSelector =
     '.reader-highlights, .reader-highlights-state, .reader-kicker, .reader-byline-row, .reader-footer-nav';
+  const blockSelector =
+    'p, li, blockquote, figcaption, h2, h3, h4, h5, h6, pre, td, th, dt, dd';
+  const article = readerState ? articleById.get(readerState.articleId) : null;
+  const blockTexts = new Map();
+  for (const block of Array.isArray(article?.blocks) ? article.blocks : []) {
+    if (block?.blockId) blockTexts.set(block.blockId, normalizeHighlightText(block.text || ''));
+  }
+
+  const collectText = () => {
+    const walker = document.createTreeWalker(articleEl, NodeFilter.SHOW_TEXT);
+    const entries = [];
+    let full = '';
+    let lastBlock = null;
+    let node;
+    while ((node = walker.nextNode())) {
+      const parent = node.parentElement;
+      if (!parent || !node.nodeValue || parent.closest(skipSelector)) continue;
+      if (parent.closest('mark.reader-highlight')) continue;
+      const blockEl = parent.closest(blockSelector) || articleEl;
+      if (lastBlock && blockEl !== lastBlock && full) full += '\n';
+      lastBlock = blockEl;
+      const start = full.length;
+      full += node.nodeValue;
+      entries.push({ node, blockEl, start, end: full.length });
+    }
+    return { entries, full };
+  };
+
   for (const highlight of readerHighlights) {
     const quote = normalizeHighlightText(highlight.quote);
     if (!quote) continue;
-    const pattern = escapeHighlightRegex(quote).replace(/ /g, '\\s+');
-    const re = new RegExp(pattern);
-    const walker = document.createTreeWalker(articleEl, NodeFilter.SHOW_TEXT, {
-      acceptNode(node) {
-        if (!node.nodeValue || !re.test(node.nodeValue)) return NodeFilter.FILTER_REJECT;
-        const parent = node.parentElement;
-        if (!parent || parent.closest(skipSelector)) return NodeFilter.FILTER_REJECT;
-        return NodeFilter.FILTER_ACCEPT;
+    const words = quote.split(' ').filter(Boolean);
+    if (!words.length) continue;
+    let re;
+    try {
+      re = new RegExp(words.map(escapeHighlightRegex).join('\\s+'), 'g');
+    } catch {
+      continue;
+    }
+    const { entries, full } = collectText();
+    if (!entries.length || !full) continue;
+    const matches = [];
+    let match;
+    while ((match = re.exec(full)) !== null) {
+      if (match[0].length === 0) {
+        re.lastIndex += 1;
+        continue;
       }
-    });
-    const node = walker.nextNode();
-    if (!node) continue;
-    const text = node.nodeValue || '';
-    const match = text.match(re);
-    if (!match || match.index == null) continue;
-    const frag = document.createDocumentFragment();
-    if (match.index > 0) frag.appendChild(document.createTextNode(text.slice(0, match.index)));
-    const mark = document.createElement('mark');
-    mark.className = 'reader-highlight';
-    mark.setAttribute('data-highlight-id', highlight.id);
-    mark.textContent = match[0];
-    frag.appendChild(mark);
-    const after = text.slice(match.index + match[0].length);
-    if (after) frag.appendChild(document.createTextNode(after));
-    node.parentNode?.replaceChild(frag, node);
+      matches.push({ start: match.index, end: match.index + match[0].length });
+      if (matches.length >= 200) break;
+    }
+    if (!matches.length) continue;
+
+    const prefix = normalizeHighlightText(highlight.prefix || '');
+    const suffix = normalizeHighlightText(highlight.suffix || '');
+    const blockText = highlight.blockId ? blockTexts.get(highlight.blockId) || '' : '';
+    let best = null;
+    let bestScore = -1;
+    for (const candidate of matches) {
+      const before = normalizeHighlightText(full.slice(Math.max(0, candidate.start - 200), candidate.start));
+      const after = normalizeHighlightText(full.slice(candidate.end, Math.min(full.length, candidate.end + 200)));
+      let score = 0;
+      if (prefix && before.endsWith(prefix)) score += 3;
+      else if (prefix && before.includes(prefix.slice(-Math.min(prefix.length, 40)))) score += 1;
+      if (suffix && after.startsWith(suffix)) score += 3;
+      else if (suffix && after.includes(suffix.slice(0, Math.min(suffix.length, 40)))) score += 1;
+      if (blockText) {
+        const entry = entries.find((e) => candidate.start >= e.start && candidate.start < e.end);
+        const domBlock = normalizeHighlightText(entry?.blockEl?.textContent || '');
+        if (
+          domBlock &&
+          (domBlock === blockText ||
+            domBlock.includes(blockText.slice(0, 40)) ||
+            blockText.includes(domBlock.slice(0, 40)))
+        ) {
+          score += 2;
+        }
+      }
+      if (score > bestScore) {
+        bestScore = score;
+        best = candidate;
+        if (score >= 8) break;
+      }
+    }
+    if (!best) continue;
+
+    const segments = [];
+    for (const entry of entries) {
+      if (entry.end <= best.start || entry.start >= best.end) continue;
+      const localStart = Math.max(0, best.start - entry.start);
+      const localEnd = Math.min(entry.end - entry.start, best.end - entry.start);
+      if (localEnd > localStart) segments.push({ node: entry.node, localStart, localEnd });
+    }
+    for (let i = segments.length - 1; i >= 0; i -= 1) {
+      const { node, localStart, localEnd } = segments[i];
+      if (!node.parentNode) continue;
+      const text = node.nodeValue || '';
+      if (localStart >= localEnd || localEnd > text.length) continue;
+      if (node.parentElement?.closest('mark.reader-highlight')) continue;
+      let target = node;
+      if (localEnd < text.length) target.splitText(localEnd);
+      if (localStart > 0) target = target.splitText(localStart);
+      const mark = document.createElement('mark');
+      mark.className = 'reader-highlight';
+      mark.setAttribute('data-highlight-id', highlight.id);
+      target.parentNode?.replaceChild(mark, target);
+      mark.appendChild(target);
+    }
   }
 }
 
@@ -5733,7 +5855,10 @@ async function refreshReaderHighlights(articleId) {
     readerHighlights = [...pending, ...(Array.isArray(items) ? items : [])];
   } catch {
     if (token !== readerHighlightsToken || readerState?.articleId !== articleId) return;
-    readerHighlightsError = 'Highlights could not load.';
+    readerHighlights = loadPendingHighlights()
+      .filter((item) => item.articleId === articleId)
+      .map(pendingToHighlight);
+    readerHighlightsError = 'Highlights could not load. Offline highlights are still shown below.';
   }
   if (token !== readerHighlightsToken || readerState?.articleId !== articleId) return;
   patchReaderHighlights();
@@ -7334,7 +7459,8 @@ appEl.addEventListener('click', async (e) => {
           articleId: selection.articleId,
           quote: selection.quote,
           prefix: selection.prefix,
-          suffix: selection.suffix
+          suffix: selection.suffix,
+          blockId: selection.blockId || ''
         });
         const hl = res?.highlight;
         if (readerState?.articleId === selection.articleId && hl) {
@@ -7357,7 +7483,7 @@ appEl.addEventListener('click', async (e) => {
         window.getSelection?.()?.removeAllRanges?.();
         hideHighlightSelectionBar();
       } catch (err) {
-        if (!err?.status && readerState?.articleId === selection.articleId) {
+        if ((!err?.status || err.status >= 500) && readerState?.articleId === selection.articleId) {
           const pending = queuePendingHighlight(selection);
           readerHighlights = [pendingToHighlight(pending), ...readerHighlights];
           markArticleSavedLocally(selection.articleId);
@@ -7400,6 +7526,22 @@ appEl.addEventListener('click', async (e) => {
       const highlightId = trigger.getAttribute('data-highlight-id');
       const input = document.getElementById('reader-note-input');
       if (!highlightId || !(input instanceof HTMLTextAreaElement) || highlightNoteSaving) break;
+      if (highlightId.startsWith('pending-')) {
+        const note = input.value.trim();
+        const pending = loadPendingHighlights().map((item) =>
+          item.tempId === highlightId ? { ...item, note } : item
+        );
+        savePendingHighlights(pending);
+        const patchPending = (item) => (item.id === highlightId ? { ...item, note } : item);
+        readerHighlights = readerHighlights.map(patchPending);
+        savedHighlights = savedHighlights.map(patchPending);
+        readerNoteEditingId = null;
+        patchReaderHighlights();
+        if (savedShelfOpen && savedView === 'highlights') patchSavedResultsAndCount();
+        showToast(note ? 'Note saved offline' : 'Note cleared offline');
+        announce('Highlight note saved offline');
+        break;
+      }
       highlightNoteSaving = true;
       if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
       try {
@@ -7435,8 +7577,10 @@ appEl.addEventListener('click', async (e) => {
         savePendingHighlights(pending);
         if (readerNoteEditingId === highlightId) readerNoteEditingId = null;
         readerHighlights = readerHighlights.filter((item) => item.id !== highlightId);
+        savedHighlights = savedHighlights.filter((item) => item.id !== highlightId);
         patchReaderHighlights();
         applyReaderHighlights();
+        if (savedShelfOpen && savedView === 'highlights') patchSavedResultsAndCount();
         showToast('Queued highlight removed');
         announce('Queued highlight removed');
         break;
@@ -7461,6 +7605,21 @@ appEl.addEventListener('click', async (e) => {
     case 'delete-highlight': {
       const highlightId = trigger.getAttribute('data-highlight-id');
       if (!highlightId) break;
+      if (highlightId.startsWith('pending-')) {
+        const pending = loadPendingHighlights().filter((item) => item.tempId !== highlightId);
+        savePendingHighlights(pending);
+        if (readerNoteEditingId === highlightId) readerNoteEditingId = null;
+        savedHighlights = savedHighlights.filter((item) => item.id !== highlightId);
+        readerHighlights = readerHighlights.filter((item) => item.id !== highlightId);
+        if (savedShelfOpen) patchSavedResultsAndCount();
+        if (readerState) {
+          patchReaderHighlights();
+          applyReaderHighlights();
+        }
+        showToast('Queued highlight removed');
+        announce('Queued highlight removed');
+        break;
+      }
       if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
       try {
         await deleteHighlight(highlightId);

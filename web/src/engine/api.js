@@ -338,91 +338,169 @@ export async function getFeedArticles(feedId, cursor = null, limit = 24) {
 }
 
 const MAX_EVENT_BATCH = 50;
+let pendingEventsFlush = null;
+let offlineTasteFlush = null;
+let tasteWriteChain = Promise.resolve();
 
-export async function flushPendingEvents() {
+function newQueueId(prefix = 'q') {
+  const rand = globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+  return `${prefix}-${rand}`;
+}
+
+function normalizeQueue(key) {
+  const raw = readCache(key, []);
+  if (!Array.isArray(raw)) return [];
+  let changed = false;
+  const items = [];
+  for (const item of raw) {
+    if (!item || typeof item !== 'object') {
+      changed = true;
+      continue;
+    }
+    if (typeof item._queueId !== 'string' || !item._queueId) {
+      changed = true;
+      items.push({ ...item, _queueId: newQueueId() });
+    } else {
+      items.push(item);
+    }
+  }
+  if (changed) writeCache(key, items);
+  return items;
+}
+
+function stripQueueMeta(item) {
+  if (!item || typeof item !== 'object') return item;
+  const { _queueId, ...rest } = item;
+  return rest;
+}
+
+function removeQueuedByKeys(key, keys) {
+  const ids = new Set(keys);
+  if (ids.size === 0) return;
+  const fresh = readCache(key, []);
+  if (!Array.isArray(fresh)) return;
+  writeCache(
+    key,
+    fresh.filter((item) => !(item && typeof item === 'object' && ids.has(item._queueId)))
+  );
+}
+
+function isRetryableQueueError(err) {
+  if (!err?.status) return true;
+  if (err.status >= 500) return true;
+  return err.status === 401 || err.status === 403 || err.status === 408 || err.status === 429;
+}
+
+function isOfflineQueueError(err) {
+  return !err?.status || err.status >= 500;
+}
+
+function mergeTastePatch(base, patch) {
+  const merged = { ...(base || {}), ...(patch || {}) };
+  if (base?.readerPrefs || patch?.readerPrefs) {
+    merged.readerPrefs = { ...(base?.readerPrefs || {}), ...(patch?.readerPrefs || {}) };
+  }
+  if (base?.dials || patch?.dials) {
+    merged.dials = { ...(base?.dials || {}), ...(patch?.dials || {}) };
+  }
+  return merged;
+}
+
+async function doFlushPendingEvents() {
   let flushed = 0;
   let guard = 0;
   while (guard < 1000) {
     guard += 1;
-    const queue = readCache(CACHE_KEYS.pendingEvents, []);
-    if (!Array.isArray(queue) || queue.length === 0) return { ok: true, flushed };
+    const queue = normalizeQueue(CACHE_KEYS.pendingEvents);
+    if (queue.length === 0) return { ok: true, flushed };
     const batch = queue.slice(0, MAX_EVENT_BATCH);
+    const batchIds = batch.map((item) => item._queueId);
     try {
       await requestJson('/api/events', {
         method: 'POST',
-        body: JSON.stringify({ events: batch })
+        body: JSON.stringify({ events: batch.map(stripQueueMeta) })
       });
-      const fresh = readCache(CACHE_KEYS.pendingEvents, []);
-      writeCache(CACHE_KEYS.pendingEvents, Array.isArray(fresh) ? fresh.slice(batch.length) : []);
+      removeQueuedByKeys(CACHE_KEYS.pendingEvents, batchIds);
       flushed += batch.length;
     } catch (err) {
-      if (isNetworkOrServerFailure(err)) {
-        return { ok: false, offline: true, flushed };
+      if (isRetryableQueueError(err)) {
+        return { ok: false, offline: isOfflineQueueError(err), status: err?.status || 0, flushed };
       }
-      // 4xx: drop the bad queued event(s) instead of poisoning the queue forever
+      // Permanent batch failure: isolate bad entries and drop only those.
       if (batch.length > 1) {
-        let processed = 0;
-        for (const ev of batch) {
+        for (const item of batch) {
           try {
             await requestJson('/api/events', {
               method: 'POST',
-              body: JSON.stringify({ events: [ev] })
+              body: JSON.stringify({ events: [stripQueueMeta(item)] })
             });
+            removeQueuedByKeys(CACHE_KEYS.pendingEvents, [item._queueId]);
             flushed += 1;
-            processed += 1;
           } catch (inner) {
-            if (isNetworkOrServerFailure(inner)) {
-              const fresh = readCache(CACHE_KEYS.pendingEvents, []);
-              writeCache(CACHE_KEYS.pendingEvents, Array.isArray(fresh) ? fresh.slice(processed) : []);
-              return { ok: false, offline: true, flushed };
+            if (isRetryableQueueError(inner)) {
+              return { ok: false, offline: isOfflineQueueError(inner), status: inner?.status || 0, flushed };
             }
-            processed += 1;
+            removeQueuedByKeys(CACHE_KEYS.pendingEvents, [item._queueId]);
           }
         }
-        const fresh = readCache(CACHE_KEYS.pendingEvents, []);
-        writeCache(CACHE_KEYS.pendingEvents, Array.isArray(fresh) ? fresh.slice(processed) : []);
       } else {
-        const fresh = readCache(CACHE_KEYS.pendingEvents, []);
-        writeCache(CACHE_KEYS.pendingEvents, Array.isArray(fresh) ? fresh.slice(1) : []);
+        removeQueuedByKeys(CACHE_KEYS.pendingEvents, batchIds);
       }
     }
   }
   return { ok: true, flushed };
 }
 
+export function flushPendingEvents() {
+  if (pendingEventsFlush) return pendingEventsFlush;
+  pendingEventsFlush = doFlushPendingEvents().finally(() => {
+    pendingEventsFlush = null;
+  });
+  return pendingEventsFlush;
+}
+
 function enqueueOfflineTastePatch(patch) {
-  const queue = readCache(CACHE_KEYS.offlineTaste, []);
-  const next = Array.isArray(queue) ? [...queue, patch] : [patch];
+  const queue = normalizeQueue(CACHE_KEYS.offlineTaste);
+  const entry = { ...patch, _queueId: newQueueId('t') };
+  const next = [...queue, entry];
   writeCache(CACHE_KEYS.offlineTaste, next.slice(-50));
 }
 
-export async function flushOfflineTaste() {
+async function doFlushOfflineTaste() {
   let flushed = 0;
   let guard = 0;
   while (guard < 1000) {
     guard += 1;
-    const queue = readCache(CACHE_KEYS.offlineTaste, []);
-    if (!Array.isArray(queue) || queue.length === 0) return { ok: true, flushed };
-    const patch = queue[0];
+    const queue = normalizeQueue(CACHE_KEYS.offlineTaste);
+    if (queue.length === 0) return { ok: true, flushed };
+    const entry = queue[0];
     try {
       const res = await requestJson('/api/taste', {
         method: 'PUT',
-        body: JSON.stringify(patch)
+        body: JSON.stringify(stripQueueMeta(entry))
       });
       if (res && typeof res === 'object') {
         writeCache(CACHE_KEYS.taste, res.taste || res.profile || res);
       }
-      const fresh = readCache(CACHE_KEYS.offlineTaste, []);
-      writeCache(CACHE_KEYS.offlineTaste, Array.isArray(fresh) ? fresh.slice(1) : []);
+      removeQueuedByKeys(CACHE_KEYS.offlineTaste, [entry._queueId]);
       flushed += 1;
     } catch (err) {
-      if (isNetworkOrServerFailure(err)) return { ok: false, offline: true, flushed };
+      if (isRetryableQueueError(err)) {
+        return { ok: false, offline: isOfflineQueueError(err), status: err?.status || 0, flushed };
+      }
       // 4xx: drop invalid patch rather than retrying forever
-      const fresh = readCache(CACHE_KEYS.offlineTaste, []);
-      writeCache(CACHE_KEYS.offlineTaste, Array.isArray(fresh) ? fresh.slice(1) : []);
+      removeQueuedByKeys(CACHE_KEYS.offlineTaste, [entry._queueId]);
     }
   }
   return { ok: true, flushed };
+}
+
+export function flushOfflineTaste() {
+  if (offlineTasteFlush) return offlineTasteFlush;
+  offlineTasteFlush = doFlushOfflineTaste().finally(() => {
+    offlineTasteFlush = null;
+  });
+  return offlineTasteFlush;
 }
 
 export function hasPendingOfflineChanges() {
@@ -460,8 +538,9 @@ export async function postEvent({ articleId = null, feedId = null, signal, meta 
     return res;
   } catch (err) {
     if (isNetworkOrServerFailure(err)) {
-      const queue = readCache(CACHE_KEYS.pendingEvents, []);
-      const next = Array.isArray(queue) ? [...queue.slice(-99), payload] : [payload];
+      const queue = normalizeQueue(CACHE_KEYS.pendingEvents);
+      const entry = { ...payload, _queueId: newQueueId('e') };
+      const next = [...queue.slice(-99), entry];
       writeCache(CACHE_KEYS.pendingEvents, next);
       return { ok: false, offline: true };
     }
@@ -469,16 +548,17 @@ export async function postEvent({ articleId = null, feedId = null, signal, meta 
   }
 }
 
-export async function putTaste(patch) {
+async function doPutTaste(patch) {
   const cachedTaste = readCache(CACHE_KEYS.taste, {});
-  writeCache(CACHE_KEYS.taste, { ...cachedTaste, ...patch });
+  const mergedLocal = mergeTastePatch(cachedTaste, patch);
+  writeCache(CACHE_KEYS.taste, mergedLocal);
 
   const pendingBefore = readCache(CACHE_KEYS.offlineTaste, []);
   if (Array.isArray(pendingBefore) && pendingBefore.length > 0) {
     // Preserve ordering: queue this patch behind older unsynced patches and replay in order.
     enqueueOfflineTastePatch(patch);
     const flushed = await flushOfflineTaste();
-    return { ...cachedTaste, ...patch, ...(flushed.ok ? {} : { offline: true }) };
+    return { ...mergedLocal, ...(flushed.ok ? {} : { offline: true }) };
   }
 
   try {
@@ -493,10 +573,19 @@ export async function putTaste(patch) {
   } catch (err) {
     if (isNetworkOrServerFailure(err)) {
       enqueueOfflineTastePatch(patch);
-      return { ...cachedTaste, ...patch, offline: true };
+      return { ...mergedLocal, offline: true };
     }
     throw err;
   }
+}
+
+export function putTaste(patch) {
+  const next = tasteWriteChain.then(
+    () => doPutTaste(patch),
+    () => doPutTaste(patch)
+  );
+  tasteWriteChain = next.catch(() => {});
+  return next;
 }
 
 export async function getLiked() {
@@ -509,10 +598,10 @@ export async function getHighlights(articleId = null) {
   return Array.isArray(data) ? data : data?.items || [];
 }
 
-export async function createHighlight({ articleId, quote, prefix = '', suffix = '', note = '' }) {
+export async function createHighlight({ articleId, quote, prefix = '', suffix = '', note = '', blockId = '' }) {
   return requestJson('/api/highlights', {
     method: 'POST',
-    body: JSON.stringify({ articleId, quote, prefix, suffix, note })
+    body: JSON.stringify({ articleId, quote, prefix, suffix, note, blockId })
   });
 }
 
