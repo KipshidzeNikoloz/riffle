@@ -549,6 +549,7 @@ async def _periodic_sync_loop(app: Starlette, interval_seconds: int = 1800) -> N
 async def lifespan(app: Starlette):
     database = db_mod.Database()
     database.init_and_seed()
+    database.recover_interrupted_backfill_runs()
     sync_mgr = worker.SyncManager(database)
     app.state.db = database
     app.state.sync_manager = sync_mgr
@@ -1151,6 +1152,8 @@ async def api_feed_backfill_start(request: Request) -> JSONResponse:
     except backfill_mod.BackfillError as exc:
         return JSONResponse({"error": exc.message}, status_code=exc.status_code)
     max_items = payload.get("maxItems", 20)
+    if isinstance(max_items, bool):
+        return JSONResponse({"error": "maxItems must be an integer"}, status_code=400)
     try:
         max_items = int(max_items)
     except (TypeError, ValueError):
@@ -1159,12 +1162,16 @@ async def api_feed_backfill_start(request: Request) -> JSONResponse:
         return JSONResponse({"error": "maxItems must be 1-50"}, status_code=400)
     if database.count_active_backfill_runs(feed_id) > 0:
         return JSONResponse({"error": "A backfill is already running for this feed"}, status_code=409)
-    run = database.create_backfill_run(feed_id, sitemap_url, max_items)
+    try:
+        run = database.create_backfill_run(feed_id, sitemap_url, max_items)
+    except ValueError:
+        return JSONResponse({"error": "A backfill is already running for this feed"}, status_code=409)
     task = asyncio.create_task(backfill_mod.run_backfill_run(database, run["id"]))
     tasks = getattr(request.app.state, "backfill_tasks", None)
     if not isinstance(tasks, list):
         tasks = []
         request.app.state.backfill_tasks = tasks
+    tasks[:] = [t for t in tasks if t is not None and not t.done()]
     tasks.append(task)
 
     def _done(finished) -> None:

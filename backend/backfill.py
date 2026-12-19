@@ -6,6 +6,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import hashlib
+import logging
 import re
 from typing import Any
 from urllib.parse import urljoin, urlparse
@@ -16,12 +17,20 @@ from lxml import etree
 
 from . import config, extractor
 
+logger = logging.getLogger(__name__)
 MAX_SITEMAP_BYTES = 2 * 1024 * 1024
 MAX_ARTICLE_BYTES = 3 * 1024 * 1024
 MAX_REDIRECTS = 4
 MAX_SITEMAPS = 10
 BACKFILL_TIMEOUT = httpx.Timeout(12.0, connect=5.0)
 _LASTMOD_RE = re.compile(r"^\d{4}-\d{2}-\d{2}(?:[T ].*)?$")
+
+
+def _try_urljoin(base: str, ref: str) -> str | None:
+    try:
+        return urljoin(base, ref)
+    except ValueError:
+        return None
 
 
 @dataclass
@@ -91,11 +100,17 @@ async def _fetch(
     max_bytes: int,
     *,
     optional: bool = False,
+    feed: dict[str, Any] | None = None,
 ) -> bytes | None:
+    def _validate_host(target: str) -> None:
+        if feed is not None:
+            validate_sitemap_url(feed, target)
+
     if not await _allowed(url):
         if optional:
             return None
         raise BackfillError(400, "URL is not allowed")
+    _validate_host(url)
     current = url.strip()
     for _ in range(MAX_REDIRECTS + 1):
         async with client.stream("GET", current) as response:
@@ -104,9 +119,12 @@ async def _fetch(
                 location = response.headers.get("location")
                 if not location:
                     raise BackfillError(502, "Redirect missing Location header")
-                next_url = urljoin(current, location)
+                next_url = _try_urljoin(current, location)
+                if next_url is None:
+                    raise BackfillError(502, "Invalid redirect target")
                 if not await _allowed(next_url):
                     raise BackfillError(400, "Redirect target is not allowed")
+                _validate_host(next_url)
                 current = next_url
                 continue
             if optional and status in (401, 403, 404, 410):
@@ -194,7 +212,7 @@ async def run_backfill_run(
     run_id: int,
     *,
     transport: httpx.AsyncBaseTransport | None = None,
-    delay_seconds: float = 0.0,
+    delay_seconds: float = 1.0,
 ) -> dict[str, Any] | None:
     run = database.get_backfill_run(run_id)
     if run is None:
@@ -223,12 +241,25 @@ async def run_backfill_run(
             parsed_source = urlparse(source_url)
             robots_url = f"{parsed_source.scheme}://{parsed_source.netloc}/robots.txt"
             robots_text = ""
-            try:
-                robots_bytes = await _fetch(client, robots_url, MAX_SITEMAP_BYTES, optional=True)
-                if robots_bytes:
-                    robots_text = robots_bytes.decode("utf-8", errors="replace")
-            except BackfillError:
-                robots_text = ""
+            robots_parser: RobotFileParser | None = None
+            robots_bytes = await _fetch(
+                client, robots_url, MAX_SITEMAP_BYTES, optional=True, feed=feed
+            )
+            if robots_bytes:
+                robots_text = robots_bytes.decode("utf-8", errors="replace")
+                robots_parser = RobotFileParser()
+                robots_parser.parse(robots_text.splitlines())
+
+            effective_delay = max(0.0, float(delay_seconds or 0.0))
+            if robots_parser is not None:
+                try:
+                    crawl = robots_parser.crawl_delay(config.USER_AGENT)
+                    if crawl is None:
+                        crawl = robots_parser.crawl_delay("Riffle")
+                    if crawl is not None:
+                        effective_delay = max(effective_delay, min(10.0, float(crawl)))
+                except Exception:
+                    pass
 
             queue = [source_url]
             seen_sitemaps: set[str] = set()
@@ -241,12 +272,14 @@ async def run_backfill_run(
                 seen_sitemaps.add(sitemap_url)
                 if not await _allowed(sitemap_url):
                     raise BackfillError(400, "Sitemap URL is not allowed")
-                data = await _fetch(client, sitemap_url, MAX_SITEMAP_BYTES)
+                data = await _fetch(client, sitemap_url, MAX_SITEMAP_BYTES, feed=feed)
                 assert data is not None
                 kind, items = parse_sitemap(data)
                 if kind == "sitemapindex":
                     for loc, _ in items:
-                        child = urljoin(sitemap_url, loc)
+                        child = _try_urljoin(sitemap_url, loc)
+                        if not child:
+                            continue
                         try:
                             child = validate_sitemap_url(feed, child)
                         except BackfillError:
@@ -254,7 +287,13 @@ async def run_backfill_run(
                         queue.append(child)
                 else:
                     for loc, lastmod in items:
-                        page_url = urljoin(sitemap_url, loc)
+                        page_url = _try_urljoin(sitemap_url, loc)
+                        if not page_url:
+                            continue
+                        try:
+                            page_url = validate_sitemap_url(feed, page_url)
+                        except BackfillError:
+                            continue
                         if page_url in seen_pages:
                             continue
                         seen_pages.add(page_url)
@@ -278,11 +317,15 @@ async def run_backfill_run(
                 try:
                     if not await _allowed(page_url):
                         continue
-                    if robots_text and not _robots_allows(robots_text, "Riffle", page_url):
+                    if robots_parser is not None and not robots_parser.can_fetch(
+                        config.USER_AGENT, page_url
+                    ):
                         continue
                     if database.has_full_article(feed["id"], page_url, min_words=150):
                         continue
-                    article_bytes = await _fetch(client, page_url, MAX_ARTICLE_BYTES)
+                    article_bytes = await _fetch(
+                        client, page_url, MAX_ARTICLE_BYTES, feed=feed
+                    )
                     assert article_bytes is not None
                     article_html = article_bytes.decode("utf-8", errors="replace")
                     extracted = await asyncio.to_thread(
@@ -303,7 +346,7 @@ async def run_backfill_run(
                             "publishedAt": _normalize_lastmod(lastmod) or now_iso,
                             "ingestedAt": now_iso,
                             "isEvergreen": True,
-                            "language": "en",
+                            "language": extracted.get("language") or "en",
                             "topics": feed.get("topics") or [],
                             "outboundBlogUrls": [
                                 f"https://{domain}"
@@ -312,14 +355,16 @@ async def run_backfill_run(
                         }
                     )
                     added += 1
+                except BackfillError as exc:
+                    logger.warning("Backfill skipped %s: %s", page_url, exc)
                 except Exception:
-                    pass
+                    logger.exception("Backfill page failed: %s", page_url)
                 finally:
                     database.update_backfill_run(
                         run_id, cursor=page_url, items_seen=seen, items_added=added
                     )
-                    if delay_seconds > 0:
-                        await asyncio.sleep(delay_seconds)
+                    if effective_delay > 0:
+                        await asyncio.sleep(effective_delay)
             return database.update_backfill_run(
                 run_id,
                 status="completed",
@@ -328,6 +373,17 @@ async def run_backfill_run(
                 items_added=added,
                 completed_at=_utc_iso(),
             )
+    except asyncio.CancelledError:
+        try:
+            database.update_backfill_run(
+                run_id,
+                status="failed",
+                error="Backfill cancelled",
+                completed_at=_utc_iso(),
+            )
+        except Exception:
+            logger.exception("Could not record cancelled backfill %s", run_id)
+        raise
     except Exception as exc:
         return database.update_backfill_run(
             run_id,

@@ -1,6 +1,8 @@
 import json
 import sqlite3
 
+import pytest
+
 from backend import db as db_mod
 
 
@@ -126,3 +128,99 @@ def test_legacy_unversioned_database_migrates_and_adopts_singleton_data(tmp_path
     assert database.get_schema_version() == db_mod.SCHEMA_VERSION
     assert database.get_saved_ids(admin["id"]) == ["art-legacy"]
     assert database.adopt_legacy_data(admin["id"]) is False
+
+
+def test_failed_migration_rolls_back_and_retries_with_backup(tmp_path, monkeypatch):
+    db_path = tmp_path / "rollback.db"
+    conn = sqlite3.connect(db_path)
+    try:
+        conn.executescript(db_mod._SCHEMA_SQL)
+        conn.execute("PRAGMA user_version = 1")
+        conn.execute(
+            """
+            INSERT INTO feeds (
+                id, title, domain, feed_url, site_url, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                "feed-rollback",
+                "Rollback Blog",
+                "rollback.example",
+                "https://rollback.example/feed.xml",
+                "https://rollback.example",
+                "2026-01-01T00:00:00Z",
+                "2026-01-01T00:00:00Z",
+            ),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    real_migrations = db_mod._MIGRATIONS
+    broken = (
+        (1, db_mod._SCHEMA_SQL),
+        (
+            2,
+            db_mod._MIGRATION_2_SQL
+            + "\nALTER TABLE feeds ADD COLUMN owner_user_id INTEGER;",
+        ),
+    )
+    monkeypatch.setattr(db_mod, "_MIGRATIONS", broken)
+    database = db_mod.Database(db_path)
+    with pytest.raises(sqlite3.OperationalError):
+        database.migrate()
+    assert database.get_schema_version() == 1
+    with sqlite3.connect(db_path) as check:
+        assert check.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='users'"
+        ).fetchone() is None
+    backup_path = tmp_path / "rollback.db.v1.bak"
+    assert backup_path.exists()
+    with sqlite3.connect(backup_path) as backup:
+        assert backup.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert backup.execute("SELECT title FROM feeds WHERE id='feed-rollback'").fetchone()[0] == "Rollback Blog"
+
+    monkeypatch.setattr(db_mod, "_MIGRATIONS", real_migrations)
+    assert database.migrate() == db_mod.SCHEMA_VERSION
+    assert database.get_feed("feed-rollback")["title"] == "Rollback Blog"
+
+
+def test_migration_9_recovers_active_backfill_rows(tmp_path):
+    db_path = tmp_path / "backfill-migration.db"
+    database = db_mod.Database(db_path)
+    database.init_and_seed(tmp_path / "missing-seed.json")
+    feed = database.upsert_feed(
+        {
+            "id": "feed-bf-mig",
+            "title": "Backfill",
+            "domain": "bf.example",
+            "feedUrl": "https://bf.example/feed.xml",
+            "siteUrl": "https://bf.example",
+            "topics": ["indie-tech"],
+        }
+    )
+    with database._connect() as conn:
+        conn.execute("DROP INDEX IF EXISTS idx_backfill_runs_one_active")
+        conn.execute(
+            """
+            INSERT INTO backfill_runs (
+                feed_id, source_url, status, cursor, items_seen, items_added,
+                max_items, error, started_at, updated_at, completed_at
+            ) VALUES (?, ?, 'running', '', 0, 0, 20, '', ?, ?, NULL)
+            """,
+            (feed["id"], "https://bf.example/sitemap.xml", "2026-01-01T00:00:00Z", "2026-01-01T00:00:00Z"),
+        )
+        conn.execute("PRAGMA user_version = 8")
+    # Re-open: init_and_seed runs migration 9 because user_version was forced back to 8.
+    database.init_and_seed(tmp_path / "missing-seed.json")
+    assert database.get_schema_version() == db_mod.SCHEMA_VERSION
+    runs = database.list_backfill_runs(feed["id"])
+    assert runs[0]["status"] == "failed"
+    assert runs[0]["completedAt"]
+    assert "Interrupted by restart" in runs[0]["error"]
+    # The partial unique index allows a new active run after recovery.
+    active = database.create_backfill_run(feed["id"], "https://bf.example/sitemap.xml", 5)
+    with pytest.raises(ValueError):
+        database.create_backfill_run(feed["id"], "https://bf.example/sitemap.xml", 5)
+    database.update_backfill_run(active["id"], status="completed")
+    database.create_backfill_run(feed["id"], "https://bf.example/sitemap.xml", 5)
