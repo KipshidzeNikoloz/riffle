@@ -125,7 +125,10 @@ BOILERPLATE_BLOCK_RE = re.compile(
     r"(?:if\s+you\s+enjoyed\s+this.{0,80}\bsubscribe)|"
     r"(?:(?:share|like)\s+this\s*:?\s*$)|"
     r"(?:leave\s+a\s+comment\s*:?\s*$)|"
+    r"(?:no\s+comments(?:\s+yet)?\.?\s*$)|"
     r"(?:comments\s+are\s+closed\.?\s*$)|"
+    r"(?:advertisement\s*$)|"
+    r"(?:(?:subscribe|sign\s+in|log\s+in)\b.{0,40}\b(?:skip|remove)\s+ad\w*.*$)|"
     r"(?:(?:filed\s+under|tagged\s+with)\s*:)"
     r")",
     re.IGNORECASE,
@@ -726,6 +729,21 @@ def _strip_boilerplate_text(text: str) -> str:
     if _word_count(cleaned) <= 14 and BYLINE_BOILERPLATE_RE.match(cleaned):
         return ""
     return cleaned
+
+
+def _strip_boilerplate_from_html(reader_html: str) -> str:
+    if not reader_html:
+        return reader_html
+    soup = BeautifulSoup(reader_html, "html.parser")
+    changed = False
+    for tag in soup.find_all(["p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote"]):
+        if tag.find_parent("blockquote") is not None and tag.name != "blockquote":
+            continue
+        text = _normalize_ws(tag.get_text(" "))
+        if text and not _strip_boilerplate_text(text):
+            tag.decompose()
+            changed = True
+    return soup.decode_contents().strip() if changed else reader_html
 
 
 def _html_to_blocks_with_nodes(clean_html: str) -> tuple[list[dict[str, Any]], int, list[Tag], BeautifulSoup | None]:
@@ -1501,7 +1519,7 @@ def extract_article_from_html(
         chosen_html = _restore_code_languages(extracted, raw_soup)
 
     resolved_html = _resolve_relative_urls(chosen_html, url)
-    reader_html = sanitize_html(resolved_html)
+    reader_html = _strip_boilerplate_from_html(sanitize_html(resolved_html))
 
     blocks, word_count, node_refs, ast_soup = _html_to_blocks_with_nodes(reader_html)
     carousel_mode = "highlight-trailer" if word_count >= 1400 else "complete"

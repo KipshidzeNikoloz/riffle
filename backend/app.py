@@ -19,6 +19,7 @@ import httpx
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.middleware.base import BaseHTTPMiddleware
+from starlette.middleware.gzip import GZipMiddleware
 from starlette.requests import Request
 from starlette.responses import FileResponse, JSONResponse, Response
 from starlette.routing import Mount, Route
@@ -65,6 +66,21 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         ctype = response.headers.get("content-type", "")
         if "text/html" in ctype:
             response.headers.setdefault("Content-Security-Policy", CSP_HEADER)
+        return response
+
+
+class StaticCacheMiddleware(BaseHTTPMiddleware):
+    async def dispatch(self, request: Request, call_next) -> Response:
+        response = await call_next(request)
+        if request.method != "GET" or response.status_code != 200:
+            return response
+        path = request.url.path
+        if path in ("/", "/index.html", "/sw.js", "/manifest.webmanifest") or path.startswith(
+            ("/src/", "/styles/")
+        ):
+            response.headers.setdefault("Cache-Control", "no-cache")
+        elif path.startswith(("/fonts/", "/icons/")):
+            response.headers.setdefault("Cache-Control", "public, max-age=86400")
         return response
 
 
@@ -395,9 +411,20 @@ def _with_proxied_media(article: Any) -> Any:
     return out
 
 
+def _without_reader_html(article: Any) -> Any:
+    if not isinstance(article, dict):
+        return article
+    cleaned = dict(article)
+    cleaned.pop("readerHtml", None)
+    return cleaned
+
+
 def _decorate_deck_items(result: Any) -> Any:
     if isinstance(result, dict) and isinstance(result.get("items"), list):
-        return {**result, "items": [_with_proxied_media(item) for item in result["items"]]}
+        return {
+            **result,
+            "items": [_without_reader_html(_with_proxied_media(item)) for item in result["items"]],
+        }
     return result
 
 
@@ -1364,14 +1391,16 @@ async def api_feed_articles(request: Request) -> JSONResponse:
     has_more = len(rows) > limit
     page = rows[:limit]
     items = [
-        _with_proxied_media(
-            {
-                **article,
-                "blog": feed,
-                "reasonLabel": f"Evergreen · {feed['title']}"
-                if article.get("isEvergreen")
-                else f"From {feed['title']}",
-            }
+        _without_reader_html(
+            _with_proxied_media(
+                {
+                    **article,
+                    "blog": feed,
+                    "reasonLabel": f"Evergreen · {feed['title']}"
+                    if article.get("isEvergreen")
+                    else f"From {feed['title']}",
+                }
+            )
         )
         for article in page
     ]
@@ -2141,6 +2170,8 @@ app = Starlette(
     lifespan=lifespan,
     middleware=[
         Middleware(SecurityHeadersMiddleware),
+        Middleware(StaticCacheMiddleware),
+        Middleware(GZipMiddleware, minimum_size=500),
         Middleware(AuthMiddleware),
         Middleware(ApiGuardMiddleware),
     ],
