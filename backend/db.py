@@ -1679,8 +1679,10 @@ class Database:
                 ).fetchall()
             return [self._row_to_article(r) for r in rows]
 
-    def get_articles_by_feeds(self, feed_ids: list[str], limit: int = 200) -> list[dict[str, Any]]:
-        """Return articles scoped to the given feed IDs, ordered newest-first."""
+    def get_articles_by_feeds(
+        self, feed_ids: list[str], limit: int = 200, user_id: int | None = None
+    ) -> list[dict[str, Any]]:
+        """Return articles scoped to the given visible feed IDs, ordered newest-first."""
         clean: list[str] = []
         seen: set[str] = set()
         for raw in feed_ids or []:
@@ -1691,6 +1693,22 @@ class Database:
             return []
         limit_val = max(1, int(limit))
         with self._connect() as conn:
+            if user_id is not None:
+                visible_ids = {
+                    row["id"]
+                    for row in conn.execute(
+                        """
+                        SELECT id FROM feeds
+                        WHERE id IN ({})
+                          AND status != 'removed'
+                          AND (owner_user_id IS NULL OR owner_user_id = ?)
+                        """.format(", ".join(["?"] * len(clean))),
+                        (*clean, int(user_id)),
+                    ).fetchall()
+                }
+                clean = [fid for fid in clean if fid in visible_ids]
+            if not clean:
+                return []
             rows: list[sqlite3.Row] = []
             for start in range(0, len(clean), 500):
                 chunk = clean[start:start + 500]

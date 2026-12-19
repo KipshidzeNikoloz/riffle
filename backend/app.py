@@ -874,12 +874,13 @@ async def api_deck(request: Request) -> JSONResponse:
         result["syncStatus"] = _scoped_sync_status(request)
         return JSONResponse(_decorate_deck_items(result))
     if mode == "following":
+        visible_feed_ids = {f["id"] for f in feeds}
         followed_ids = [
             fid for fid in (taste.get("followedFeedIds") or [])
-            if isinstance(fid, str) and fid
+            if isinstance(fid, str) and fid and fid in visible_feed_ids
         ]
         articles = (
-            database.get_articles_by_feeds(followed_ids, 400)
+            database.get_articles_by_feeds(followed_ids, 400, user_id=user_id)
             if followed_ids
             else database.get_articles(limit=400, user_id=user_id)
         )
