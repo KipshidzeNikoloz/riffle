@@ -40,6 +40,9 @@ jobs:
       - name: Syntax check web JavaScript
         run: find web -name "*.js" -print0 | xargs -0 -n1 node --check
 
+      - name: Run frontend queue tests
+        run: node tests/test_frontend_queue.mjs
+
   container-smoke:
     runs-on: ubuntu-latest
     timeout-minutes: 15
