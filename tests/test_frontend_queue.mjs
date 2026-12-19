@@ -205,4 +205,36 @@ for (const status of [401, 403, 429]) {
   assert.equal(api.hasPendingOfflineChanges(), true);
 }
 
+
+// Deck offline cache keys include limit so limited fetches do not poison the default deck.
+{
+  resetStorage();
+  let requested = [];
+  globalThis.fetch = async (url) => {
+    requested.push(String(url));
+    return jsonResponse(200, {
+      mode: 'for-you',
+      items: [{ id: 'limited-card', title: 'Limited Deck Card' }],
+      isOffline: false
+    });
+  };
+  const limited = await api.getDeck({ mode: 'for-you', limit: 10 });
+  assert.equal(limited.items[0].id, 'limited-card');
+  assert.ok(requested[0].includes('limit=10'));
+  const keys = Array.from(storage.keys());
+  assert.ok(keys.some((key) => key.endsWith(':for-you:all:10')));
+  assert.ok(!keys.some((key) => key.endsWith(':for-you:all:default')));
+
+  globalThis.fetch = async () => {
+    throw new TypeError('offline');
+  };
+  const offline = await api.getDeck({ mode: 'for-you', limit: 10 });
+  assert.equal(offline.offline, true);
+  assert.equal(offline.items[0].id, 'limited-card');
+  await assert.rejects(
+    () => api.getDeck({ mode: 'for-you' }),
+    /offline|fetch/i
+  );
+}
+
 console.log('frontend queue tests passed');
