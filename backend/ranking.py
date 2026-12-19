@@ -5,6 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 from datetime import datetime, timezone
 from email.utils import format_datetime
+import math
 import re
 from typing import Any
 from urllib.parse import urlparse
@@ -42,8 +43,25 @@ _FOR_YOU_MIN_WORDS = 80
 _FOR_YOU_FEED_CAP = 2
 
 
+def _safe_float(val: Any, default: float = 0.0) -> float:
+    try:
+        num = float(val)
+    except (TypeError, ValueError):
+        return default
+    return num if math.isfinite(num) else default
+
+
 def _clamp(val: float, lo: float, hi: float) -> float:
-    return max(lo, min(hi, val))
+    return max(lo, min(hi, _safe_float(val, lo)))
+
+
+def _url_hostname(raw: Any) -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    try:
+        return (urlparse(raw).hostname or "").lower().removeprefix("www.")
+    except ValueError:
+        return ""
 
 
 def _safe_http_url(raw: Any) -> str | None:
@@ -95,11 +113,29 @@ def _merge_taste(taste: dict[str, Any] | None) -> dict[str, Any]:
     for key, val in base.items():
         if key not in merged or merged[key] is None:
             merged[key] = deepcopy(val)
+    for key in (
+        "selectedTopics", "mutedFeedIds", "followedFeedIds", "likedIds",
+        "savedIds", "seenArticleIds", "importedFeeds", "mutedTopics",
+        "importedFeedIds",
+    ):
+        if not isinstance(merged.get(key), list):
+            merged[key] = deepcopy(base.get(key, []))
+    for key in ("topicWeights", "blogWeights"):
+        raw_weights = merged.get(key)
+        cleaned: dict[str, float] = {}
+        if isinstance(raw_weights, dict):
+            for weight_key, weight_val in raw_weights.items():
+                if isinstance(weight_key, str) and weight_key:
+                    cleaned[weight_key] = _safe_float(weight_val, 0.0)
+        merged[key] = cleaned
     if not isinstance(merged.get("dials"), dict):
         merged["dials"] = deepcopy(base["dials"])
     else:
         merged["dials"].setdefault("explorationRatio", 0.25)
         merged["dials"].setdefault("lengthPreference", "balanced")
+        merged["dials"]["explorationRatio"] = _clamp(
+            _safe_float(merged["dials"].get("explorationRatio"), 0.25), 0.1, 0.5
+        )
     if not isinstance(merged.get("readerPrefs"), dict):
         merged["readerPrefs"] = deepcopy(base["readerPrefs"])
     return merged
@@ -170,13 +206,13 @@ def apply_event(
     next_topic_weights = dict(state["topicWeights"])
     for topic in topics:
         if isinstance(topic, str) and topic:
-            prev = float(next_topic_weights.get(topic, 0.0))
+            prev = _safe_float(next_topic_weights.get(topic, 0.0), 0.0)
             next_topic_weights[topic] = round(_clamp(prev + topic_delta, -1.0, 2.0), 4)
     state["topicWeights"] = next_topic_weights
 
     if feed_id:
         next_blog_weights = dict(state["blogWeights"])
-        prev_blog = float(next_blog_weights.get(feed_id, 0.0))
+        prev_blog = _safe_float(next_blog_weights.get(feed_id, 0.0), 0.0)
         next_blog_weights[feed_id] = round(_clamp(prev_blog + blog_delta, -1.0, 3.0), 4)
         state["blogWeights"] = next_blog_weights
 
@@ -207,13 +243,13 @@ def _compute_topic_affinity(article: dict[str, Any], state: dict[str, Any]) -> f
     total = 0.0
     for topic in topics:
         base = 0.65 if topic in selected else 0.20
-        raw_w = float(weights.get(topic, 0.0))
+        raw_w = _safe_float(weights.get(topic, 0.0), 0.0)
         total += _clamp(base + raw_w * 0.2, 0.0, 1.0)
     return total / len(topics)
 
 
 def _compute_length_fit(article: dict[str, Any], length_pref: str) -> float:
-    mins = float(article.get("estimatedReadMinutes") or 3)
+    mins = _safe_float(article.get("estimatedReadMinutes"), 3.0)
     if length_pref == "quick":
         return 1.0 if mins <= 4 else max(0.15, 1.0 - (mins - 4.0) * 0.16)
     if length_pref == "deep":
@@ -256,7 +292,7 @@ def _build_blogroll_sources(
     for b_id, b in blog_map.items():
         dom = (b.get("domain") or "").lower().removeprefix("www.")
         if not dom and b.get("siteUrl"):
-            dom = (urlparse(b["siteUrl"]).hostname or "").lower().removeprefix("www.")
+            dom = _url_hostname(b["siteUrl"])
         if dom:
             domain_to_blog_id[dom] = b_id
 
@@ -334,18 +370,23 @@ def _compose_for_you(
         feed_id = article["feedId"]
         blog = blog_map[feed_id]
         topic_affinity = _compute_topic_affinity(article, state)
-        raw_blog_w = float(blog_weights.get(feed_id, 0.0))
+        raw_blog_w = _safe_float(blog_weights.get(feed_id, 0.0), 0.0)
         blog_affinity = _clamp(
             0.45 + raw_blog_w * 0.25 + (0.35 if feed_id in followed else 0.0),
             0.0,
             1.0,
         )
-        content_quality = float(article.get("qualityScore") if article.get("qualityScore") is not None else 0.85)
+        content_quality = _safe_float(
+            article.get("qualityScore") if article.get("qualityScore") is not None else 0.85,
+            0.85,
+        )
         time_score = _compute_time_score(article, now_ts)
         length_fit = _compute_length_fit(article, length_pref)
         is_blogroll_hit = feed_id in blogroll_sources
         is_wildcard = not any(t in selected_topics for t in (article.get("topics") or []))
-        prolific_penalty = 0.08 if float(blog.get("postsPerWeekAvg") or 1.0) > 4.0 else 0.0
+        prolific_penalty = (
+            0.08 if _safe_float(blog.get("postsPerWeekAvg"), 1.0) > 4.0 else 0.0
+        )
 
         score = (
             0.32 * topic_affinity
@@ -371,7 +412,9 @@ def _compose_for_you(
         reverse=True,
     )
 
-    exploration_ratio = _clamp(float(dials.get("explorationRatio", 0.25)), 0.1, 0.5)
+    exploration_ratio = _clamp(
+        _safe_float(dials.get("explorationRatio", 0.25), 0.25), 0.1, 0.5
+    )
     wild_credit = 0.0
     items: list[dict[str, Any]] = []
     used_ids: set[str] = set()
@@ -461,7 +504,10 @@ def _compose_following(
             key=lambda b: (
                 b.get("id") in article_feed_ids,
                 sum(1 for t in (b.get("topics") or []) if t in selected_topics),
-                float(b.get("qualityScore") if b.get("qualityScore") is not None else 0.85),
+                _safe_float(
+                    b.get("qualityScore") if b.get("qualityScore") is not None else 0.85,
+                    0.85,
+                ),
             ),
             reverse=True,
         )
@@ -479,7 +525,10 @@ def _compose_following(
     def sort_key(art: dict[str, Any]) -> tuple[float, float]:
         ts = _parse_iso_ts(art.get("publishedAt")) or 0.0
         time_score = _compute_time_score(art, now_ts)
-        quality = float(art.get("qualityScore") if art.get("qualityScore") is not None else 0.85)
+        quality = _safe_float(
+            art.get("qualityScore") if art.get("qualityScore") is not None else 0.85,
+            0.85,
+        )
         return (0.65 * time_score + 0.35 * quality, ts)
 
     eligible.sort(key=sort_key, reverse=True)
@@ -522,7 +571,10 @@ def _compose_blog(
         ts = _parse_iso_ts(art.get("publishedAt")) or 0.0
         time_score = _compute_time_score(art, now_ts)
         evergreen_boost = 0.15 if art.get("isEvergreen") else 0.0
-        quality = float(art.get("qualityScore") if art.get("qualityScore") is not None else 0.85)
+        quality = _safe_float(
+            art.get("qualityScore") if art.get("qualityScore") is not None else 0.85,
+            0.85,
+        )
         return (time_score + evergreen_boost, ts, quality)
 
     blog_articles.sort(key=blog_sort_key, reverse=True)
@@ -559,7 +611,7 @@ def _compose_blog(
                 outbound.add(str(dom).lower().removeprefix("www."))
             for url in art.get("outboundBlogUrls") or []:
                 raw = str(url).strip()
-                host = (urlparse(raw).hostname if "://" in raw else raw).lower().removeprefix("www.")
+                host = _url_hostname(raw) if "://" in raw else raw.lower().removeprefix("www.")
                 if host:
                     outbound.add(host)
         for dom in blog.get("blogrollDomains") or []:
@@ -568,7 +620,7 @@ def _compose_blog(
             for other in blogs:
                 other_dom = (other.get("domain") or "").lower().removeprefix("www.")
                 if not other_dom and other.get("siteUrl"):
-                    other_dom = (urlparse(other["siteUrl"]).hostname or "").lower().removeprefix("www.")
+                    other_dom = _url_hostname(other["siteUrl"])
                 if other_dom in outbound:
                     add_peer(other["id"])
 

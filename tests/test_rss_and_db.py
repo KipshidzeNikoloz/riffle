@@ -521,3 +521,77 @@ def test_worker_feed_dict_preserves_author_and_bio():
     )
     assert parsed["author"] == "Ada Writer"
     assert parsed["bio"] == "Essays"
+
+
+def test_article_upsert_prevents_cross_feed_overwrite_and_duplicate_rows(tmp_path):
+    database = db_mod.Database(tmp_path / "riffle.db")
+    database.init_and_seed(tmp_path / "missing-seed.json")
+    feed1 = database.upsert_feed(
+        {
+            "id": "feed-upsert-1",
+            "title": "First",
+            "domain": "one.example",
+            "feedUrl": "https://one.example/feed.xml",
+            "siteUrl": "https://one.example",
+            "topics": ["indie-tech"],
+        }
+    )
+    feed2 = database.upsert_feed(
+        {
+            "id": "feed-upsert-2",
+            "title": "Second",
+            "domain": "two.example",
+            "feedUrl": "https://two.example/feed.xml",
+            "siteUrl": "https://two.example",
+            "topics": ["indie-tech"],
+        }
+    )
+    first = database.upsert_article(
+        {
+            "id": "art-shared-id",
+            "feedId": feed1["id"],
+            "externalId": "one",
+            "canonicalUrl": "https://one.example/post",
+            "title": "Original One",
+            "readerHtml": "<p>original one body</p>",
+        }
+    )
+    assert first["id"] == "art-shared-id"
+    second = database.upsert_article(
+        {
+            "id": "art-shared-id",
+            "feedId": feed2["id"],
+            "externalId": "two",
+            "canonicalUrl": "https://two.example/post",
+            "title": "Intruder Two",
+            "readerHtml": "<p>two body</p>",
+        }
+    )
+    assert second["id"] != "art-shared-id"
+    assert database.get_article("art-shared-id")["title"] == "Original One"
+    assert database.get_article("art-shared-id")["feedId"] == feed1["id"]
+    assert database.get_article(second["id"])["title"] == "Intruder Two"
+    assert database.get_article(second["id"])["feedId"] == feed2["id"]
+
+    # Different caller-supplied IDs for the same feed URL update the existing row.
+    row_a = database.upsert_article(
+        {
+            "id": "candidate-a",
+            "feedId": feed2["id"],
+            "externalId": "same",
+            "canonicalUrl": "https://two.example/stable",
+            "title": "Title A",
+        }
+    )
+    row_b = database.upsert_article(
+        {
+            "id": "candidate-b",
+            "feedId": feed2["id"],
+            "externalId": "same",
+            "canonicalUrl": "https://two.example/stable",
+            "title": "Title B",
+        }
+    )
+    assert row_a["id"] == row_b["id"] == "candidate-a"
+    assert database.get_article("candidate-b") is None
+    assert database.get_article("candidate-a")["title"] == "Title B"
