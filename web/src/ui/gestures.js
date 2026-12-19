@@ -36,7 +36,11 @@ export function attachGestures({
 
   function isInteractiveTarget(target) {
     if (!target || typeof target.closest !== 'function') return false;
-    return Boolean(target.closest('button, a, input, label, select, [data-no-drag]'));
+    return Boolean(
+      target.closest(
+        'button, a, input, textarea, select, label, summary, [contenteditable=""], [contenteditable="true"], [data-no-drag]'
+      )
+    );
   }
 
   function getVerticalScroller(target) {
@@ -249,11 +253,19 @@ export function attachGestures({
     }
   }
 
+  function resetTrackStyles(track) {
+    if (!track) return;
+    track.style.scrollSnapType = '';
+    track.style.scrollBehavior = '';
+    track.style.transition = '';
+  }
+
   function cancelPointer() {
     if (!pointerState) return;
-    const { stage } = pointerState;
+    const { stage, track } = pointerState;
     pointerState = null;
     resetDragStyles(stage);
+    resetTrackStyles(track);
   }
 
   function onPointerUp(e) {
@@ -385,6 +397,7 @@ export function attachGestures({
 
   function onWheel(e) {
     if (!isStreamActive() || isModalOpen()) return;
+    if (e.ctrlKey || e.metaKey) return;
     const stage = getStageEl();
     if (!stage) return;
 
@@ -425,9 +438,14 @@ export function attachGestures({
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (e.target?.closest?.('[data-slide-rail]')) return;
 
-    const tag = e.target?.tagName?.toLowerCase();
-    if (tag === 'input' || tag === 'textarea' || tag === 'select') {
-      if (e.key === 'Escape' && isModalOpen()) onCloseModal();
+    const interactiveTarget = e.target?.closest?.(
+      'input, textarea, select, button, a, summary, [contenteditable=""], [contenteditable="true"]'
+    );
+    if (interactiveTarget || e.target?.isContentEditable) {
+      if (e.key === 'Escape' && isModalOpen()) {
+        e.preventDefault();
+        onCloseModal();
+      }
       return;
     }
 
