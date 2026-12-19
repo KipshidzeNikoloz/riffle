@@ -74,6 +74,9 @@ function leanDeckPayload(data) {
     if (!card || typeof card !== 'object') return card;
     if (!('readerHtml' in card) && !('slides' in card)) return card;
     const { readerHtml, slides, ...rest } = card;
+    if (card.carouselMode === 'highlight-trailer' && Array.isArray(slides)) {
+      rest.slides = slides;
+    }
     return rest;
   };
   if (Array.isArray(data)) return data.map(stripCard);
@@ -132,8 +135,8 @@ function isNetworkOrServerFailure(err) {
   return !err?.status || err.status >= 500;
 }
 
-function deckCacheKey(mode = 'for-you', blogId = null) {
-  return `${CACHE_KEYS.deckPrefix}${mode || 'for-you'}:${blogId || 'all'}`;
+function deckCacheKey(mode = 'for-you', blogId = null, limit = null) {
+  return `${CACHE_KEYS.deckPrefix}${mode || 'for-you'}:${blogId || 'all'}:${limit || 'default'}`;
 }
 
 function filterSavedItems(items, filter) {
@@ -178,7 +181,7 @@ export async function getDeck({ mode = 'for-you', blogId = null, limit = null, c
   if (cursor) params.set('cursor', cursor);
   const query = params.toString();
   const url = query ? `/api/deck?${query}` : '/api/deck';
-  const key = deckCacheKey(mode, blogId);
+  const key = deckCacheKey(mode, blogId, limit);
   const useCache = !cursor;
 
   try {
@@ -209,10 +212,12 @@ export async function getAuthStatus() {
   return requestJson('/api/auth/status');
 }
 
-export async function setupAccount({ username, displayName = '', password }) {
+export async function setupAccount({ username, displayName = '', password, setupToken = '' }) {
+  const payload = { username, displayName, password };
+  if (setupToken) payload.setupToken = setupToken;
   return requestJson('/api/auth/setup', {
     method: 'POST',
-    body: JSON.stringify({ username, displayName, password })
+    body: JSON.stringify(payload)
   });
 }
 
@@ -517,19 +522,17 @@ export function flushOfflineTaste() {
   return offlineTasteFlush;
 }
 
+export const PENDING_HIGHLIGHTS_KEY = 'riffle_pending_highlights_v1';
+
 export function hasPendingOfflineChanges() {
   const events = readCache(CACHE_KEYS.pendingEvents, []);
   const taste = readCache(CACHE_KEYS.offlineTaste, []);
+  const highlights = readCache(PENDING_HIGHLIGHTS_KEY, []);
   return (
     (Array.isArray(events) && events.length > 0) ||
-    (Array.isArray(taste) && taste.length > 0)
+    (Array.isArray(taste) && taste.length > 0) ||
+    (Array.isArray(highlights) && highlights.length > 0)
   );
-}
-
-export async function flushOfflineQueues() {
-  const taste = await flushOfflineTaste().catch(() => ({ ok: false, offline: true }));
-  const events = await flushPendingEvents().catch(() => ({ ok: false, offline: true }));
-  return { ok: Boolean(taste.ok && events.ok), taste, events };
 }
 
 export async function postEvent({ articleId = null, feedId = null, signal, meta = null }) {
@@ -593,10 +596,27 @@ async function doPutTaste(patch) {
   }
 }
 
+const TASTE_SERVER_FIELDS = [
+  'onboardingComplete',
+  'theme',
+  'readerPrefs',
+  'selectedTopics',
+  'dials',
+  'followedFeedIds',
+  'mutedFeedIds'
+];
+
 export function putTaste(patch) {
+  const allowed = {};
+  for (const key of TASTE_SERVER_FIELDS) {
+    if (patch && Object.prototype.hasOwnProperty.call(patch, key)) {
+      allowed[key] = patch[key];
+    }
+  }
+  if (Object.keys(allowed).length === 0) return Promise.resolve({ ok: true });
   const next = tasteWriteChain.then(
-    () => doPutTaste(patch),
-    () => doPutTaste(patch)
+    () => doPutTaste(allowed),
+    () => doPutTaste(allowed)
   );
   tasteWriteChain = next.catch(() => {});
   return next;

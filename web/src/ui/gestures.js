@@ -467,6 +467,7 @@ export function attachGestures({
     }
 
     if (!isStreamActive() || isModalOpen()) return;
+    if (e.repeat && ['s', 'b', 'f', 'm', 't', 'd'].includes(e.key)) return;
 
     switch (e.key) {
       case 'ArrowDown':

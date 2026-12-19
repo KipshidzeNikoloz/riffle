@@ -20,6 +20,7 @@ import {
   flushPendingEvents,
   flushOfflineTaste,
   hasPendingOfflineChanges,
+  PENDING_HIGHLIGHTS_KEY,
   searchArticles,
   searchFeeds,
   getFeed,
@@ -175,7 +176,7 @@ const streamCache = {
 let deck = [];
 let blogRelatedBlogs = [];
 let starterBlogs = [];
-let deckLoading = false;
+let deckLoading = true;
 let deckError = '';
 let isOffline = false;
 let postIndex = 0;
@@ -192,7 +193,7 @@ let endOfDeckFetchInFlight = false;
 // Auth state
 const AUTH_USER_CACHE_KEY = 'riffle_auth_user_v1';
 const LAST_USER_ID_KEY = 'riffle_last_user_id_v1';
-let authState = { checked: false, needsSetup: false, user: null };
+let authState = { checked: false, needsSetup: false, setupTokenRequired: false, user: null };
 let authView = null; // 'setup' | 'login' | null
 let authError = '';
 let authBusy = false;
@@ -219,7 +220,6 @@ function writeLastUserId(userId) {
 // Overlays
 let readerState = null; // { articleId, resumeAnchorId, openedAt, loading, restoreRatio, restored }
 const READER_POSITIONS_KEY = 'riffle_reader_positions_v1';
-const PENDING_HIGHLIGHTS_KEY = 'riffle_pending_highlights_v1';
 const READER_POSITIONS_MAX = 200;
 let readerPositionSaveTimer = null;
 let aaPopoverOpen = false;
@@ -247,7 +247,6 @@ let creatorProfile = null;
 let creatorRelatedBlogs = [];
 let creatorArchive = [];
 let creatorArchiveCursor = null;
-let creatorProfileLoading = false;
 let creatorProfileError = '';
 let creatorArchiveLoading = false;
 let creatorArchiveError = '';
@@ -260,6 +259,7 @@ let tuneFeedsLoading = false;
 let tuneFeedsError = '';
 let discoverCandidates = [];
 let discoverCandidateIndex = 0;
+let discoverSiteUrl = '';
 let backfillRunsByFeed = new Map();
 let backfillTrackedFeedIds = new Set();
 let backfillPollTimer = null;
@@ -294,6 +294,8 @@ let searchOffline = false;
 let searchError = '';
 let searchDebounceTimer = null;
 let searchRequestToken = 0;
+let searchArticleAppendToken = 0;
+let searchBlogAppendToken = 0;
 let searchBlogsHasMore = false;
 let searchBlogsLoadingMore = false;
 let browseOpen = false;
@@ -334,7 +336,6 @@ let continueShelfToken = 0;
 let historyShelfToken = 0;
 let statusPollToken = 0;
 
-const GESTURE_CUE_KEY = 'riffle_gesture_cue_dismissed_v1';
 const INSECURE_NOTICE_KEY = 'riffle_insecure_notice_dismissed_v1';
 let insecureNoticeDismissed = (() => {
   try {
@@ -360,14 +361,6 @@ function renderInsecureNoticeHtml() {
     </div>
   `;
 }
-let gestureCueDismissed = (() => {
-  try {
-    return localStorage.getItem(GESTURE_CUE_KEY) === '1';
-  } catch {
-    return false;
-  }
-})();
-
 let toastTimer = null;
 let undoHandler = null;
 let lastFocusedEl = null;
@@ -385,16 +378,46 @@ function esc(str = '') {
     .replace(/'/g, '&#39;');
 }
 
+function isPrivateHostName(hostname) {
+  const host = String(hostname || '').toLowerCase().replace(/^\[|\]$/g, '');
+  if (!host) return true;
+  if (host === 'localhost' || host.endsWith('.localhost') || host.endsWith('.local') || host.endsWith('.internal')) {
+    return true;
+  }
+  if (
+    host === '::1' ||
+    host === '0:0:0:0:0:0:0:1' ||
+    (host.includes(':') &&
+      (host.startsWith('fc') || host.startsWith('fd') || host.startsWith('fe80:')))
+  ) {
+    return true;
+  }
+  const parts = host.split('.');
+  if (parts.length === 4 && parts.every((part) => /^\d{1,3}$/.test(part))) {
+    const [a, b] = parts.map(Number);
+    if ([a, b].some((part) => part > 255)) return false;
+    return (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168) ||
+      (a === 100 && b >= 64 && b <= 127)
+    );
+  }
+  return false;
+}
+
 function safeHttpUrl(raw) {
   if (typeof raw !== 'string') return null;
   const trimmed = raw.trim();
   if (!trimmed) return null;
   try {
     const parsed = new URL(trimmed);
-    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
-      return parsed.href;
-    }
-    return null;
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null;
+    if (isPrivateHostName(parsed.hostname)) return null;
+    return parsed.href;
   } catch {
     return null;
   }
@@ -1088,6 +1111,7 @@ function layerForOpenModal() {
   if (tuneDrawerOpen) return 'tune';
   if (browseOpen) return 'browse';
   if (accountOpen) return 'account';
+  if (creatorFeedId) return 'creator';
   if (readerState) return 'reader';
   return null;
 }
@@ -1127,11 +1151,11 @@ function updateLayerUrl(url) {
 
 function syncDocumentTitle() {
   let title = 'Riffle';
-  if (readerState) {
+  if (creatorFeedId) {
+    title = creatorProfile?.title ? `${creatorProfile.title} · Riffle` : 'Creator · Riffle';
+  } else if (readerState) {
     const article = articleById.get(readerState.articleId);
     title = article?.title ? `${article.title} · Riffle` : 'Reader · Riffle';
-  } else if (creatorFeedId) {
-    title = creatorProfile?.title ? `${creatorProfile.title} · Riffle` : 'Creator · Riffle';
   } else if (accountOpen) {
     title = 'Account · Riffle';
   } else if (savedShelfOpen) {
@@ -1880,7 +1904,7 @@ async function goNextPost({ skipDwellSignal = false } = {}) {
           if (hasNewCards) {
             showToast('Fresh posts loaded');
             const next = currentCard();
-            announce(next ? `Fresh posts loaded. ${next.title}` : 'Fresh posts loaded');
+            if (next) announce(`Post ${postIndex + 1} of ${deck.length}: ${next.title}`);
           } else {
             showToast('Wrapped to top of your stream');
             const next = currentCard();
@@ -1949,8 +1973,6 @@ function goPrevPost() {
 function announceEndOfCarouselHint(card) {
   const blog = resolveBlogForArticle(card);
   const blogTitle = blog?.title || 'this blog';
-  const msg = `End of post. Use More from ${blogTitle} or swipe past the end for more.`;
-  announce(msg);
   showToast(`Use "More from ${blogTitle}" or swipe past the end`);
 }
 
@@ -1994,20 +2016,17 @@ async function enterBlogStream(blogId, { avoidArticleId = null, replaceHistory =
     tuneDrawerOpen ||
     moreSheetArticleId ||
     searchOpen ||
-    browseOpen
+    browseOpen ||
+    accountOpen
   ) {
-    if (readerState) captureCurrentReaderPosition();
-    clearTimeout(readerPositionSaveTimer);
-    readerPositionSaveTimer = null;
-    readerState = null;
-    aaPopoverOpen = false;
+    if (readerState) closeReaderState();
     savedShelfOpen = false;
     if (creatorFeedId) clearCreatorProfileState();
-    tuneDrawerOpen = false;
+    if (tuneDrawerOpen) closeTuneDrawerState();
     moreSheetArticleId = null;
     searchOpen = false;
     browseOpen = false;
-    renderReader();
+    accountOpen = false;
     renderSheet();
     syncBackgroundInert();
   }
@@ -2178,10 +2197,21 @@ function getReaderPositionRatio(articleId) {
 function persistReaderPosition(articleId, ratio) {
   if (!articleId || !Number.isFinite(ratio)) return;
   const positions = loadReaderPositions();
-  positions[articleId] = {
-    ratio: Number(Math.max(0, Math.min(1, ratio)).toFixed(4)),
-    updatedAt: Date.now()
-  };
+  const clamped = Math.max(0, Math.min(1, ratio));
+  if (clamped <= 0.02 || clamped >= 0.98) {
+    delete positions[articleId];
+  } else {
+    const article = articleById.get(articleId);
+    const blog = article ? resolveBlogForArticle(article) : null;
+    positions[articleId] = {
+      ratio: Number(clamped.toFixed(4)),
+      updatedAt: Date.now(),
+      title: article?.title || '',
+      canonicalUrl: article?.canonicalUrl || '',
+      feedTitle: blog?.title || article?.feedTitle || '',
+      feedDomain: blog?.domain || article?.feedDomain || ''
+    };
+  }
   const keys = Object.keys(positions);
   if (keys.length > READER_POSITIONS_MAX) {
     keys
@@ -2253,6 +2283,12 @@ async function openReaderFor(
     } finally {
       if (readerState?.articleId === article.id) {
         const focusDesc = captureFocusDescriptor();
+        const fallbackScroller = document.getElementById('reader-scroll');
+        if (fallbackScroller && !readerState.resumeAnchorId) {
+          const fallbackMax = Math.max(1, fallbackScroller.scrollHeight - fallbackScroller.clientHeight);
+          const fallbackRatio = fallbackScroller.scrollTop / fallbackMax;
+          if (fallbackRatio > 0.005) readerState.restoreRatio = fallbackRatio;
+        }
         readerState.loading = false;
         renderReader();
         if (focusDesc) {
@@ -2280,6 +2316,26 @@ function closeTuneDrawerState() {
   refreshInProgress = false;
   refreshStartedAt = 0;
   pollObservedSyncing = false;
+}
+
+function closeReaderState() {
+  if (!readerState) return null;
+  const returnQuery = readerState.returnToSearchQuery || '';
+  captureCurrentReaderPosition();
+  clearTimeout(readerPositionSaveTimer);
+  readerPositionSaveTimer = null;
+  readerState = null;
+  aaPopoverOpen = false;
+  readerMoreOpen = false;
+  readerLightbox = null;
+  readerHeadings = [];
+  readerHighlights = [];
+  readerHighlightsError = '';
+  readerHighlightsToken += 1;
+  pendingHighlightSelection = null;
+  hideHighlightSelectionBar();
+  renderReader();
+  return returnQuery;
 }
 
 function closeActiveModal() {
@@ -2328,18 +2384,7 @@ function closeActiveModal() {
     accountOpen = false;
     renderSheet();
   } else if (readerState) {
-    const returnQuery = readerState.returnToSearchQuery || '';
-    captureCurrentReaderPosition();
-    clearTimeout(readerPositionSaveTimer);
-    readerPositionSaveTimer = null;
-    readerState = null;
-    readerHeadings = [];
-    readerHighlights = [];
-    readerHighlightsError = '';
-    readerHighlightsToken += 1;
-    pendingHighlightSelection = null;
-    hideHighlightSelectionBar();
-    renderReader();
+    const returnQuery = closeReaderState();
     if (returnQuery) {
       openSearchSheet(returnQuery);
     }
@@ -2487,8 +2532,7 @@ async function startBackfillForFeed(feedId, trigger) {
     const res = await startBackfill(feedId, { maxItems: 20 });
     if (res?.run) backfillRunsByFeed.set(feedId, res.run);
     showToast('Backfill started');
-    await refreshBackfillRuns([feedId]);
-    scheduleBackfillPoll(isBackfillActive(latestBackfillRun(feedId)));
+    await refreshBackfillRuns(Array.from(backfillTrackedFeedIds));
   } catch (err) {
     showToast(err?.payload?.error || 'Could not start backfill');
   } finally {
@@ -2496,13 +2540,14 @@ async function startBackfillForFeed(feedId, trigger) {
   }
 }
 
-function scheduleBackfillPoll(active) {
+function scheduleBackfillPoll(activeIds) {
   clearTimeout(backfillPollTimer);
   backfillPollTimer = null;
-  if (!active || !tuneDrawerOpen) return;
+  const ids = (Array.isArray(activeIds) ? activeIds : []).filter(Boolean);
+  if (ids.length === 0 || !tuneDrawerOpen) return;
   backfillPollTimer = setTimeout(() => {
     backfillPollTimer = null;
-    if (tuneDrawerOpen) refreshBackfillRuns();
+    if (tuneDrawerOpen) refreshBackfillRuns(ids);
   }, 1200);
 }
 
@@ -2513,7 +2558,7 @@ async function refreshBackfillRuns(feedIds = null) {
   const ids = (feedIds || tracked).filter(Boolean);
   if (ids.length === 0) {
     backfillRunsByFeed = new Map();
-    scheduleBackfillPoll(false);
+    scheduleBackfillPoll([]);
     return;
   }
   const token = ++backfillRunsToken;
@@ -2521,19 +2566,36 @@ async function refreshBackfillRuns(feedIds = null) {
     ids.map(async (feedId) => ({ feedId, data: await listBackfillRuns(feedId) }))
   );
   if (token !== backfillRunsToken || !tuneDrawerOpen) return;
-  let anyActive = false;
+  const activeIds = [];
+  let completedTransition = false;
   results.forEach((result) => {
     if (result.status !== 'fulfilled') return;
+    const feedId = result.value.feedId;
     const runs = Array.isArray(result.value.data?.runs) ? result.value.data.runs : [];
     const latest = runs[0] || null;
-    if (latest) backfillRunsByFeed.set(result.value.feedId, latest);
-    else backfillRunsByFeed.delete(result.value.feedId);
-    if (latest && (latest.status === 'queued' || latest.status === 'running')) {
-      anyActive = true;
+    const previous = backfillRunsByFeed.get(feedId) || null;
+    if (
+      latest?.status === 'completed' &&
+      previous &&
+      previous.id === latest.id &&
+      (previous.status === 'queued' || previous.status === 'running')
+    ) {
+      completedTransition = true;
     }
+    if (latest) backfillRunsByFeed.set(feedId, latest);
+    else backfillRunsByFeed.delete(feedId);
+    if (isBackfillActive(latest)) activeIds.push(feedId);
   });
   patchBackfillStatuses();
-  scheduleBackfillPoll(anyActive);
+  scheduleBackfillPoll(activeIds);
+  if (completedTransition) {
+    invalidateStreamCaches();
+    const card = currentCard();
+    loadActiveDeck({
+      restorePostId: card?.id || null,
+      restoreSlide: slideIndex
+    }).catch(() => {});
+  }
 }
 
 function tuneHealthFeeds() {
@@ -2764,6 +2826,7 @@ function openTuneDrawer() {
   tuneDrawerOpen = true;
   discoverCandidates = [];
   discoverCandidateIndex = 0;
+  discoverSiteUrl = '';
   accountAdminMessage = '';
   accountAdminMessageKind = 'status';
   passwordChangeMessage = '';
@@ -2822,7 +2885,6 @@ function clearCreatorProfileState() {
   creatorRelatedBlogs = [];
   creatorArchive = [];
   creatorArchiveCursor = null;
-  creatorProfileLoading = false;
   creatorProfileError = '';
   creatorArchiveLoading = false;
   creatorArchiveError = '';
@@ -2831,21 +2893,22 @@ function clearCreatorProfileState() {
 
 async function openCreatorProfile(feedId, { replaceHistory = false } = {}) {
   if (!feedId) return;
+  if (!creatorFeedId) captureFocusForModal();
+  if (readerState) closeReaderState();
   if (searchOpen) {
     searchOpen = false;
     clearTimeout(searchDebounceTimer);
     searchDebounceTimer = null;
     searchRequestToken += 1;
     searchLoading = false;
+    searchLoadingMore = false;
+    searchBlogsLoadingMore = false;
   }
   if (moreSheetArticleId) moreSheetArticleId = null;
   if (savedShelfOpen) savedShelfOpen = false;
-  if (tuneDrawerOpen) {
-    tuneDrawerOpen = false;
-    tuneOpenToken += 1;
-    stopStatusPolling();
-  }
-  if (!creatorFeedId) captureFocusForModal();
+  if (browseOpen) browseOpen = false;
+  if (accountOpen) accountOpen = false;
+  if (tuneDrawerOpen) closeTuneDrawerState();
   pushOrReplaceUiLayer('creator', `/feeds/${encodeURIComponent(feedId)}`, {
     replace: replaceHistory
   });
@@ -2854,7 +2917,6 @@ async function openCreatorProfile(feedId, { replaceHistory = false } = {}) {
   creatorRelatedBlogs = [];
   creatorArchive = [];
   creatorArchiveCursor = null;
-  creatorProfileLoading = true;
   creatorProfileError = '';
   creatorArchiveLoading = false;
   creatorArchiveError = '';
@@ -2893,7 +2955,6 @@ async function openCreatorProfile(feedId, { replaceHistory = false } = {}) {
   } else {
     creatorArchiveError = 'Could not load posts from this blog.';
   }
-  creatorProfileLoading = false;
   creatorArchiveLoading = false;
   if (creatorFeedId === feedId) {
     renderSheet();
@@ -3378,6 +3439,35 @@ function patchSearchResults() {
 
 async function runSearch(query, { append = false } = {}) {
   const q = String(query || '').trim();
+  if (append) {
+    if (searchLoadingMore || !searchHasMore) return;
+    const token = searchRequestToken;
+    const appendToken = ++searchArticleAppendToken;
+    searchLoadingMore = true;
+    searchError = '';
+    patchSearchResults();
+    const offset = searchArticleOffset;
+    try {
+      const data = await searchArticles(q, { limit: 20, offset });
+      if (token !== searchRequestToken || appendToken !== searchArticleAppendToken || !searchOpen) return;
+      const results = Array.isArray(data) ? data : data?.results || [];
+      results.forEach((item) => {
+        if (item && item.id) registerArticle(item);
+      });
+      searchArticleOffset += results.length;
+      searchResults = [...searchResults, ...dedupeArticleResults(results, searchResults)];
+      searchHasMore = Boolean(data?.hasMore);
+    } catch {
+      if (token !== searchRequestToken || appendToken !== searchArticleAppendToken || !searchOpen) return;
+      searchError = 'Could not load more results right now. Please try again.';
+    } finally {
+      if (token === searchRequestToken && appendToken === searchArticleAppendToken && searchOpen) {
+        searchLoadingMore = false;
+        patchSearchResults();
+      }
+    }
+    return;
+  }
   const token = ++searchRequestToken;
   if (!q) {
     searchLoading = false;
@@ -3391,36 +3481,6 @@ async function runSearch(query, { append = false } = {}) {
     searchResults = [];
     searchBlogResults = [];
     patchSearchResults();
-    return;
-  }
-  if (append) {
-    if (searchLoadingMore || !searchHasMore) return;
-    searchLoadingMore = true;
-    searchError = '';
-    patchSearchResults();
-    const offset = searchArticleOffset;
-    try {
-      const data = await searchArticles(q, { limit: 20, offset });
-      if (token !== searchRequestToken || !searchOpen) return;
-      const results = Array.isArray(data) ? data : data?.results || [];
-      results.forEach((item) => {
-        if (item && item.id) registerArticle(item);
-      });
-      searchArticleOffset += results.length;
-      searchResults = [
-        ...searchResults,
-        ...dedupeArticleResults(results, searchResults)
-      ];
-      searchHasMore = Boolean(data?.hasMore);
-    } catch {
-      if (token !== searchRequestToken || !searchOpen) return;
-      searchError = 'Could not load more results right now. Please try again.';
-    } finally {
-      if (token === searchRequestToken && searchOpen) {
-        searchLoadingMore = false;
-        patchSearchResults();
-      }
-    }
     return;
   }
   searchLoading = true;
@@ -3485,14 +3545,15 @@ async function loadMoreSearchBlogs() {
   if (searchBlogsLoadingMore || !searchBlogsHasMore) return;
   const q = searchQuery.trim();
   if (!q) return;
-  const token = ++searchRequestToken;
+  const token = searchRequestToken;
+  const appendToken = ++searchBlogAppendToken;
   searchBlogsLoadingMore = true;
   searchBlogsError = '';
   patchSearchResults();
   const offset = searchBlogResults.length;
   try {
     const data = await searchFeeds(q, 12, offset);
-    if (token !== searchRequestToken || !searchOpen) return;
+    if (token !== searchRequestToken || appendToken !== searchBlogAppendToken || !searchOpen) return;
     const feeds = Array.isArray(data) ? data : data?.feeds || [];
     feeds.forEach((feed) => {
       if (feed && feed.id) registerBlog(feed);
@@ -3504,10 +3565,10 @@ async function loadMoreSearchBlogs() {
     ];
     searchBlogsHasMore = Boolean(data?.hasMore);
   } catch {
-    if (token !== searchRequestToken || !searchOpen) return;
+    if (token !== searchRequestToken || appendToken !== searchBlogAppendToken || !searchOpen) return;
     searchBlogsError = 'Could not load more blogs right now. Please try again.';
   } finally {
-    if (token === searchRequestToken && searchOpen) {
+    if (token === searchRequestToken && appendToken === searchBlogAppendToken && searchOpen) {
       searchBlogsLoadingMore = false;
       patchSearchResults();
     }
@@ -4224,9 +4285,15 @@ function continueEntriesRaw() {
     .map(([articleId, entry]) => ({
       articleId,
       ratio: Math.max(0, Math.min(1, Number(entry?.ratio) || 0)),
-      updatedAt: Number(entry?.updatedAt) || 0
+      updatedAt: Number(entry?.updatedAt) || 0,
+      title: String(entry?.title || ''),
+      canonicalUrl: String(entry?.canonicalUrl || ''),
+      feedTitle: String(entry?.feedTitle || ''),
+      feedDomain: String(entry?.feedDomain || '')
     }))
-    .filter((entry) => entry.articleId)
+    .filter(
+      (entry) => entry.articleId && entry.ratio > 0.02 && entry.ratio < 0.98
+    )
     .sort((a, b) => b.updatedAt - a.updatedAt);
 }
 
@@ -4335,14 +4402,16 @@ function renderContinuePageItemsHtml() {
       const b = article ? resolveBlogForArticle(article) : null;
       const pct = Math.round(entry.ratio * 100);
       const updated = entry.updatedAt ? formatRelativeTime(new Date(entry.updatedAt).toISOString()) : '';
-      const safeUrl = article ? safeHttpUrl(article.canonicalUrl) : null;
+      const title = article?.title || entry.title || 'Saved reading position';
+      const blogTitle = b?.title || entry.feedTitle || article?.feedTitle || 'Reading position';
+      const safeUrl = safeHttpUrl(article?.canonicalUrl || entry.canonicalUrl);
       return `
         <article class="saved-card continue-card">
           <div class="saved-card-top">
-            <span class="saved-card-blog">${esc(b?.title || article?.feedTitle || 'Reading position')}</span>
+            <span class="saved-card-blog">${esc(blogTitle)}</span>
             <span class="saved-card-meta">${pct}% read${updated ? ` · ${esc(updated)}` : ''}</span>
           </div>
-          <h3 class="saved-card-title" dir="auto">${esc(article?.title || 'Saved reading position')}</h3>
+          <h3 class="saved-card-title" dir="auto">${esc(title)}</h3>
           <div class="continue-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Reading progress">
             <span class="continue-progress-fill" style="width: ${pct}%"></span>
           </div>
@@ -4376,12 +4445,12 @@ async function refreshLikedShelf() {
   } catch (err) {
     if (token !== likedShelfToken) return;
     const fallback = state.likedIds.map((id) => articleById.get(id)).filter(Boolean);
-    if (fallback.length > 0 || !err?.status || err.status >= 500) {
-      likedItemsList = fallback;
-      likedError = '';
-    } else {
-      likedError = 'Could not load liked articles. Try again when online.';
-    }
+    likedItemsList = fallback;
+    likedError = fallback.length > 0
+      ? ''
+      : err?.status && err.status < 500
+      ? 'Could not load liked articles. Try again.'
+      : 'Liked articles are unavailable. Reconnect and try again.';
   } finally {
     if (token === likedShelfToken) {
       likedLoading = false;
@@ -4396,19 +4465,21 @@ async function refreshLikedShelf() {
 async function refreshContinueShelf() {
   const token = ++continueShelfToken;
   const entries = continueEntriesRaw();
-  const missing = entries
-    .filter((entry) => !articleById.has(entry.articleId))
-    .slice(0, 12);
-  continueLoading = missing.length > 0;
+  const queue = entries.filter((entry) => !articleById.has(entry.articleId));
+  continueLoading = queue.length > 0;
   if (savedShelfOpen && savedView === 'continue') renderSheet();
-  if (missing.length > 0) {
-    await Promise.allSettled(
-      missing.map(async (entry) => {
+  if (queue.length > 0) {
+    const worker = async () => {
+      while (queue.length > 0 && token === continueShelfToken) {
+        const entry = queue.shift();
         try {
           const full = await getArticle(entry.articleId);
           if (full && token === continueShelfToken) registerArticle(full);
         } catch {}
-      })
+      }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(6, queue.length) }, () => worker())
     );
   }
   if (token !== continueShelfToken) return;
@@ -4431,7 +4502,9 @@ function renderSavedPageItemsHtml() {
     return `<p class="saved-empty">${
       savedQuery.trim()
         ? `No saved articles match “${esc(savedQuery.trim())}”.`
-        : 'No saved articles match this filter yet. Tap Save on any card to keep it here.'
+        : savedFilter !== 'all'
+        ? `No ${savedFilter === 'quick' ? 'quick' : 'deep'} saved articles yet.`
+        : 'No saved articles yet. Tap Save on any card to keep it here.'
     }</p>`;
   }
   return `<div class="saved-grid">${items
@@ -4555,13 +4628,29 @@ async function refreshHighlightsShelf() {
   const token = ++highlightsShelfToken;
   savedHighlightsLoading = true;
   savedHighlightsError = '';
+  const pending = loadPendingHighlights().map(pendingToHighlight);
   try {
     const items = await getHighlights();
     if (token !== highlightsShelfToken) return;
-    savedHighlights = Array.isArray(items) ? items : [];
+    const serverItems = Array.isArray(items) ? items : [];
+    const pendingKeys = new Set(
+      pending.map((item) => `${item.articleId}\u0000${normalizeHighlightText(item.quote)}`)
+    );
+    savedHighlights = [
+      ...pending,
+      ...serverItems.filter(
+        (item) =>
+          !pendingKeys.has(`${item.articleId}\u0000${normalizeHighlightText(item.quote)}`)
+      )
+    ];
   } catch {
     if (token !== highlightsShelfToken) return;
-    savedHighlightsError = 'Could not load highlights. Try again when online.';
+    if (pending.length > 0) {
+      savedHighlights = pending;
+      savedHighlightsError = '';
+    } else {
+      savedHighlightsError = 'Could not load highlights. Try again when online.';
+    }
   } finally {
     if (token === highlightsShelfToken) {
       savedHighlightsLoading = false;
@@ -4679,11 +4768,11 @@ function openSavedPage(view = 'articles', { replaceHistory = false } = {}) {
   renderSheet();
   syncBackgroundInert();
   focusInsideModal(sheetMount);
-  refreshSavedShelf();
-  refreshHighlightsShelf();
-  refreshLikedShelf();
-  if (nextView === 'continue') refreshContinueShelf();
-  if (nextView === 'history') refreshHistoryShelf();
+  if (nextView === 'highlights') refreshHighlightsShelf();
+  else if (nextView === 'liked') refreshLikedShelf();
+  else if (nextView === 'continue') refreshContinueShelf();
+  else if (nextView === 'history') refreshHistoryShelf();
+  else refreshSavedShelf();
 }
 
 function safeDecodeRouteSegment(raw) {
@@ -4780,11 +4869,14 @@ async function refreshSavedShelf() {
       registerArticle(item);
       return item;
     });
-  } catch {
+  } catch (err) {
     if (token !== savedShelfToken) return;
     savedItemsList = state.savedIds.map((id) => articleById.get(id)).filter(Boolean);
     if (savedItemsList.length === 0) {
-      savedError = 'Saved articles are unavailable offline. Reconnect to load them.';
+      savedError =
+        err?.status && err.status < 500
+          ? 'Could not load saved articles. Try again.'
+          : 'Saved articles are unavailable. Reconnect and try again.';
     }
   } finally {
     if (token === savedShelfToken) {
@@ -4889,6 +4981,14 @@ function renderAuthScreen(mode = 'login') {
                  </label>`
               : ''
           }
+          ${
+            isSetup && authState.setupTokenRequired
+              ? `<label class="auth-field">
+                   <span>Setup token</span>
+                   <input id="auth-setup-token" name="setupToken" type="password" autocomplete="off" maxlength="256" />
+                 </label>`
+              : ''
+          }
           <p id="auth-error" class="auth-error" role="alert" ${authError ? '' : 'hidden'}>${esc(authError)}</p>
           <button type="submit" class="btn-primary auth-submit" ${authBusy ? 'disabled' : ''}>
             ${isSetup ? 'Create admin account' : 'Sign in'}
@@ -4923,6 +5023,7 @@ async function handleAuthSubmit(event) {
   const password = document.getElementById('auth-password')?.value || '';
   const displayName = document.getElementById('auth-display-name')?.value?.trim() || '';
   const confirm = document.getElementById('auth-confirm')?.value || '';
+  const setupToken = document.getElementById('auth-setup-token')?.value?.trim() || '';
   if (!username || !password) {
     showAuthError('Enter your username and password.');
     return;
@@ -4947,7 +5048,7 @@ async function handleAuthSubmit(event) {
       readLastUserId() || String(readCachedAuthUser()?.id || authState.user?.id || '');
     const result =
       mode === 'setup'
-        ? await setupAccount({ username, displayName, password })
+        ? await setupAccount({ username, displayName, password, setupToken })
         : await loginAccount({ username, password });
     const nextUser = result?.user || null;
     const nextUserId = nextUser?.id ? String(nextUser.id) : '';
@@ -4968,6 +5069,7 @@ async function initializeAuth() {
     const status = await getAuthStatus();
     authState.checked = true;
     authState.needsSetup = Boolean(status?.needsSetup);
+    authState.setupTokenRequired = Boolean(status?.setupTokenRequired);
     authState.user = status?.authenticated ? status.user : null;
     if (authState.needsSetup) {
       authView = 'setup';
@@ -5419,32 +5521,12 @@ function renderCarouselSlide(card, blog, slide, slideNum) {
   }
 
   const isPageOne = slideNum === 1 && !isTechnical;
-  const shortFooterHtml = slide.isShortFinalPage
-    ? `
-      <div class="short-post-inline-footer">
-        <span class="short-post-inline-label">Enjoyed ${esc(blog.title)}?</span>
-        <div style="display: flex; align-items: center; gap: 8px;">
-          <button
-            type="button"
-            class="btn-secondary ${isFollowing ? 'is-following' : ''}"
-            data-action="follow-blog"
-            data-blog-id="${esc(blog.id)}"
-            aria-pressed="${isFollowing ? 'true' : 'false'}"
-          >
-            ${icon(isFollowing ? 'following' : 'follow', { size: 14 })}
-            <span>${isFollowing ? 'Following' : `Follow ${esc(blog.title)}`}</span>
-          </button>
-        </div>
-      </div>
-    `
-    : '';
 
   return `
     <div class="carousel-slide ${isPageOne ? 'is-page-one' : ''}" data-page="${slideNum}">
       <div class="carousel-content">
         <div class="carousel-inner">
           ${renderSlideBlocks(slide.blocks || [], isTechnical)}
-          ${shortFooterHtml}
         </div>
       </div>
     </div>
@@ -6615,6 +6697,8 @@ function queuePendingHighlight(selection) {
 }
 
 function pendingToHighlight(item) {
+  const article = articleById.get(item.articleId);
+  const blog = article ? resolveBlogForArticle(article) : null;
   return {
     id: item.tempId,
     articleId: item.articleId,
@@ -6624,6 +6708,9 @@ function pendingToHighlight(item) {
     note: item.note || '',
     blockId: item.blockId || '',
     createdAt: item.createdAt,
+    articleTitle: item.articleTitle || article?.title || '',
+    feedTitle: item.feedTitle || blog?.title || '',
+    feedDomain: item.feedDomain || blog?.domain || '',
     pending: true
   };
 }
@@ -6654,10 +6741,8 @@ async function restoreDeletedHighlight(highlight) {
     if (!restored) throw new Error('missing_highlight');
     restoreHighlightLocally(restored);
     showToast('Highlight restored');
-    announce('Highlight restored');
   } catch {
     showToast('Could not restore highlight');
-    announce('Could not restore highlight');
   }
 }
 
@@ -6670,7 +6755,6 @@ function restorePendingHighlight(item) {
   }
   restoreHighlightLocally(pendingToHighlight(item));
   showToast('Highlight restored');
-  announce('Highlight restored');
 }
 
 let pendingHighlightsFlush = null;
@@ -6726,15 +6810,25 @@ function flushPendingHighlights() {
 }
 
 function markArticleSavedLocally(articleId) {
-  if (!articleId || state.savedIds.includes(articleId)) return;
-  state = normalizeTaste({ ...state, savedIds: [articleId, ...state.savedIds] });
-  saveLocalTaste(state);
+  if (!articleId) return;
+  if (!state.savedIds.includes(articleId)) {
+    state = normalizeTaste({ ...state, savedIds: [articleId, ...state.savedIds] });
+    saveLocalTaste(state);
+  }
   const saveBtn = document.getElementById('reader-save-btn');
   if (saveBtn) {
     saveBtn.classList.add('is-saved');
     saveBtn.setAttribute('aria-pressed', 'true');
     saveBtn.setAttribute('aria-label', 'Remove from Saved');
     saveBtn.innerHTML = icon('bookmarkFilled', { size: 16 });
+  }
+  updateDockStates();
+  if (savedItemsList.length > 0 && !savedItemsList.some((item) => (item.id || item.articleId) === articleId)) {
+    const art = articleById.get(articleId);
+    if (art) {
+      savedItemsList = [art, ...savedItemsList];
+      if (savedShelfOpen && savedView === 'articles') patchSavedResultsAndCount();
+    }
   }
 }
 
@@ -6975,7 +7069,6 @@ function applyReaderDropCap() {
 function renderReader() {
   syncDocumentTitle();
   if (!readerState) {
-    document.body.classList.remove('reader-open');
     readerMoreOpen = false;
     readerLightbox = null;
     readerNoteEditingId = null;
@@ -6990,11 +7083,9 @@ function renderReader() {
     readerMoreOpen = false;
     readerLightbox = null;
     readerNoteEditingId = null;
-    document.body.classList.remove('reader-open');
     readerMount.innerHTML = '';
     return;
   }
-  document.body.classList.add('reader-open');
   const blog = resolveBlogForArticle(article);
   const accent = safeAccentHex(state.theme === 'dark' ? blog.accentDark : blog.accentLight);
   const isSaved = state.savedIds.includes(article.id);
@@ -7438,6 +7529,14 @@ function patchReaderLightbox() {
   if (slot) slot.innerHTML = renderReaderLightboxHtml();
   const overlay = readerMount.querySelector('.reader-overlay');
   if (overlay) overlay.classList.toggle('is-lightbox-open', Boolean(readerLightbox));
+  const lightboxOpen = Boolean(readerLightbox);
+  ['.reader-header', '.reader-scroll'].forEach((selector) => {
+    const el = readerMount.querySelector(selector);
+    if (!el) return;
+    el.inert = lightboxOpen;
+    if (lightboxOpen) el.setAttribute('aria-hidden', 'true');
+    else el.removeAttribute('aria-hidden');
+  });
 }
 
 function openReaderLightbox(trigger) {
@@ -8449,7 +8548,7 @@ streamMount.addEventListener(
     if (!(img instanceof HTMLImageElement)) return;
     const cardId = img.dataset.heroCardId;
     if (!cardId) return;
-    const frame = img.closest('.hero-cover-frame, .hero-media-frame, .hero-photo-essay-stage');
+    const frame = img.closest('.hero-cover-frame');
     const validImage = img.naturalWidth >= 120 && img.naturalHeight >= 80;
     if (validImage) {
       if (frame) {
@@ -8823,15 +8922,6 @@ appEl.addEventListener('click', async (e) => {
       await loadActiveDeck();
       break;
     }
-    case 'dismiss-gesture-cue': {
-      gestureCueDismissed = true;
-      try {
-        localStorage.setItem(GESTURE_CUE_KEY, '1');
-      } catch {}
-      document.querySelectorAll('.gesture-cue').forEach((cue) => cue.remove());
-      announce('Gesture tips dismissed');
-      break;
-    }
     case 'dismiss-insecure-notice': {
       insecureNoticeDismissed = true;
       try {
@@ -8845,9 +8935,6 @@ appEl.addEventListener('click', async (e) => {
       await switchStreamMode(mode);
       break;
     }
-    case 'load-following-stream':
-      await loadActiveDeck();
-      break;
     case 'next-post':
       goNextPost();
       break;
@@ -8869,7 +8956,7 @@ appEl.addEventListener('click', async (e) => {
       const clamped = Math.max(0, Math.min(slides.length, idx));
       if (clamped === slideIndex) break;
       scrollToSlide(clamped);
-      announce(clamped === 0 ? 'Cover' : `Page ${clamped} of ${slides.length}`);
+      announce(slideAriaLabel(slides, clamped));
       break;
     }
     case 'open-reader': {
@@ -9043,7 +9130,6 @@ appEl.addEventListener('click', async (e) => {
       if (!article) break;
       const ok = await copyTextToClipboard(readerArticleUrl(article));
       showToast(ok ? 'Link copied' : 'Could not copy link');
-      announce(ok ? 'Link copied' : 'Could not copy link');
       break;
     }
     case 'share-article': {
@@ -9154,6 +9240,7 @@ appEl.addEventListener('click', async (e) => {
       else if (savedView === 'liked') refreshLikedShelf();
       else if (savedView === 'continue') refreshContinueShelf();
       else if (savedView === 'history') refreshHistoryShelf();
+      else refreshSavedShelf();
       break;
     }
     case 'clear-history': {
@@ -9167,11 +9254,13 @@ appEl.addEventListener('click', async (e) => {
       if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
       try {
         await clearHistory();
+        try {
+          localStorage.removeItem(READER_POSITIONS_KEY);
+        } catch {}
         historyItemsList = [];
         savedQuery = '';
         renderSheet();
         showToast('History cleared');
-        announce('History cleared');
       } catch {
         if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
         showToast('Could not clear history');
@@ -9218,18 +9307,9 @@ appEl.addEventListener('click', async (e) => {
         if (readerState?.articleId === selection.articleId && hl) {
           readerHighlights = [hl, ...readerHighlights.filter((item) => item.id !== hl.id)];
           markArticleSavedLocally(selection.articleId);
-          const savedList = savedItemsList;
-          if (savedList.length > 0 && !savedList.some((item) => (item.id || item.articleId) === selection.articleId)) {
-            const art = articleById.get(selection.articleId);
-            if (art) {
-              savedItemsList = [art, ...savedList];
-              if (savedShelfOpen) patchSavedResultsAndCount();
-            }
-          }
           patchReaderHighlights();
           applyReaderHighlights();
           showToast('Highlight saved · Article kept in Saved');
-          announce('Highlight saved');
         }
         pendingHighlightSelection = null;
         window.getSelection?.()?.removeAllRanges?.();
@@ -9242,13 +9322,11 @@ appEl.addEventListener('click', async (e) => {
           patchReaderHighlights();
           applyReaderHighlights();
           showToast('Saved offline · will sync when back online');
-          announce('Highlight saved offline');
           pendingHighlightSelection = null;
           window.getSelection?.()?.removeAllRanges?.();
           hideHighlightSelectionBar();
         } else {
           showToast(err?.status === 401 ? 'Sign in to save highlights' : 'Could not save highlight');
-          announce('Could not save highlight');
         }
       } finally {
         highlightSaving = false;
@@ -9292,7 +9370,6 @@ appEl.addEventListener('click', async (e) => {
         patchReaderHighlights();
         if (savedShelfOpen && savedView === 'highlights') patchSavedResultsAndCount();
         showToast(note ? 'Note saved offline' : 'Note cleared offline');
-        announce('Highlight note saved offline');
         break;
       }
       highlightNoteSaving = true;
@@ -9312,11 +9389,9 @@ appEl.addEventListener('click', async (e) => {
         patchReaderHighlights();
         if (savedShelfOpen && savedView === 'highlights') patchSavedResultsAndCount();
         showToast(updated?.note ? 'Note saved' : 'Note cleared');
-        announce('Highlight note saved');
       } catch {
         if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
         showToast('Could not save note');
-        announce('Could not save note');
       } finally {
         highlightNoteSaving = false;
       }
@@ -9339,7 +9414,6 @@ appEl.addEventListener('click', async (e) => {
           undoLabel: pendingItem ? 'Undo' : null,
           onUndo: () => restorePendingHighlight(pendingItem)
         });
-        announce('Queued highlight removed');
         break;
       }
       const removed =
@@ -9358,11 +9432,9 @@ appEl.addEventListener('click', async (e) => {
           undoLabel: removed ? 'Undo' : null,
           onUndo: () => restoreDeletedHighlight(removed)
         });
-        announce('Highlight removed');
       } catch {
         if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
         showToast('Could not remove highlight');
-        announce('Could not remove highlight');
       }
       break;
     }
@@ -9385,7 +9457,6 @@ appEl.addEventListener('click', async (e) => {
           undoLabel: pendingItem ? 'Undo' : null,
           onUndo: () => restorePendingHighlight(pendingItem)
         });
-        announce('Queued highlight removed');
         break;
       }
       const removed =
@@ -9406,11 +9477,9 @@ appEl.addEventListener('click', async (e) => {
           undoLabel: removed ? 'Undo' : null,
           onUndo: () => restoreDeletedHighlight(removed)
         });
-        announce('Highlight removed');
       } catch {
         if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
         showToast('Could not remove highlight');
-        announce('Could not remove highlight');
       }
       break;
     }
@@ -9566,6 +9635,7 @@ appEl.addEventListener('click', async (e) => {
       const siteUrl = urlInput instanceof HTMLInputElement ? urlInput.value.trim() : '';
       discoverCandidates = [];
       discoverCandidateIndex = 0;
+      discoverSiteUrl = '';
       patchDiscoverCandidates();
       if (!siteUrl) {
         if (errorEl) {
@@ -9590,6 +9660,7 @@ appEl.addEventListener('click', async (e) => {
         } else {
           discoverCandidates = candidates;
           discoverCandidateIndex = 0;
+          discoverSiteUrl = typeof data?.url === 'string' ? data.url : '';
           const first = candidates[0];
           if (urlInput instanceof HTMLInputElement && first.feedUrl) urlInput.value = first.feedUrl;
           if (
@@ -9605,7 +9676,6 @@ appEl.addEventListener('click', async (e) => {
               ? 'Feed found. Review and click Add feed.'
               : `Found ${candidates.length} feeds. Pick one, then click Add feed.`;
           if (statusEl) statusEl.textContent = message;
-          announce(message);
         }
       } catch (err) {
         if (statusEl) statusEl.textContent = '';
@@ -9614,8 +9684,6 @@ appEl.addEventListener('click', async (e) => {
           errorEl.textContent = message;
           errorEl.hidden = false;
         }
-        showToast(message);
-        announce(message);
       } finally {
         if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
       }
@@ -9642,7 +9710,6 @@ appEl.addEventListener('click', async (e) => {
       const message = `Using ${candidate.title || candidate.feedUrl}. Review and click Add feed.`;
       const statusEl = document.getElementById('add-feed-status');
       if (statusEl) statusEl.textContent = message;
-      announce(message);
       break;
     }
     case 'add-feed': {
@@ -9664,12 +9731,17 @@ appEl.addEventListener('click', async (e) => {
       }
       if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
       try {
-        const res = await addFeed({ feedUrl, title, topics: selectedTopics });
+        const res = await addFeed({
+          feedUrl,
+          title,
+          topics: selectedTopics,
+          siteUrl: discoverSiteUrl || ''
+        });
         discoverCandidates = [];
         discoverCandidateIndex = 0;
+        discoverSiteUrl = '';
         patchDiscoverCandidates();
         showToast(`Added ${res?.feed?.title || 'feed'}`);
-        announce('Feed added and syncing');
         await refreshTuneFeeds();
       } catch (err) {
         const message = errorMessageForAction(
@@ -9680,8 +9752,6 @@ appEl.addEventListener('click', async (e) => {
           errorEl.textContent = message;
           errorEl.hidden = false;
         }
-        showToast(message);
-        announce(message);
         if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
       }
       break;
@@ -9705,13 +9775,11 @@ appEl.addEventListener('click', async (e) => {
           );
         }
         showToast(nextStatus === 'paused' ? 'Feed paused' : 'Feed resumed');
-        announce(nextStatus === 'paused' ? 'Feed paused' : 'Feed resumed');
         if (tuneDrawerOpen) renderSheet();
       } catch (err) {
         if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
         const message = err?.payload?.error || 'Could not update feed.';
         showToast(message);
-        announce(message);
       }
       break;
     }
@@ -9745,7 +9813,6 @@ appEl.addEventListener('click', async (e) => {
         }
         invalidateStreamCaches();
         showToast('Feed removed');
-        announce('Feed removed');
         if (tuneDrawerOpen) renderSheet();
         const card = currentCard();
         loadActiveDeck({ restorePostId: card?.id || null, restoreSlide: slideIndex }).catch(() => {});
@@ -9753,7 +9820,6 @@ appEl.addEventListener('click', async (e) => {
         if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
         const message = err?.payload?.error || 'Could not remove feed.';
         showToast(message);
-        announce(message);
       }
       break;
     }
@@ -9797,6 +9863,9 @@ sheetMount.addEventListener('input', (e) => {
   if (target.id === 'browse-search') {
     browseQuery = target.value;
     patchBrowseResults();
+  }
+  if (target.id === 'add-feed-url') {
+    discoverSiteUrl = '';
   }
 });
 
@@ -9878,7 +9947,6 @@ opmlFileInput.addEventListener('change', async (e) => {
       message = 'No new feeds imported';
     }
     showToast(message);
-    announce(message);
     if (!state.onboardingComplete) {
       const boot = await getBootstrap().catch(() => null);
       if (boot) ingestBootstrapPayload(boot);
@@ -9890,7 +9958,6 @@ opmlFileInput.addEventListener('change', async (e) => {
   } catch (err) {
     const message = errorMessageForAction(err, 'Could not import that OPML file.');
     showToast(message);
-    announce(message);
   } finally {
     e.target.value = '';
   }
@@ -9933,7 +10000,7 @@ function seekFromSlideRail(clientX, rail) {
   const target = Math.round(ratio * slides.length);
   if (target === slideIndex) return;
   scrollToSlide(target);
-  announce(target === 0 ? 'Cover' : `Page ${target} of ${slides.length}`);
+  announce(slideAriaLabel(slides, target));
 }
 
 appEl.addEventListener('pointerdown', (e) => {
