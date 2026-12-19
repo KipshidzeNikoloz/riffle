@@ -7125,26 +7125,27 @@ function renderReader() {
   readerHeadings = headings;
   const articleLang = String(article.language || 'en').trim() || 'en';
   const articleDir = languageDirection(articleLang);
+  const contentsButtonsHtml = headings
+    .map(
+      (h) => `
+        <button
+          type="button"
+          class="reader-contents-item level-${h.level}"
+          data-action="jump-reader-heading"
+          data-anchor-id="${esc(h.id)}"
+        >
+          ${esc(h.text)}
+        </button>
+      `
+    )
+    .join('');
   const mobileContentsHtml =
     headings.length >= 3
       ? `
         <details class="reader-contents-mobile">
           <summary>Contents</summary>
           <nav class="reader-contents-nav" aria-label="Article sections">
-            ${headings
-              .map(
-                (h) => `
-              <button
-                type="button"
-                class="reader-contents-item level-${h.level}"
-                data-action="jump-reader-heading"
-                data-anchor-id="${esc(h.id)}"
-              >
-                ${esc(h.text)}
-              </button>
-            `
-              )
-              .join('')}
+            ${contentsButtonsHtml}
           </nav>
         </details>
       `
@@ -7170,20 +7171,7 @@ function renderReader() {
         <aside class="reader-contents" aria-label="Contents" lang="${esc(articleLang)}" dir="${articleDir}">
           <div class="reader-contents-title">Contents</div>
           <nav class="reader-contents-nav" aria-label="Article sections">
-            ${headings
-              .map(
-                (h) => `
-              <button
-                type="button"
-                class="reader-contents-item level-${h.level}"
-                data-action="jump-reader-heading"
-                data-anchor-id="${esc(h.id)}"
-              >
-                ${esc(h.text)}
-              </button>
-            `
-              )
-              .join('')}
+            ${contentsButtonsHtml}
           </nav>
         </aside>
       `
