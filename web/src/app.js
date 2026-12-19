@@ -590,6 +590,97 @@ function getCachedSlideLayout() {
   return { budget: measuredSlideBudget, width: measuredSlideWidth };
 }
 
+const MAX_CAROUSEL_CONTENT_SLIDES = 12;
+
+function paginateBlocksToContentSlides(blocks, options) {
+  return paginateArticle({ blocks: Array.isArray(blocks) ? blocks : [] }, options).filter(
+    (slide) => slide && slide.kind === 'content'
+  );
+}
+
+function buildServerTrailerSlides(card, options) {
+  if (!card || !Array.isArray(card.slides) || card.slides.length === 0) return null;
+  const handoffSource = card.slides.find((slide) => slide && slide.kind === 'reader-handoff');
+  if (!handoffSource) return null;
+  if (card.carouselMode && card.carouselMode !== 'highlight-trailer') return null;
+  const content = [];
+  for (const slide of card.slides) {
+    if (!slide || slide.kind !== 'content') continue;
+    content.push(...paginateBlocksToContentSlides(slide.blocks, options));
+  }
+  if (content.length === 0) return null;
+  const bounded = content.slice(0, MAX_CAROUSEL_CONTENT_SLIDES);
+  return [
+    ...bounded,
+    {
+      index: bounded.length + 1,
+      kind: 'reader-handoff',
+      resumeAnchorId: handoffSource.resumeAnchorId || 'resume-anchor',
+      remainingMinutes: Number(handoffSource.remainingMinutes) || 4,
+      blocks: []
+    }
+  ];
+}
+
+function pickClientPreviewBlocks(card) {
+  const blocks = Array.isArray(card?.blocks) ? card.blocks : [];
+  if (blocks.length === 0) return [];
+  const substantive = (block) => {
+    if (!block || typeof block !== 'object') return false;
+    if (block.type === 'paragraph' || block.type === 'blockquote') {
+      return String(block.text || '').trim().length >= 60;
+    }
+    if (block.type === 'code') return String(block.code || '').trim().length >= 40;
+    if (block.type === 'list') {
+      return Array.isArray(block.items) && block.items.join(' ').trim().length >= 60;
+    }
+    return false;
+  };
+  const candidates = blocks
+    .map((block, index) => ({ block, index }))
+    .filter(({ block }) => substantive(block));
+  if (candidates.length === 0) return [];
+  const scoreOf = ({ block }) =>
+    (Number(block.highlightScore) || 0) + (block.type === 'blockquote' ? 0.12 : 0);
+  const ranked = [...candidates].sort((a, b) => {
+    const diff = scoreOf(b) - scoreOf(a);
+    return diff !== 0 ? diff : a.index - b.index;
+  });
+  const picked = [];
+  const opener = candidates.find(
+    ({ block }) => block.type === 'paragraph' || block.type === 'blockquote'
+  );
+  if (opener) picked.push(opener);
+  for (const entry of ranked) {
+    if (picked.length >= 3) break;
+    if (!picked.includes(entry)) picked.push(entry);
+  }
+  picked.sort((a, b) => a.index - b.index);
+  return picked.map(({ block }) => block);
+}
+
+function buildClientPreviewSlides(card, options) {
+  const blocks = pickClientPreviewBlocks(card);
+  if (blocks.length === 0) return null;
+  const content = [];
+  for (const block of blocks) {
+    content.push(...paginateBlocksToContentSlides([block], options));
+  }
+  if (content.length === 0) return null;
+  const bounded = content.slice(0, MAX_CAROUSEL_CONTENT_SLIDES);
+  const mins = Number(card.estimatedReadMinutes) || 1;
+  return [
+    ...bounded,
+    {
+      index: bounded.length + 1,
+      kind: 'reader-handoff',
+      resumeAnchorId: null,
+      remainingMinutes: Math.max(1, mins - 1),
+      blocks: []
+    }
+  ];
+}
+
 function getSlidesForCard(card, layout = null) {
   if (!card) return [];
   const vh = typeof window !== 'undefined' ? window.innerHeight || 800 : 800;
@@ -603,15 +694,25 @@ function getSlidesForCard(card, layout = null) {
     Number.isFinite(Number(layout?.width)) && Number(layout.width) > 0
       ? Math.round(Number(layout.width))
       : null;
-  const key = `${card.id}:${Math.round(vw)}x${Math.round(vh)}:${fontSize}:${card.carouselMode || 'complete'}:${card.blocks?.length || 0}:${budget ?? 'auto'}:${width ?? 'auto'}`;
+  const serverSlidesCount = Array.isArray(card.slides) ? card.slides.length : 0;
+  const key = `${card.id}:${Math.round(vw)}x${Math.round(vh)}:${fontSize}:${card.carouselMode || 'complete'}:${card.blocks?.length || 0}:${serverSlidesCount}:${budget ?? 'auto'}:${width ?? 'auto'}`;
   if (slideCache.has(key)) return slideCache.get(key);
-  const slides = paginateArticle(card, {
+  const options = {
     viewportHeight: vh,
     viewportWidth: vw,
     fontSize,
     contentBudget: budget,
     contentWidth: width
-  });
+  };
+  let slides = buildServerTrailerSlides(card, options);
+  if (!slides) {
+    slides = paginateArticle(card, options);
+    const contentCount = slides.filter((slide) => slide && slide.kind === 'content').length;
+    if (contentCount > MAX_CAROUSEL_CONTENT_SLIDES) {
+      const preview = buildClientPreviewSlides(card, options);
+      if (preview) slides = preview;
+    }
+  }
   slideCache.set(key, slides);
   return slides;
 }
