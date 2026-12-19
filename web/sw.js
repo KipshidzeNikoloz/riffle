@@ -1,4 +1,5 @@
-const CACHE_NAME = 'riffle-web-v5';
+const CACHE_NAME = 'riffle-web-v6';
+const MAX_CACHE_ENTRIES = 80;
 const ASSETS = [
   './',
   './index.html',
@@ -19,18 +20,43 @@ const ASSETS = [
   './icons/icon-512.png'
 ];
 
+function isCacheableResponse(res) {
+  if (!res || res.status !== 200) return false;
+  const cacheControl = (res.headers.get('cache-control') || '').toLowerCase();
+  return !cacheControl.includes('no-store');
+}
+
+async function putBounded(cacheKey, response) {
+  const cache = await caches.open(CACHE_NAME);
+  await cache.put(cacheKey, response);
+  const keys = await cache.keys();
+  if (keys.length > MAX_CACHE_ENTRIES) {
+    await Promise.all(
+      keys.slice(0, keys.length - MAX_CACHE_ENTRIES).map((key) => cache.delete(key))
+    );
+  }
+}
+
 self.addEventListener('install', (event) => {
   event.waitUntil(caches.open(CACHE_NAME).then((cache) => cache.addAll(ASSETS)));
-  self.skipWaiting();
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil(
     caches.keys().then((keys) =>
-      Promise.all(keys.filter((k) => k !== CACHE_NAME).map((k) => caches.delete(k)))
+      Promise.all(
+        keys
+          .filter((key) => key.startsWith('riffle-web-') && key !== CACHE_NAME)
+          .map((key) => caches.delete(key))
+      )
     )
   );
-  self.clients.claim();
+});
+
+self.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'SKIP_WAITING') {
+    self.skipWaiting();
+  }
 });
 
 self.addEventListener('fetch', (event) => {
@@ -40,34 +66,35 @@ self.addEventListener('fetch', (event) => {
   if (url.origin !== self.location.origin) return;
   if (url.pathname.startsWith('/api/')) return;
 
-  // Network-First for HTML navigations so self-hosted upgrades propagate immediately
+  // Network-first for navigations; cache only the SPA shell under one bounded key.
   if (event.request.mode === 'navigate') {
     event.respondWith(
-      fetch(event.request)
-        .then((res) => {
-          if (res.ok) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then((c) => c.put(event.request, copy));
+      (async () => {
+        try {
+          const res = await fetch(event.request);
+          if (isCacheableResponse(res)) {
+            await putBounded('./index.html', res.clone());
           }
           return res;
-        })
-        .catch(() => caches.match('./index.html'))
+        } catch {
+          return (await caches.match('./index.html')) || Response.error();
+        }
+      })()
     );
     return;
   }
 
-  // Stale-While-Revalidate for same-origin static assets
+  // Stale-While-Revalidate for same-origin static assets.
   event.respondWith(
     caches.match(event.request).then((cached) => {
       const networkFetch = fetch(event.request)
         .then((res) => {
-          if (res.ok) {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then((c) => c.put(event.request, copy));
+          if (isCacheableResponse(res)) {
+            putBounded(event.request, res.clone()).catch(() => {});
           }
           return res;
         })
-        .catch(() => cached);
+        .catch(() => cached || Response.error());
       return cached || networkFetch;
     })
   );
