@@ -15,7 +15,7 @@ import httpx
 DATA_DIR = Path(os.environ.get("RIFFLE_DATA_DIR") or (Path(__file__).resolve().parent.parent / "data"))
 DB_PATH = DATA_DIR / "riffle.db"
 SEED_PATH = Path(__file__).parent / "seed_feeds.json"
-USER_AGENT = "Riffle/1.0 (+https://github.com/selfhosted/riffle)"
+USER_AGENT = "Riffle/1.0 (+https://github.com/KipshidzeNikoloz/riffle)"
 
 _BLOCKED_HOSTNAMES = frozenset({
     "localhost",
@@ -75,7 +75,7 @@ def is_safe_public_url(url: str) -> bool:
     if parsed.scheme.lower() not in ("http", "https"):
         return False
 
-    if parsed.username or parsed.password:
+    if "@" in parsed.netloc or parsed.username or parsed.password:
         return False
 
     hostname = (parsed.hostname or "").strip().rstrip(".").lower()

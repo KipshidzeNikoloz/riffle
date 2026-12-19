@@ -66,7 +66,7 @@ Defining what the app will *never* include protects its soul:
   5-min break  ──► Open Riffle             ──► Instant Hero Card        ──► Swipe past (teaches "not now")
   or evening       (zero menu/inbox)           (visual + sharp hook)        OR Flick Carousel (reads smoothly)
   wind-down                                                                 OR Tap Full Reader (deep dive)
-                                                                            OR Save / Boost Blog (refines stream)
+                                                                            OR Save / Follow Blog (refines stream)
 ```
 
 Notice how **even a passive swipe teaches the system gently** without demanding thumbs-up/thumbs-down homework, while explicit actions (*Save*, *More like this*, *Mute site*) give immediate, predictable control.

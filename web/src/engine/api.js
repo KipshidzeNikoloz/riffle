@@ -324,6 +324,19 @@ export async function deleteFeed(feedId) {
   });
 }
 
+export async function listBackfillRuns(feedId) {
+  return requestJson(`/api/feeds/${encodeURIComponent(feedId)}/backfill`);
+}
+
+export async function startBackfill(feedId, { sitemapUrl = '', maxItems = 20 } = {}) {
+  const payload = { maxItems };
+  if (sitemapUrl) payload.sitemapUrl = sitemapUrl;
+  return requestJson(`/api/feeds/${encodeURIComponent(feedId)}/backfill`, {
+    method: 'POST',
+    body: JSON.stringify(payload)
+  });
+}
+
 export async function getFeed(feedId) {
   if (!feedId) return null;
   return requestJson(`/api/feeds/${encodeURIComponent(feedId)}`);

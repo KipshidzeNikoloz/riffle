@@ -8,7 +8,7 @@ Because Riffle is built **self-hosted first**, everything runs neatly out of **o
 1. **The Self-Hosted Feed & Sync Server (Single Container + SQLite):**
    Polite background workers fetch RSS/Atom/JSON feeds on a schedule, clean up broken HTML, extract readable text and safe hero images, slice articles into ready-to-render Carousel blocks, map links between blogs (the Blogroll Graph), and store your personal `UserTasteProfile` and `SavedItem` snapshots—giving you effortless **phone ↔ desktop sync** across your own devices with zero third-party accounts.
 2. **The Offline-Ready PWA Client (Phone & Desktop Browser):**
-   Caches a rolling deck of **30–50 pre-rendered cards** and your Saved Shelf in IndexedDB so swiping is instantaneous even on the subway or airplane mode, then quietly syncs interactions back to your home server whenever you're online.
+   Caches a rolling deck of cards, the Saved Shelf, highlights, and queued offline interactions in localStorage so swiping is instantaneous even offline, then quietly syncs interactions back to your home server whenever you're online. Service-worker shell caching is bounded and requires a secure context.
 
 ---
 
@@ -47,7 +47,7 @@ export interface Feed {
 
   // Curation & quality metadata
   topics: string[];               // e.g., ["indie-tech", "urbanism"]
-  sourceTier: 'curated' | 'blogroll-discovered' | 'user-imported';
+  sourceTier: 'curated' | 'imported';
   qualityScore: number;           // 0..1 (full-text reliability, low-spam, readability)
   postsPerWeekAvg: number;        // Used for adaptive polling & anti-firehose cap
   isFullTextFeed: boolean;
@@ -136,15 +136,18 @@ export interface BlogrollEdge {
 }
 ```
 
-### 5. Local-First User State (Stored On-Device in IndexedDB)
+### 5. User State (Server Taste Rows + Local Storage Caches)
 ```ts
 export interface UserTasteProfile {
   selectedTopics: string[];
   topicWeights: Record<string, number>;     // -1.0 .. +2.0 dynamic affinity
-  blogWeights: Record<string, number>;      // -1.0 .. +3.0 (Boosted / natural / downgraded)
+  blogWeights: Record<string, number>;      // -1.0 .. +3.0 (followed / natural / downgraded)
+  followedFeedIds: string[];
+  likedIds: string[];
+  savedIds: string[];
   mutedFeedIds: string[];
   mutedTopics: string[];
-  importedFeedIds: string[];                // From user OPML
+  importedFeeds: Array<{ title: string; feedUrl: string; siteUrl?: string }>;
 
   // Transparent user dials (Tune Drawer)
   dials: {
@@ -154,8 +157,8 @@ export interface UserTasteProfile {
   };
 
   // Recent history for deduplication & anti-repetition (no unread counter!)
-  seenArticleIds: Array<{ id: string; seenAt: string }>;
-  recentFeedAppearances: Record<string, string[]>; // Timestamps for frequency caps
+  seenArticleIds: string[];
+  recentFeedAppearances: Record<string, string[]>;
 }
 
 export interface InteractionEvent {
@@ -172,9 +175,15 @@ export interface InteractionEvent {
     | 'reader-open'         // Opened Full Reader
     | 'reader-deep-scroll'  // Scrolled >= 65% of Full Reader
     | 'save'
-    | 'boost-blog'
-    | 'less-like-this'
+    | 'unsave'
+    | 'like'
+    | 'unlike'
+    | 'follow-blog'
+    | 'unfollow-blog'
     | 'mute-blog'
+    | 'unmute-blog'
+    | 'less-like-this'
+    | 'undo-less'
     | 'open-original';
   meta?: {
     dwellMs?: number;
@@ -274,11 +283,18 @@ Because there is no multi-tenant commercial bloat, the server API stays tiny and
 
 | Endpoint | Purpose |
 | :--- | :--- |
-| `GET /api/deck` | Returns the next composed batch of 20–30 cards (Hero + Carousel slides + `reasonLabel`) excluding already-seen/muted IDs. |
-| `GET /api/articles/:id` | Returns full `readerHtml` and anchor metadata when opening Full Reader (also prefetched for cards in the active deck). |
-| `GET /api/feeds/:id/more` | Powers the **More from this blog** sheet: blog bio, Boost/Mute state, recent + Evergreen posts (no unread counts), and up to 5 Blogroll neighbors. |
-| `POST /api/events` | Batch-ingests `InteractionEvent[]` (dwell, carousel depth, saves, boosts, mutes) and updates `UserTasteProfile`. |
-| `GET/PUT /api/taste` | Reads/updates Tune Drawer dials, active topics, boosted/muted blogs. |
-| `GET/POST/DELETE /api/saved` | Manages the Saved Shelf (offline-friendly snapshots). |
-| `POST /api/opml/import` & `GET /api/opml/export` | Bring your own feeds in, or export your discovered favorites anytime. |
-| `GET /api/status` | Live `SyncJobState` for the Tune Drawer (active polling progress, elapsed time, last sync, cached count—redacting internal paths/secrets). |
+| `GET /api/deck` | Returns the next composed batch of cards (`for-you`, `following`, or `blog`) with Hero + Carousel slides and `reasonLabel`. |
+| `GET /api/bootstrap` | Returns topics, merged taste, scoped stats/sync status, and starter blogs. |
+| `GET /api/articles/:id` | Returns full `readerHtml`, blocks, slides, and hero data for visible articles (authoritative article fetch when opening Full Reader). |
+| `GET /api/search` | Searches visible cached articles via FTS5/search_text with bounded pagination. |
+| `GET/POST /api/feeds` & `PATCH/DELETE /api/feeds/:id` | List/search, probe/add, edit (title/topics/pause), and remove imported feeds; shared feeds are admin-managed. |
+| `GET /api/feeds/:id/articles` | Paginated creator/archive stream for a blog. |
+| `GET/POST /api/feeds/:id/backfill` | List and queue opt-in sitemap backfill runs for owned/admin feeds. |
+| `POST /api/events` | Batch-ingests interaction signals (dwell, carousel depth, like, save, follow, mute, less-like-this, open-original) atomically into the user's taste. |
+| `GET/PUT /api/taste` | Read/update Tune Drawer dials, topics, followed/muted feeds. |
+| `GET /api/saved`, `GET /api/liked`, `GET/POST/PATCH/DELETE /api/highlights` | Saved shelf snapshots, liked shelf, and highlights with notes/block anchors. |
+| `GET /api/export` | Per-user JSON data export. |
+| `POST /api/opml/import` & `GET /api/opml/export` | Import/export OPML subscriptions and blogrolls. |
+| `GET /api/status` & `POST /api/sync/refresh` | Scoped sync state and manual refresh trigger. |
+| `GET /api/image` | SSRF-safe image proxy with magic-byte validation, bounded concurrency, and cache. |
+| `/api/auth/*`, `GET/POST/DELETE /api/users*` | Login/setup/logout/password rotation and admin account management. |

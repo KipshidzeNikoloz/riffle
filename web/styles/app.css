@@ -298,6 +298,18 @@ button {
   padding-top: 8px;
 }
 
+.auth-admin-user-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-height: 44px;
+}
+
+.auth-delete-user-btn {
+  flex-shrink: 0;
+}
+
 /* ============================================================
    ONBOARDING
    ============================================================ */

@@ -219,6 +219,7 @@ def test_highlight_block_id_and_note_update_isolation(tmp_path, monkeypatch):
         assert updated.json()["highlight"]["blockId"] == "blk-4-abcdef1234"
         cleared = client.patch(f"/api/highlights/{highlight['id']}", json={"note": ""}, headers=headers)
         assert cleared.json()["highlight"]["note"] == ""
+        assert client.patch(f"/api/highlights/{highlight['id']}", json={"note": None}, headers=headers).json()["highlight"]["note"] == ""
         assert client.patch(f"/api/highlights/{highlight['id']}", json={}, headers=headers).status_code == 400
         assert client.patch(f"/api/highlights/{highlight['id']}", json={"note": 5}, headers=headers).status_code == 400
         assert client.patch(f"/api/highlights/{highlight['id']}", json={"note": "x" * 1001}, headers=headers).status_code == 400

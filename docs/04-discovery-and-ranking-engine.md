@@ -39,7 +39,8 @@ Every time you interact with a card, your local `UserTasteProfile` updates `topi
 | **Carousel complete** (reached Outtro) | Strong positive | `+0.14` | `+0.25` | Finished the whole piece. |
 | **Full Reader open + deep scroll (`>= 65%`)** | Very strong positive | `+0.18` | `+0.35` | Invested real attention in this writer. |
 | **Save to Shelf** | Explicit strong positive | `+0.20` | `+0.40` | Worth keeping. |
-| **Tap "More like this" / Boost Blog** | Explicit direct control | `+0.25` | `+0.80` | Clear request to see this blog & its neighbors. |
+| **Follow Blog** | Explicit direct control | `+0.22` | `+0.80` | Clear request to see this blog & its neighbors. |
+| **Like post** | Explicit positive | `+0.16` | `+0.35` | Small direct signal for an individual post. |
 | **Tap "Less like this"** | Explicit negative | `-0.18` | `-0.60` | Cool down this angle quickly. |
 | **Mute Blog** | Hard filter | `0.00` | `-∞` (excluded) | Never show this blog again (undoable in Tune). |
 
@@ -64,7 +65,7 @@ Score(article) =
 
 ### What each term means
 1. **`TopicAffinity` (0..1):** Average of the user's weights across the article's topics, normalized to `0..1`.
-2. **`BlogAffinity` (0..1):** Normalized affinity for this specific blog (new/unseen blogs start at a healthy neutral `0.45`, boosted blogs approach `1.0`).
+2. **`BlogAffinity` (0..1):** Normalized affinity for this specific blog (new/unseen blogs start at a healthy neutral `0.45`, followed blogs approach `1.0`).
 3. **`ContentQuality` (0..1):** Precomputed during ingestion—rewards full-text readability, well-formed paragraphs, clean images or code blocks, and penalizes ultra-short link-stub posts (`< 80 words`) or noisy boilerplate.
 4. **`TimeScore` (0..1):** Uses two curves instead of pure reverse-chronological sorting:
    - *Timely posts:* Gentle half-life decay over ~10 days (`1 / (1 + ageDays / 10)`).
@@ -119,7 +120,7 @@ Collaborative filtering ("users like you also read...") fails when an app is sma
 Every Hero Card carries a calm, single-line origin cue—building trust and turning discovery into a delight rather than a creepy black box:
 
 - `From your Urbanism pack`
-- `Because you boosted Low-Tech Magazine`
+- `Because you follow Low-Tech Magazine`
 - `Linked by a blog you saved`
 - `Evergreen pick · Personal Essays`
 - `From your imported OPML`

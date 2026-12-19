@@ -1159,7 +1159,10 @@ async def api_feed_update(request: Request) -> JSONResponse:
 
     database.update_feed_metadata(feed_id, updates)
     if updates.get("status") == "active":
-        database.update_feed_sync_state(feed_id, {"nextFetchAt": None, "lastError": ""})
+        database.update_feed_sync_state(
+            feed_id,
+            {"nextFetchAt": None, "lastError": "", "consecutiveFailures": 0},
+        )
         _start_sync_task(request.app)
     return JSONResponse({"feed": database.get_feed(feed_id)})
 
@@ -1666,12 +1669,15 @@ async def api_highlight_update(request: Request) -> JSONResponse:
     payload = await _json_object(request)
     if payload is None:
         return JSONResponse({"error": "JSON body must be an object"}, status_code=400)
-    note = payload.get("note") if "note" in payload else None
+    has_note = "note" in payload
+    note = payload.get("note") if has_note else None
     block_id = payload.get("blockId") if "blockId" in payload else None
-    if note is None and block_id is None:
+    if not has_note and block_id is None:
         return JSONResponse({"error": "note or blockId is required"}, status_code=400)
-    if note is not None and (not isinstance(note, str) or len(note) > 1000):
+    if has_note and note is not None and (not isinstance(note, str) or len(note) > 1000):
         return JSONResponse({"error": "note must be a string up to 1000 characters"}, status_code=400)
+    if has_note and note is None:
+        note = ""
     if block_id is not None and (not isinstance(block_id, str) or len(block_id) > 64):
         return JSONResponse({"error": "blockId must be a string up to 64 characters"}, status_code=400)
     updated = database.update_highlight(user_id, highlight_id, note=note, block_id=block_id)
@@ -2004,7 +2010,6 @@ routes = [
     Route("/api/opml/export", api_opml_export, methods=["GET"]),
     Route("/api/status", api_status, methods=["GET"]),
     Route("/api/sync/refresh", api_sync_refresh, methods=["POST"]),
-    Route("/api/refresh", api_sync_refresh, methods=["POST"]),
     Route("/api/image", api_image, methods=["GET"]),
     Route("/articles/{article_id}", spa_index, methods=["GET"]),
     Route("/feeds/{feed_id}", spa_index, methods=["GET"]),

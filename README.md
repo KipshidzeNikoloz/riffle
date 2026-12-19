@@ -29,9 +29,10 @@ Traditional RSS readers treat blogs like email: folders on the left, bold unread
 - **Hero Card + Carousel + Full Reader** reading loop in the Amber Tide glass-card design, with reserved cover-image space when an article has one.
 - **Tune drawer:** exploration/length dials, topic selection, followed/muted blogs, theme (Archival Paper / Espresso), feed status.
 - **Search (Ctrl/⌘K)** across cached articles and blogs, plus **Like, Save, Follow, Mute, Less like this** actions with Undo and a Saved Shelf.
+- **Accounts & sessions:** first-run admin setup (optional `RIFFLE_SETUP_TOKEN`), admin account management, per-user change-password, HttpOnly session cookies, and layered login/password rate limits.
 - **OPML import/export**, RSS/Atom/JSON feed ingestion, article extraction (Trafilatura), readable Markdown-like blocks.
-- **Installable offline-capable PWA** with service-worker app shell, cached deck, and queued offline actions.
-- **Hardened self-hosted backend:** strict HTML sanitizer, CSP, SSRF guard with DNS-pinned transport, streamed fetch size caps, authenticated image proxy/cache, CSRF/content-type guard on mutating API routes, OPML entity/DOCTYPE rejection.
+- **Installable offline-capable PWA** with bounded service-worker app shell, cached deck, and queued offline actions (events, taste, highlights, notes) that sync when online.
+- **Hardened self-hosted backend:** strict HTML sanitizer, CSP, SSRF guard with DNS-pinned transport, streamed fetch size caps, validated raster image proxy with concurrency bounds, CSRF/content-type/Origin guards on mutating API routes, rate limiting, OPML entity/DOCTYPE rejection, and transactional SQLite migrations with pre-upgrade backups.
 
 ---
 
@@ -53,7 +54,7 @@ Data lives in `./data` by default (SQLite WAL at `data/riffle.db`). Override wit
 
 If you serve Riffle through a reverse proxy or another origin, add the external origin(s) as a comma-separated list in `RIFFLE_ALLOWED_ORIGINS`. `RIFFLE_TRUST_PROXY_HEADERS=1` trusts only `X-Forwarded-Proto`/`X-Forwarded-For` (never `X-Forwarded-Host`) for cookie security and client IPs, so set it only behind a trusted proxy that overwrites those headers; if your proxy rewrites the `Host` header, configure `RIFFLE_ALLOWED_ORIGINS` for the public origin. Set `RIFFLE_SETUP_TOKEN` before first boot to require a setup token when creating the initial admin account.
 
-> **Accounts:** On first run you create the admin account, then optional additional accounts from Tune (closed registration). Each account has its own taste, saved shelf, imported feeds, and server-persisted data; sessions use HttpOnly `SameSite=Lax` cookies (`Secure` when served over HTTPS). Use HTTPS/Tailscale behind a reverse proxy when exposing beyond localhost/LAN; set `RIFFLE_TRUST_PROXY_HEADERS=1` only behind a trusted proxy that overwrites `X-Forwarded-Proto` and `X-Forwarded-For`, and configure `RIFFLE_ALLOWED_ORIGINS` if the proxy rewrites `Host`.
+> **Accounts:** On first run you create the admin account, then optional additional accounts from Tune (closed registration). Admins can remove accounts in Tune; every account can change its password there. Each account has its own taste, saved shelf, imported feeds, and server-persisted data; sessions use HttpOnly `SameSite=Lax` cookies (`Secure` when served over HTTPS). Mutating API calls require a same-origin `Origin` header. Use HTTPS/Tailscale behind a reverse proxy when exposing beyond localhost/LAN; set `RIFFLE_TRUST_PROXY_HEADERS=1` only behind a trusted proxy that overwrites `X-Forwarded-Proto` and `X-Forwarded-For`, and configure `RIFFLE_ALLOWED_ORIGINS` if the proxy rewrites `Host`.
 >
 > **Offline/PWA requires a secure context:** Service-worker caching and install prompts work on `https://` (including Tailscale HTTPS) and `localhost`/`127.0.0.1`. On plain `http://LAN-IP` the app still works online but offline caching is disabled and the stream shows an honest dismissible notice.
 >
@@ -90,13 +91,17 @@ Per-user data (profile, taste, saved rows/snapshots, highlights, and imported fe
 
 ### Opt-in Sitemap Backfill
 
-Riffle never scrapes arbitrary sites. Owners of imported feeds (and admins for curated feeds) can optionally queue a sitemap-only backfill with `POST /api/feeds/{id}/backfill` (`{"sitemapUrl": "...", "maxItems": 20}`; sitemap must be on the feed's site host) and inspect progress with `GET /api/feeds/{id}/backfill`. Runs respect `robots.txt`, cap items to 1–50, pace article fetches, skip already-stored full articles, and record cursor/progress/errors.
+Riffle never scrapes arbitrary sites. Owners of imported feeds (and admins for curated feeds) can start an opt-in sitemap backfill from the **Backfill** button in Tune or with `POST /api/feeds/{id}/backfill` (`{"sitemapUrl": "...", "maxItems": 20}`; sitemap must be on the feed's site host) and inspect progress with `GET /api/feeds/{id}/backfill`. Runs respect `robots.txt`, cap items to 1–50, pace article fetches (1s minimum plus robots crawl-delay), verify page/redirect hosts, skip already-stored full articles, and record cursor/progress/errors.
 
 ### Run Backend Tests
 
 ```bash
 pip install -r requirements-dev.txt
 PYTHONPATH=. pytest -q tests/
+find web -name "*.js" -print0 | xargs -0 -n1 node --check
+node tests/test_frontend_queue.mjs
+node tests/test_frontend_paginator.mjs
+node tests/test_frontend_pwa.mjs
 ```
 
 ---
@@ -120,6 +125,10 @@ PYTHONPATH=. pytest -q tests/
 | [02-ui-and-ux-spec.md](docs/02-ui-and-ux-spec.md) | Full UI/UX blueprint combining the **Hero Card** and **Horizontal Carousel**, full reader mode, gesture/keyboard map, wireframes, calm visual system, onboarding, and Tune drawer. |
 | [03-data-and-app-model.md](docs/03-data-and-app-model.md) | Domain entities, schemas, client/server split, and the RSS-to-Card/Carousel content transformation pipeline. |
 | [04-discovery-and-ranking-engine.md](docs/04-discovery-and-ranking-engine.md) | Cold-start starter packs, transparent scoring math, the 10-card Deck Composer, the Blogroll Discovery Graph, and anti-firehose safeguards. |
+
+## License
+
+MIT — see [LICENSE](LICENSE).
 
 ---
 

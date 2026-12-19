@@ -32,6 +32,10 @@ import {
   logoutAccount,
   logoutAllAccounts,
   createUser,
+  changePassword,
+  listUsers,
+  deleteUser,
+  startBackfill,
   clearSessionLocalState
 } from './engine/api.js';
 import { paginateArticle } from './engine/paginator.js';
@@ -235,6 +239,9 @@ let blogDeckLoadingMore = false;
 let tuneFeeds = [];
 let tuneFeedsLoading = false;
 let tuneFeedsError = '';
+let tuneUsers = [];
+let tuneUsersLoading = false;
+let tuneUsersError = '';
 let readerHighlights = [];
 let readerHighlightsError = '';
 let readerHighlightsToken = 0;
@@ -2108,6 +2115,47 @@ function closeActiveModal() {
   popOverlayHistoryLayer();
 }
 
+async function refreshTuneUsers() {
+  if (!authState.user?.isAdmin) return;
+  tuneUsersLoading = true;
+  tuneUsersError = '';
+  try {
+    const data = await listUsers();
+    tuneUsers = Array.isArray(data?.users) ? data.users : [];
+  } catch {
+    tuneUsersError = 'Could not load accounts.';
+  } finally {
+    tuneUsersLoading = false;
+    if (tuneDrawerOpen) renderSheet();
+  }
+}
+
+function renderTuneUsersHtml() {
+  if (tuneUsersLoading && tuneUsers.length === 0) {
+    return `<p class="list-row-sub" role="status">Loading accounts…</p>`;
+  }
+  if (tuneUsersError) {
+    return `<p class="tune-feed-error" role="alert">${esc(tuneUsersError)}</p>`;
+  }
+  if (tuneUsers.length === 0) return '';
+  const currentId = Number(authState.user?.id);
+  return `<div class="auth-admin-users">${tuneUsers
+    .map((user) => {
+      const isSelf = Number(user.id) === currentId;
+      return `<div class="list-row-sub auth-admin-user-row">
+        <span dir="auto">${esc(user.username)}${user.isAdmin ? ' · admin' : ''}${
+          user.displayName && user.displayName !== user.username ? ` (${esc(user.displayName)})` : ''
+        }</span>
+        ${
+          isSelf
+            ? ''
+            : `<button type="button" class="btn-secondary auth-delete-user-btn" data-action="delete-user" data-user-id="${esc(user.id)}">Remove</button>`
+        }
+      </div>`;
+    })
+    .join('')}</div>`;
+}
+
 function renderTuneFeedsHtml() {
   if (tuneFeedsLoading && tuneFeeds.length === 0) {
     return `<p class="list-row-sub" role="status">Loading your feeds…</p>`;
@@ -2146,6 +2194,14 @@ function renderTuneFeedsHtml() {
               data-status="${esc(feed.status || 'active')}"
             >
               ${isPaused ? 'Resume' : 'Pause'}
+            </button>
+            <button
+              type="button"
+              class="btn-secondary"
+              data-action="start-backfill"
+              data-feed-id="${esc(feed.id)}"
+            >
+              Backfill
             </button>
             <button
               type="button"
@@ -2197,6 +2253,7 @@ function openTuneDrawer() {
   syncBackgroundInert();
   focusInsideModal(sheetMount);
   refreshTuneFeeds();
+  refreshTuneUsers();
   const token = ++tuneOpenToken;
   getStatus()
     .then(async (data) => {
@@ -6910,6 +6967,25 @@ function renderSheetInner() {
                 <button type="button" class="btn-secondary" data-action="logout-all">Log out everywhere</button>
                 <a class="btn-secondary" href="/api/export" download="riffle-export.json">Export my data</a>
               </div>
+              <details class="auth-admin-details">
+                <summary>Change password</summary>
+                <div class="auth-admin-form">
+                  <label class="auth-field">
+                    <span>Current password</span>
+                    <input id="current-password" type="password" autocomplete="current-password" maxlength="128" />
+                  </label>
+                  <label class="auth-field">
+                    <span>New password</span>
+                    <input id="new-password" type="password" autocomplete="new-password" minlength="8" maxlength="128" />
+                  </label>
+                  <label class="auth-field">
+                    <span>Confirm new password</span>
+                    <input id="confirm-password" type="password" autocomplete="new-password" minlength="8" maxlength="128" />
+                  </label>
+                  <button type="button" class="btn-secondary" data-action="change-password">Update password</button>
+                  <p id="password-change-status" class="list-row-sub" role="status"></p>
+                </div>
+              </details>
               ${
                 authState.user?.isAdmin
                   ? `<details class="auth-admin-details">
@@ -6930,6 +7006,10 @@ function renderSheetInner() {
                          <button type="button" class="btn-secondary" data-action="create-user">Create account</button>
                          <p id="auth-admin-status" class="list-row-sub" role="status"></p>
                        </div>
+                     </details>
+                     <details class="auth-admin-details">
+                       <summary>Manage accounts</summary>
+                       <div class="auth-admin-form">${renderTuneUsersHtml()}</div>
                      </details>`
                   : ''
               }
@@ -7158,7 +7238,13 @@ appEl.addEventListener('click', async (e) => {
   }
   if (!trigger) return;
   const action = trigger.getAttribute('data-action');
-  if (trigger.closest('.reader-article') && action !== 'open-reader-image') return;
+  if (trigger.closest('.reader-article') && action !== 'open-reader-image') {
+    // Raw readerHtml has all app attributes stripped by the sanitizer; only
+    // sanitizer-created image actions and app-owned UI regions may act here.
+    if (!trigger.closest('.reader-footer-nav, .reader-highlights, #reader-highlights-slot, .reader-resume-banner')) {
+      return;
+    }
+  }
 
   switch (action) {
     case 'toggle-topic': {
@@ -7822,6 +7908,7 @@ appEl.addEventListener('click', async (e) => {
           const input = document.getElementById(id);
           if (input instanceof HTMLInputElement) input.value = '';
         });
+        await refreshTuneUsers();
       } catch (err) {
         if (statusEl) statusEl.textContent = err?.payload?.error || 'Could not create account.';
       }
@@ -7830,6 +7917,69 @@ appEl.addEventListener('click', async (e) => {
     case 'refresh-feeds':
       await startManualRefresh();
       break;
+    case 'change-password': {
+      const currentInput = document.getElementById('current-password');
+      const newInput = document.getElementById('new-password');
+      const confirmInput = document.getElementById('confirm-password');
+      const statusEl = document.getElementById('password-change-status');
+      const currentPassword = currentInput instanceof HTMLInputElement ? currentInput.value : '';
+      const newPassword = newInput instanceof HTMLInputElement ? newInput.value : '';
+      const confirmPassword = confirmInput instanceof HTMLInputElement ? confirmInput.value : '';
+      if (!currentPassword || newPassword.length < 8) {
+        if (statusEl) statusEl.textContent = 'Enter your current password and a new password of at least 8 characters.';
+        break;
+      }
+      if (newPassword !== confirmPassword) {
+        if (statusEl) statusEl.textContent = 'New passwords do not match.';
+        break;
+      }
+      if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
+      try {
+        await changePassword({ currentPassword, newPassword });
+        [currentInput, newInput, confirmInput].forEach((input) => {
+          if (input instanceof HTMLInputElement) input.value = '';
+        });
+        if (statusEl) statusEl.textContent = 'Password updated.';
+        showToast('Password updated');
+      } catch (err) {
+        if (statusEl) statusEl.textContent = err?.payload?.error || 'Could not update password.';
+      } finally {
+        if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
+      }
+      break;
+    }
+    case 'delete-user': {
+      const userId = trigger.getAttribute('data-user-id');
+      if (!userId) break;
+      if (typeof window !== 'undefined' && typeof window.confirm === 'function') {
+        const label = trigger.closest('.auth-admin-user-row')?.querySelector('span')?.textContent?.trim() || `account ${userId}`;
+        if (!window.confirm(`Remove ${label} and their private feeds? This cannot be undone.`)) break;
+      }
+      if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
+      try {
+        await deleteUser(userId);
+        showToast('Account removed');
+        await refreshTuneUsers();
+      } catch (err) {
+        if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
+        showToast(err?.payload?.error || 'Could not remove account');
+      }
+      break;
+    }
+    case 'start-backfill': {
+      const feedId = trigger.getAttribute('data-feed-id');
+      if (!feedId) break;
+      if (trigger instanceof HTMLButtonElement) trigger.disabled = true;
+      try {
+        await startBackfill(feedId, { maxItems: 20 });
+        showToast('Sitemap backfill queued');
+      } catch (err) {
+        showToast(err?.payload?.error || 'Could not start backfill');
+      } finally {
+        if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
+      }
+      break;
+    }
     case 'discover-feed': {
       const urlInput = document.getElementById('add-feed-url');
       const titleInput = document.getElementById('add-feed-title');
