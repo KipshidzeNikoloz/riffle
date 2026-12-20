@@ -9960,6 +9960,10 @@ async function openPublicSavedArticle(articleId) {
     } catch {}
   }
   if ((!article || !article.readerHtml) && shared) {
+    if (!shared.readerHtml && !Array.isArray(shared.blocks)) {
+      showToast('This shared article is no longer available');
+      return;
+    }
     const flat = {
       ...shared,
       id: shared.id || articleId,
