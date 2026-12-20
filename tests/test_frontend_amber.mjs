@@ -285,7 +285,7 @@ for (const marker of [
 const discoveryBlock = section(js, 'function filteredBrowseFeeds()', 'function captureTuneUiState()');
 assert.ok(!/follower/i.test(discoveryBlock), 'discovery UI must not show follower counts');
 assert.ok(!discoveryBlock.includes('readerHtml'), 'discovery hub/pack/deck should not rely on readerHtml');
-assert.ok(sw.includes("CACHE_NAME = 'riffle-web-v13'"), 'service worker cache version should bump to v12');
+assert.ok(sw.includes("CACHE_NAME = 'riffle-web-v14'"), 'service worker cache version should bump to v14');
 
 // Share profile one-click only shares the profile card; shelves/following stay private.
 const shareProfileFn = section(js, 'async function handleShareProfile()', 'async function openPublicSavedArticle');
@@ -299,10 +299,10 @@ for (const marker of ['sharedBlocks.length === 0', 'localBlocks.length === 0', '
   assert.ok(publicSavedFn.includes(marker), `openPublicSavedArticle missing ${marker}`);
 }
 
-// Reading size is a three-way segmented control backed by readerPrefs.fontSize.
+// Reading controls use the seven-step stepper + font/line/column/paper helpers.
 assert.ok(!js.includes('toggle-large-reader-text'), 'binary larger-text switch should be removed');
 const settingsReading = section(js, 'function renderSettingsReadingSectionHtml', 'function renderSettingsFeedsSectionHtml');
-for (const marker of ["['sm', 'Small']", "['md', 'Medium']", "['lg', 'Large']", 'data-action="set-reader-size"']) {
+for (const marker of ['renderReaderSizeStepperHtml()', 'renderReaderFontButtonsHtml()', 'renderReaderLineHeightButtonsHtml()', 'renderReaderColumnWidthButtonsHtml()', 'renderReaderPaperTintButtonsHtml()']) {
   assert.ok(settingsReading.includes(marker), `reading settings missing ${marker}`);
 }
 
@@ -528,5 +528,117 @@ assert.ok(readerSmall.includes('min-width: 44px;'));
 assert.ok(css.includes('.reader-header .chrome-pill.reader-back-btn {'));
 assert.ok(css.includes('.reader-back-short {\n    display: none;'));
 assert.ok(js.includes('aria-label="Open original article (opens in new tab)"'));
+
+
+
+// Phase 4 reader craft: Aa prefs, fonts, theme toggle, favicons and reader CSS.
+const readerSource = section(js, 'const READER_FONTS =', 'function createDefaultTaste');
+for (const marker of [
+  "['serif', 'Newsreader']",
+  "['book', 'Book']",
+  "['sans', 'Sans']",
+  "['hyperlegible', 'Hyperlegible']",
+  "['mono', 'Mono']",
+  "['xs', 'sm', 'md', 'lg', 'xl', '2xl', '3xl']",
+  "['1.52', '1.72', '1.92']",
+  "['58ch', '66ch', '76ch']",
+  "['paper', 'Paper']",
+  "['sepia', 'Sepia']",
+  "['espresso', 'Espresso']",
+  'newsreader: \'serif\'',
+  'charter: \'book\'',
+  'atkinson: \'hyperlegible\''
+]) {
+  assert.ok(readerSource.includes(marker), `reader pref config missing ${marker}`);
+}
+const aaSource = section(js, 'function renderReaderFontButtonsHtml', 'function readerArticleUrl');
+for (const marker of [
+  'data-action="step-reader-size"',
+  'data-direction="-1"',
+  'data-direction="1"',
+  'A−',
+  'A+',
+  'data-action="set-reader-line-height"',
+  'data-action="set-reader-column-width"',
+  'data-action="set-reader-paper-tint"',
+  'data-action="set-theme"'
+]) {
+  assert.ok(aaSource.includes(marker), `Aa popover missing ${marker}`);
+}
+assert.ok(js.includes("html.style.setProperty('--reader-line-height'"), 'reader line height var applied');
+assert.ok(js.includes("html.style.setProperty('--reader-measure'"), 'reader measure var applied');
+assert.ok(js.includes("html.setAttribute('data-paper'"), 'paper tint attribute applied');
+assert.ok(js.includes('function applyReaderTypographyPreservingScroll'));
+assert.ok(js.includes('slideAnchorFrom') && js.includes('slideIndexForAnchor'), 'slide anchor preservation helpers missing');
+assert.ok(js.includes('pendingSlideAnchor'), 'slide anchor preservation wired');
+assert.ok(js.includes("data-action=\"toggle-theme\""), 'global theme toggle button missing');
+assert.ok(js.includes('function applyThemePreference'));
+assert.ok(js.includes('function renderFeedMark'));
+assert.ok(js.includes('function feedIconSrc'));
+assert.ok(js.includes('img[data-feed-icon]'), 'favicon error/load handling missing');
+assert.ok(js.includes('failedImageBlockKeys'));
+assert.ok(js.includes('data-image-key='));
+assert.ok(js.includes('heroExcerptBlockIndexes'), 'hero excerpt duplicate skip missing');
+assert.ok(js.includes('renderFeedMark(blog, { className: \'blog-monogram\' })'));
+assert.ok(js.includes('renderFeedMark(blog, { className: \'blog-monogram reader-avatar\' })'));
+assert.ok(js.includes('renderFeedMark(profile, { className: \'blog-monogram creator-avatar\' })'));
+assert.ok(js.includes('renderFeedMark(feed, { className: \'blog-dot\' })'));
+assert.ok(js.includes("className: 'saved-card-mark'"));
+const iconSource = section(js, 'function feedIconSrc', 'function languageDirection');
+assert.ok(iconSource.includes('safeMediaUrl(feed.iconEndpoint'));
+assert.ok(iconSource.includes('proxiedMediaUrl(feed.iconUrl)'));
+assert.ok(iconSource.includes('data-feed-icon="true"'));
+assert.ok(iconSource.includes('class="${className} feed-mark"'));
+assert.ok(iconSource.includes('feed-mark-fallback'));
+// No raw favicon URL used directly as an image src.
+assert.ok(!iconSource.includes('src="${esc(feed.iconUrl'));
+
+// Carousel & reader CSS use reader variables/measure, tables, inline code, hr, tints.
+const carouselCss = section(css, '.carousel-inner {', '.slide-figure {');
+assert.ok(carouselCss.includes('max-width: var(--reader-measure)'));
+assert.ok(carouselCss.includes('font-family: var(--reader-font)'));
+assert.ok(carouselCss.includes('font-size: var(--reader-size)'));
+assert.ok(carouselCss.includes('line-height: var(--reader-line-height)'));
+assert.ok(carouselCss.includes('.slide-paragraph.has-dropcap::first-letter'));
+assert.ok(!carouselCss.includes('font-size: 1.04rem'));
+const readerCss = section(css, '.reader-article {', '.reader-hero-figure {');
+assert.ok(readerCss.includes('max-width: var(--reader-measure)'));
+assert.ok(readerCss.includes('font-optical-sizing: auto'));
+assert.ok(readerCss.includes('text-wrap: pretty'));
+assert.ok(readerCss.includes('text-wrap: balance'));
+assert.ok(readerCss.includes('tabular-nums'));
+assert.ok(readerCss.includes('.reader-article :not(pre) > code'));
+assert.ok(readerCss.includes('.reader-article table'));
+assert.ok(readerCss.includes('.reader-article hr'));
+assert.ok(readerCss.includes('background: var(--code-frame-bg)'));
+for (const marker of [
+  '.feed-mark',
+  '.feed-mark-img',
+  'background: #FBF8F1',
+  'html[data-paper="sepia"] .reader-overlay',
+  'html[data-paper="espresso"] .reader-overlay',
+  '.theme-toggle-pill',
+  '.reader-size-stepper',
+  '.aa-size-value'
+]) {
+  assert.ok(css.includes(marker), `app.css missing reader craft marker ${marker}`);
+}
+assert.ok(tokens.includes('--font-book:'));
+assert.ok(tokens.includes('--font-hyperlegible:'));
+assert.ok(tokens.includes('--reader-measure: 66ch;'));
+assert.ok(tokens.includes('--reader-size: 1.125rem;'));
+// Drop caps guard quotes/single-letter words and short paragraphs.
+const dropCapSource = section(js, 'function applyReaderDropCap', 'function renderReader()');
+for (const marker of ["/^[\"'“‘«(\\[]/", 'fullText.length < 40', 'wordMatch[0]).length < 2', 'reader-dropcap']) {
+  assert.ok(dropCapSource.includes(marker), `drop cap guard missing ${marker}`);
+}
+
+
+// Server highlight-trailer slides are merged into one rebalanced pagination stream.
+const trailerSource = section(js, 'function buildServerTrailerSlides', 'function pickClientPreviewBlocks');
+assert.ok(trailerSource.includes('rawBlocks'));
+assert.ok(trailerSource.includes('paginateBlocksToContentSlides(rawBlocks, options, card.id)'));
+assert.ok(trailerSource.includes("kind: 'reader-handoff'"));
+assert.ok(trailerSource.includes('resumeAnchorId'));
 
 console.log('frontend amber foundation tests passed');

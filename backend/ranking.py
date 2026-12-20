@@ -66,18 +66,86 @@ def _url_hostname(raw: Any) -> str:
         return ""
 
 
+READER_FONT_FAMILIES: dict[str, str] = {
+    "serif": "serif",
+    "newsreader": "serif",
+    "book": "book",
+    "charter": "book",
+    "georgia": "book",
+    "sans": "sans",
+    "inter": "sans",
+    "inter-tight": "sans",
+    "system": "sans",
+    "mono": "mono",
+    "plex": "mono",
+    "hyperlegible": "hyperlegible",
+    "atkinson": "hyperlegible",
+}
+READER_FONT_SIZES = ("xs", "sm", "md", "lg", "xl", "2xl", "3xl")
+READER_LINE_HEIGHTS = ("1.52", "1.72", "1.92")
+READER_COLUMN_WIDTHS = ("58ch", "66ch", "76ch")
+READER_PAPER_TINTS = ("paper", "sepia", "espresso")
+
+
+def clean_reader_prefs_patch(raw: Any) -> dict[str, Any]:
+    """Return only valid readerPrefs fields from an untrusted patch/stored dict."""
+    if not isinstance(raw, dict):
+        return {}
+    prefs: dict[str, Any] = {}
+    family = raw.get("fontFamily")
+    if isinstance(family, str):
+        mapped = READER_FONT_FAMILIES.get(family.strip().lower())
+        if mapped:
+            prefs["fontFamily"] = mapped
+    size = raw.get("fontSize")
+    if isinstance(size, str) and size.strip() in READER_FONT_SIZES:
+        prefs["fontSize"] = size.strip()
+    for key in ("showCardMeta", "reduceMotion"):
+        if isinstance(raw.get(key), bool):
+            prefs[key] = raw[key]
+    line_height = raw.get("lineHeight")
+    if line_height is not None and not isinstance(line_height, bool):
+        text = str(line_height).strip().lower()
+        if text in READER_LINE_HEIGHTS:
+            prefs["lineHeight"] = text
+    column_width = raw.get("columnWidth")
+    if column_width is not None and not isinstance(column_width, bool):
+        text = str(column_width).strip().lower()
+        if text in ("58", "58ch"):
+            prefs["columnWidth"] = "58ch"
+        elif text in ("66", "66ch"):
+            prefs["columnWidth"] = "66ch"
+        elif text in ("76", "76ch"):
+            prefs["columnWidth"] = "76ch"
+    paper_tint = raw.get("paperTint")
+    if isinstance(paper_tint, str) and paper_tint.strip().lower() in READER_PAPER_TINTS:
+        prefs["paperTint"] = paper_tint.strip().lower()
+    return prefs
+
+
+def default_reader_prefs() -> dict[str, Any]:
+    return {
+        "fontFamily": "serif",
+        "fontSize": "md",
+        "lineHeight": "1.72",
+        "columnWidth": "66ch",
+        "paperTint": "paper",
+        "showCardMeta": True,
+        "reduceMotion": False,
+    }
+
+
+def normalize_reader_prefs(raw: Any) -> dict[str, Any]:
+    return {**default_reader_prefs(), **clean_reader_prefs_patch(raw)}
+
+
 def default_taste() -> dict[str, Any]:
     """Return a fresh UserTasteProfile dictionary (schemaVersion 3)."""
     return {
         "schemaVersion": 3,
         "onboardingComplete": False,
         "theme": "light",
-        "readerPrefs": {
-            "fontFamily": "serif",
-            "fontSize": "md",
-            "showCardMeta": True,
-            "reduceMotion": False,
-        },
+        "readerPrefs": default_reader_prefs(),
         "selectedTopics": ["indie-tech", "urbanism", "personal-essays"],
         "topicWeights": {},
         "blogWeights": {},
@@ -125,16 +193,7 @@ def _merge_taste(taste: dict[str, Any] | None) -> dict[str, Any]:
         merged["dials"]["explorationRatio"] = _clamp(
             _safe_float(merged["dials"].get("explorationRatio"), 0.25), 0.1, 0.5
         )
-    base_prefs = base["readerPrefs"]
-    stored_prefs = merged.get("readerPrefs")
-    if not isinstance(stored_prefs, dict):
-        merged["readerPrefs"] = deepcopy(base_prefs)
-    else:
-        merged["readerPrefs"] = {**deepcopy(base_prefs), **stored_prefs}
-        if not isinstance(merged["readerPrefs"].get("showCardMeta"), bool):
-            merged["readerPrefs"]["showCardMeta"] = base_prefs["showCardMeta"]
-        if not isinstance(merged["readerPrefs"].get("reduceMotion"), bool):
-            merged["readerPrefs"]["reduceMotion"] = base_prefs["reduceMotion"]
+    merged["readerPrefs"] = normalize_reader_prefs(merged.get("readerPrefs"))
     return merged
 
 

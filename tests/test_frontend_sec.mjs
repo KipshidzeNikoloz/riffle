@@ -255,7 +255,7 @@ assert.ok(app.includes('let popstateHandling = false;'));
 assert.ok(app.includes('if (popstateHandling) return;'));
 
 // --- Service worker shell protection + sticky update toast ---
-assert.ok(sw.includes("CACHE_NAME = 'riffle-web-v13'"));
+assert.ok(sw.includes("CACHE_NAME = 'riffle-web-v14'"));
 assert.ok(sw.includes('SHELL_PATHS'));
 assert.ok(sw.includes('const removable = keys.filter((key) => !isShellCacheKey(key));'));
 assert.ok(app.includes('sticky: true'));

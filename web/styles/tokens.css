@@ -83,11 +83,14 @@
   --font-display: "Newsreader", "Noto Serif Georgian", "Iowan Old Style", "New York", "Charter", Georgia, serif;
   --font-sans: "Inter Tight", "Noto Sans Georgian", system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --font-mono: "IBM Plex Mono", "Noto Sans Mono", ui-monospace, "SFMono-Regular", Menlo, Monaco, Consolas, monospace;
+  --font-book: "Charter", "Bitstream Charter", "Iowan Old Style", "Palatino Linotype", Georgia, serif;
+  --font-hyperlegible: "Atkinson Hyperlegible", "Atkinson Hyperlegible Next", Verdana, "Noto Sans Georgian", system-ui, sans-serif;
 
   /* Reader defaults */
   --reader-font: var(--font-serif);
-  --reader-size: 1.0625rem;
+  --reader-size: 1.125rem;
   --reader-line-height: 1.72;
+  --reader-measure: 66ch;
 
   /* Radii & Sizing */
   --radius-card: 28px;
