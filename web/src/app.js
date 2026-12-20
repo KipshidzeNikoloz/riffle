@@ -59,6 +59,24 @@ import {
   readerLayoutKey,
   imageBlockKey
 } from './engine/paginator.js';
+import {
+  READER_FONTS,
+  READER_SIZES,
+  READER_SIZE_REM,
+  READER_SIZE_PX,
+  READER_LINE_HEIGHTS,
+  READER_COLUMN_WIDTHS,
+  READER_PAPER_TINTS,
+  normalizeReaderPrefs,
+  normalizeTheme,
+  themeColorFor,
+  readerFontCssVar,
+  stepReaderFontSize
+} from './engine/reader-prefs.js';
+import {
+  normalizeHighlightText,
+  applyReaderHighlights as applyArticleHighlights
+} from './features/highlights.js';
 import { attachGestures } from './ui/gestures.js';
 import { icon } from './ui/icons.js';
 
@@ -125,76 +143,6 @@ const DEFAULT_TOPICS = [
 
 const LOCAL_STATE_KEY = 'riffle_web_taste_v1';
 
-const READER_FONTS = [
-  ['serif', 'Newsreader'],
-  ['book', 'Book'],
-  ['sans', 'Sans'],
-  ['hyperlegible', 'Hyperlegible'],
-  ['mono', 'Mono']
-];
-const READER_FONT_ALIASES = {
-  newsreader: 'serif',
-  charter: 'book',
-  georgia: 'book',
-  inter: 'sans',
-  'inter-tight': 'sans',
-  system: 'sans',
-  plex: 'mono',
-  atkinson: 'hyperlegible'
-};
-const READER_SIZES = ['xs', 'sm', 'md', 'lg', 'xl', '2xl', '3xl'];
-const READER_SIZE_REM = {
-  xs: '0.875rem',
-  sm: '1rem',
-  md: '1.125rem',
-  lg: '1.25rem',
-  xl: '1.375rem',
-  '2xl': '1.5rem',
-  '3xl': '1.625rem'
-};
-const READER_SIZE_PX = { xs: 14, sm: 16, md: 18, lg: 20, xl: 22, '2xl': 24, '3xl': 26 };
-const READER_LINE_HEIGHTS = ['1.52', '1.72', '1.92'];
-const READER_COLUMN_WIDTHS = ['58ch', '66ch', '76ch'];
-const READER_PAPER_TINTS = [
-  ['paper', 'Paper'],
-  ['sepia', 'Sepia'],
-  ['espresso', 'Espresso']
-];
-
-function normalizeReaderPrefs(raw) {
-  const base = {
-    fontFamily: 'serif',
-    fontSize: 'md',
-    lineHeight: '1.72',
-    columnWidth: '66ch',
-    paperTint: 'paper',
-    showCardMeta: true,
-    reduceMotion: false
-  };
-  if (!raw || typeof raw !== 'object') return base;
-  const rawFamily = String(raw.fontFamily || '').trim().toLowerCase();
-  const fontFamily = READER_FONT_ALIASES[rawFamily] || rawFamily;
-  const fontSize = String(raw.fontSize || '').trim();
-  const lineHeightText = typeof raw.lineHeight === 'number' || typeof raw.lineHeight === 'string'
-    ? String(raw.lineHeight).trim()
-    : '';
-  const lineHeight = READER_LINE_HEIGHTS.includes(lineHeightText) ? lineHeightText : base.lineHeight;
-  const colRaw = String(raw.columnWidth ?? '').trim().toLowerCase();
-  const colNum = colRaw.replace(/ch$/, '');
-  const columnWidth = READER_COLUMN_WIDTHS.includes(`${colNum}ch`) ? `${colNum}ch` : base.columnWidth;
-  const paperRaw = String(raw.paperTint || '').trim().toLowerCase();
-  const paperTint = READER_PAPER_TINTS.some(([val]) => val === paperRaw) ? paperRaw : base.paperTint;
-  return {
-    fontFamily: READER_FONTS.some(([val]) => val === fontFamily) ? fontFamily : base.fontFamily,
-    fontSize: READER_SIZES.includes(fontSize) ? fontSize : base.fontSize,
-    lineHeight,
-    columnWidth,
-    paperTint,
-    showCardMeta: typeof raw.showCardMeta === 'boolean' ? raw.showCardMeta : base.showCardMeta,
-    reduceMotion: typeof raw.reduceMotion === 'boolean' ? raw.reduceMotion : base.reduceMotion
-  };
-}
-
 function createDefaultTaste() {
   return {
     onboardingComplete: false,
@@ -219,7 +167,7 @@ function normalizeTaste(raw) {
   const exp = Number(raw.dials?.explorationRatio);
   return {
     onboardingComplete: Boolean(raw.onboardingComplete),
-    theme: raw.theme === 'dark' ? 'dark' : 'light',
+    theme: normalizeTheme(raw.theme),
     readerPrefs: normalizeReaderPrefs(raw.readerPrefs),
     selectedTopics: Array.isArray(raw.selectedTopics) ? raw.selectedTopics : base.selectedTopics,
     followedFeedIds: Array.isArray(raw.followedFeedIds) ? raw.followedFeedIds : [],
@@ -1273,22 +1221,16 @@ function patchTopSyncPill() {
 
 function applyThemeAndReaderVars() {
   const html = document.documentElement;
-  html.setAttribute('data-theme', state.theme === 'dark' ? 'dark' : 'light');
+  const theme = normalizeTheme(state.theme);
+  html.setAttribute('data-theme', theme);
 
   const metaTheme = document.querySelector('meta[name="theme-color"]');
   if (metaTheme) {
-    metaTheme.setAttribute('content', state.theme === 'dark' ? '#17130F' : '#F4EEE3');
+    metaTheme.setAttribute('content', themeColorFor(theme));
   }
 
   const prefs = normalizeReaderPrefs(state.readerPrefs);
-  const fontMap = {
-    serif: 'var(--font-serif)',
-    book: 'var(--font-book)',
-    sans: 'var(--font-sans)',
-    mono: 'var(--font-mono)',
-    hyperlegible: 'var(--font-hyperlegible)'
-  };
-  html.style.setProperty('--reader-font', fontMap[prefs.fontFamily] || 'var(--font-serif)');
+  html.style.setProperty('--reader-font', readerFontCssVar(prefs.fontFamily));
   html.style.setProperty('--reader-size', READER_SIZE_REM[prefs.fontSize] || READER_SIZE_REM.md);
   html.style.setProperty('--reader-line-height', prefs.lineHeight);
   html.style.setProperty('--reader-measure', prefs.columnWidth);
@@ -1297,7 +1239,7 @@ function applyThemeAndReaderVars() {
 }
 
 function applyThemePreference(val) {
-  const theme = val === 'dark' ? 'dark' : 'light';
+  const theme = normalizeTheme(val);
   persistTastePatch({ theme });
   patchThemeControls();
   if (aaPopoverOpen) patchAaPopoverInPlace();
@@ -5615,10 +5557,6 @@ function renderSavedPageItemsHtml() {
     .join('')}</div>`;
 }
 
-function normalizeHighlightText(text) {
-  return String(text || '').replace(/\s+/g, ' ').trim();
-}
-
 function filteredSavedHighlights() {
   const q = savedQuery.trim().toLowerCase();
   return savedHighlights.filter((h) => {
@@ -8090,10 +8028,6 @@ function attachReaderEdgeGestures(article, blog, scroller) {
   });
 }
 
-function escapeHighlightRegex(text) {
-  return String(text || '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-}
-
 function currentReaderSelectionInfo() {
   if (!readerState) return null;
   const sel = window.getSelection();
@@ -8418,123 +8352,8 @@ function patchReaderHighlights() {
 function applyReaderHighlights() {
   const articleEl = readerMount.querySelector('.reader-article');
   if (!articleEl) return;
-  articleEl.querySelectorAll('mark.reader-highlight').forEach((mark) => {
-    const parent = mark.parentNode;
-    mark.replaceWith(document.createTextNode(mark.textContent || ''));
-    parent?.normalize?.();
-  });
-  if (!readerHighlights.length) return;
-  const skipSelector =
-    '.reader-highlights, .reader-highlights-state, .reader-kicker, .reader-byline-row, .reader-footer-nav';
-  const blockSelector =
-    'p, li, blockquote, figcaption, h2, h3, h4, h5, h6, pre, td, th, dt, dd';
   const article = readerState ? articleById.get(readerState.articleId) : null;
-  const blockTexts = new Map();
-  for (const block of Array.isArray(article?.blocks) ? article.blocks : []) {
-    if (block?.blockId) blockTexts.set(block.blockId, normalizeHighlightText(block.text || ''));
-  }
-
-  const collectText = () => {
-    const walker = document.createTreeWalker(articleEl, NodeFilter.SHOW_TEXT);
-    const entries = [];
-    let full = '';
-    let lastBlock = null;
-    let node;
-    while ((node = walker.nextNode())) {
-      const parent = node.parentElement;
-      if (!parent || !node.nodeValue || parent.closest(skipSelector)) continue;
-      if (parent.closest('mark.reader-highlight')) continue;
-      const blockEl = parent.closest(blockSelector) || articleEl;
-      if (lastBlock && blockEl !== lastBlock && full) full += '\n';
-      lastBlock = blockEl;
-      const start = full.length;
-      full += node.nodeValue;
-      entries.push({ node, blockEl, start, end: full.length });
-    }
-    return { entries, full };
-  };
-
-  for (const highlight of readerHighlights) {
-    const quote = normalizeHighlightText(highlight.quote);
-    if (!quote) continue;
-    const words = quote.split(' ').filter(Boolean);
-    if (!words.length) continue;
-    let re;
-    try {
-      re = new RegExp(words.map(escapeHighlightRegex).join('\\s+'), 'g');
-    } catch {
-      continue;
-    }
-    const { entries, full } = collectText();
-    if (!entries.length || !full) continue;
-    const matches = [];
-    let match;
-    while ((match = re.exec(full)) !== null) {
-      if (match[0].length === 0) {
-        re.lastIndex += 1;
-        continue;
-      }
-      matches.push({ start: match.index, end: match.index + match[0].length });
-      if (matches.length >= 200) break;
-    }
-    if (!matches.length) continue;
-
-    const prefix = normalizeHighlightText(highlight.prefix || '');
-    const suffix = normalizeHighlightText(highlight.suffix || '');
-    const blockText = highlight.blockId ? blockTexts.get(highlight.blockId) || '' : '';
-    let best = null;
-    let bestScore = -1;
-    for (const candidate of matches) {
-      const before = normalizeHighlightText(full.slice(Math.max(0, candidate.start - 200), candidate.start));
-      const after = normalizeHighlightText(full.slice(candidate.end, Math.min(full.length, candidate.end + 200)));
-      let score = 0;
-      if (prefix && before.endsWith(prefix)) score += 3;
-      else if (prefix && before.includes(prefix.slice(-Math.min(prefix.length, 40)))) score += 1;
-      if (suffix && after.startsWith(suffix)) score += 3;
-      else if (suffix && after.includes(suffix.slice(0, Math.min(suffix.length, 40)))) score += 1;
-      if (blockText) {
-        const entry = entries.find((e) => candidate.start >= e.start && candidate.start < e.end);
-        const domBlock = normalizeHighlightText(entry?.blockEl?.textContent || '');
-        if (
-          domBlock &&
-          (domBlock === blockText ||
-            domBlock.includes(blockText.slice(0, 40)) ||
-            blockText.includes(domBlock.slice(0, 40)))
-        ) {
-          score += 2;
-        }
-      }
-      if (score > bestScore) {
-        bestScore = score;
-        best = candidate;
-        if (score >= 8) break;
-      }
-    }
-    if (!best) continue;
-
-    const segments = [];
-    for (const entry of entries) {
-      if (entry.end <= best.start || entry.start >= best.end) continue;
-      const localStart = Math.max(0, best.start - entry.start);
-      const localEnd = Math.min(entry.end - entry.start, best.end - entry.start);
-      if (localEnd > localStart) segments.push({ node: entry.node, localStart, localEnd });
-    }
-    for (let i = segments.length - 1; i >= 0; i -= 1) {
-      const { node, localStart, localEnd } = segments[i];
-      if (!node.parentNode) continue;
-      const text = node.nodeValue || '';
-      if (localStart >= localEnd || localEnd > text.length) continue;
-      if (node.parentElement?.closest('mark.reader-highlight')) continue;
-      let target = node;
-      if (localEnd < text.length) target.splitText(localEnd);
-      if (localStart > 0) target = target.splitText(localStart);
-      const mark = document.createElement('mark');
-      mark.className = 'reader-highlight';
-      mark.setAttribute('data-highlight-id', highlight.id);
-      target.parentNode?.replaceChild(mark, target);
-      mark.appendChild(target);
-    }
-  }
+  applyArticleHighlights(articleEl, readerHighlights, { article });
 }
 
 async function refreshReaderHighlights(articleId) {
@@ -13482,12 +13301,12 @@ appEl.addEventListener('click', async (e) => {
       break;
     }
     case 'step-reader-size': {
-      const direction = Number(trigger.getAttribute('data-direction')) || 0;
-      const current = normalizeReaderPrefs(state.readerPrefs).fontSize;
-      const idx = Math.max(0, READER_SIZES.indexOf(current));
-      const nextIdx = Math.max(0, Math.min(READER_SIZES.length - 1, idx + direction));
-      if (nextIdx === idx) break;
-      applyReaderTypographyPreservingScroll({ fontSize: READER_SIZES[nextIdx] });
+      const next = stepReaderFontSize(
+        normalizeReaderPrefs(state.readerPrefs).fontSize,
+        trigger.getAttribute('data-direction')
+      );
+      if (!next) break;
+      applyReaderTypographyPreservingScroll({ fontSize: next });
       if (isTuneSurfaceOpen()) renderSheet();
       break;
     }

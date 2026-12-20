@@ -1,4 +1,4 @@
-const CACHE_NAME = 'riffle-web-v14';
+const CACHE_NAME = 'riffle-web-v15';
 const MAX_CACHE_ENTRIES = 80;
 const ASSETS = [
   './',
@@ -9,6 +9,8 @@ const ASSETS = [
   './src/app.js',
   './src/engine/api.js',
   './src/engine/paginator.js',
+  './src/engine/reader-prefs.js',
+  './src/features/highlights.js',
   './src/ui/gestures.js',
   './src/ui/icons.js',
   './fonts/newsreader-latin.woff2',

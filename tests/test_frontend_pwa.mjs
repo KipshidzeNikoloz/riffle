@@ -165,6 +165,8 @@ const shellKeys = [
   '/src/app.js',
   '/src/engine/api.js',
   '/src/engine/paginator.js',
+  '/src/engine/reader-prefs.js',
+  '/src/features/highlights.js',
   '/src/ui/gestures.js',
   '/src/ui/icons.js',
   '/fonts/newsreader-latin.woff2',
