@@ -26,6 +26,8 @@ Bind the container to loopback (`RIFFLE_BIND=127.0.0.1`), enable `RIFFLE_TRUST_P
 
 With `RIFFLE_TRUST_PROXY_HEADERS=1`, the app treats `X-Forwarded-Proto: https` as an HTTPS request: session cookies gain `Secure`, and responses include `Strict-Transport-Security: max-age=31536000; includeSubDomains`. All responses also send `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`, and HTML responses get a CSP with `form-action 'self'`. API JSON responses use `Cache-Control: no-store`; `/api/image` and `/api/feeds/:id/icon` keep private one-day caching. Do not override those upstream.
 
+Keep those security headers intact at the proxy: do not strip them, and avoid duplicating CSP or `X-Frame-Options` with conflicting values. In nginx/OpenResty, `add_header` directives inside a `location` block replace inherited server-level `add_header` directives; repeat HSTS (and any other headers you add yourself) in locations that define `add_header`, and use `always` so proxy-generated error responses still carry HSTS. Also enable `RIFFLE_TRUST_PROXY_HEADERS=1` only when the proxy overwrites `X-Forwarded-Proto`/`X-Forwarded-For`, otherwise session cookies will not gain `Secure` behind HTTPS.
+
 Caddy (automatic HTTPS; preserves `Host` and sets forwarded headers):
 
 ```caddyfile
@@ -76,7 +78,59 @@ server {
 }
 ```
 
-Do not configure long-lived proxy caching for `/sw.js` or `/manifest.webmanifest`; a proxy override (for example an OpenResty `expires`/`proxy_cache_valid` rule) can hide service-worker updates for hours. Verify after deployment that both endpoints return `Cache-Control: no-cache` and that HTTPS responses include `Strict-Transport-Security`.
+OpenResty (explicitly disable `expires` and proxy caching for `/sw.js` and `/manifest.webmanifest`, and keep HSTS in each location that defines `add_header`):
+
+```nginx
+server {
+    listen 443 ssl;
+    server_name riffle.example.com;
+    # ssl_certificate /path/fullchain.pem;
+    # ssl_certificate_key /path/privkey.pem;
+
+    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+
+    location = /sw.js {
+        proxy_pass http://127.0.0.1:8768;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        expires off;
+        proxy_no_cache 1;
+        proxy_cache_bypass 1;
+        add_header Cache-Control "no-cache" always;
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    }
+
+    location = /manifest.webmanifest {
+        proxy_pass http://127.0.0.1:8768;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+        expires off;
+        proxy_no_cache 1;
+        proxy_cache_bypass 1;
+        add_header Cache-Control "no-cache" always;
+        add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;
+    }
+
+    location / {
+        proxy_pass http://127.0.0.1:8768;
+        proxy_set_header Host $host;
+        proxy_set_header X-Forwarded-Proto $scheme;
+        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    }
+}
+```
+
+Do not configure long-lived proxy caching for `/sw.js` or `/manifest.webmanifest`; a proxy override (for example an OpenResty `expires`/`proxy_cache_valid` or CDN cache rule) can hide service-worker updates for hours. Verify after deployment:
+
+```bash
+curl -sI https://riffle.example.com/sw.js | grep -i '^cache-control:'
+curl -sI https://riffle.example.com/manifest.webmanifest | grep -i '^cache-control:'
+curl -sI https://riffle.example.com/ | grep -i '^strict-transport-security:'
+```
+
+Both cache headers must be `no-cache`, and HTTPS responses must include `Strict-Transport-Security`. If the proxy still overrides the service worker cache policy, remove its `expires`/`proxy_cache_valid` rule for those two endpoints and purge any proxy/CDN cache for `/sw.js` after deployment.
 
 Use HTTPS/Tailscale when exposing Riffle beyond localhost/LAN. Service-worker caching and the install prompt require a secure context (`https://`, `localhost`, or `127.0.0.1`); plain `http://<LAN-IP>` works online but not offline.
 
@@ -122,4 +176,4 @@ Before migrating an existing database, Riffle writes a pre-migration copy at `/d
 
 ## Container user, bind mounts & SELinux
 
-The entrypoint runs as root, verifies and chowns `RIFFLE_DATA_DIR` without following symlinks, drops to `riffle` (UID/GID 1000), and runs the app with root-owned read-only code. On a host where `./data` is already owned by `1000:1000`, you can optionally set `user: "1000:1000"` after ensuring the data directory permissions are correct; the entrypoint then skips root setup. On SELinux hosts, add the `:Z` suffix to the bind mount (`./data:/data:Z`) if needed for your policy.
+The entrypoint runs as root, verifies and chowns `RIFFLE_DATA_DIR` without following symlinks, drops to `riffle` (UID/GID 1000), and runs the app with root-owned read-only code. The example compose file also sets `read_only: true`, drops all capabilities and re-adds only the minimal set the root entrypoint needs (`CHOWN`, `DAC_OVERRIDE`, `SETGID`, `SETUID`), enables `no-new-privileges`, and mounts a writable `/tmp` tmpfs; `/data` is the only persistent writable path, so the startup chown and privilege-drop flow still work and the app runs as UID 1000 with no effective capabilities. On a host where `./data` is already owned by `1000:1000`, you can optionally set `user: "1000:1000"` after ensuring the data directory permissions are correct; the entrypoint then skips root setup. On SELinux hosts, add the `:Z` suffix to the bind mount (`./data:/data:Z`) if needed for your policy.

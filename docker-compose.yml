@@ -26,4 +26,13 @@ services:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    # Root entrypoint only: chown /data and drop to UID/GID 1000 (setuid clears these before exec).
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - SETGID
+      - SETUID
+    read_only: true
+    tmpfs:
+      - /tmp
     restart: unless-stopped
