@@ -270,6 +270,8 @@ def test_public_profile_privacy_self_access_follows_and_shared_shelves(tmp_path,
         _login(client, "admin")
         assert client.get("/api/readers/alice").status_code == 404
         assert client.get("/api/readers").json() == {"readers": []}
+        assert client.post("/api/readers/alice/follow", json={}, headers=HEADERS).status_code == 404
+        assert client.request("DELETE", "/api/readers/alice/follow", headers=HEADERS).status_code == 404
 
         _logout(client)
         _login(client, "alice", "alice-password-123")
@@ -321,18 +323,27 @@ def test_public_profile_privacy_self_access_follows_and_shared_shelves(tmp_path,
         assert "passwordHash" not in json.dumps(profile)
 
         saved_ids = {item["id"] for item in body["sharedSaved"]}
-        assert saved_ids == {"art-public", "art-snapshot", "art-private"}
+        assert saved_ids == {"art-public", "art-snapshot"}
         snapshot = next(item for item in body["sharedSaved"] if item["id"] == "art-snapshot")
         assert snapshot["snapshotOnly"] is True
         assert snapshot["title"] == "Snapshot Post Title"
         assert snapshot["heroImage"]["proxiedUrl"].startswith("/api/image?url=")
-        assert snapshot["blocks"][0]["text"] == "Snapshot body."
-        private_saved = next(
-            item for item in body["sharedSaved"] if item["id"] == "art-private"
-        )
-        assert "feedUrl" not in private_saved["blog"]
-        assert "siteUrl" not in private_saved["blog"]
-        assert "ownerUserId" not in private_saved["blog"]
+        assert "blocks" not in snapshot
+        assert "readerHtml" not in snapshot
+        assert "slides" not in snapshot
+        assert "Private Alice Post" not in res.text
+        assert "alice-private-feed" not in res.text
+        assert "art-private" not in res.text
+        for item in body["sharedSaved"]:
+            assert set(item["blog"].keys()) == {
+                "id",
+                "title",
+                "domain",
+                "bio",
+                "topics",
+                "accentLight",
+                "accentDark",
+            }
 
         assert len(body["sharedHighlights"]) == 1
         shared_highlight = body["sharedHighlights"][0]
@@ -342,7 +353,7 @@ def test_public_profile_privacy_self_access_follows_and_shared_shelves(tmp_path,
         assert shared_highlight["feedDomain"] == feed_public["domain"]
         assert "readerHtml" not in json.dumps(shared_highlight)
 
-        assert body["stats"]["sharedSavedCount"] == 3
+        assert body["stats"]["sharedSavedCount"] == 2
         assert body["stats"]["sharedHighlightsCount"] == 1
         assert body["stats"]["followingBlogCount"] == 1
         assert len(body["followedBlogs"]) == 1
@@ -640,6 +651,12 @@ def test_discovery_hub_is_deterministic_algorithmic_and_pack_aware(tmp_path, mon
         city_data = client.get("/api/discovery").json()
         assert city_data["story"]["packId"] == "cities-pack"
         assert city_data["story"]["leadArticle"]["id"] == "art-hub-city"
+        pick_before = city_data["pickOfDay"]
+        assert pick_before is not None
+        database.update_feed_metadata(city_feed["id"], {"status": "degraded"})
+        degraded_pick = client.get("/api/discovery").json()["pickOfDay"]
+        if degraded_pick is not None:
+            assert degraded_pick["id"] != city_feed["id"]
 
 
 def test_discovery_deck_exclusions_dismiss_undo_determinism_topics_and_latest_articles(
@@ -791,9 +808,11 @@ def test_seed_packs_reference_valid_seed_feeds():
         "quiet-cities-slow-travel",
         "field-notes-odd-histories",
     ]
+    topic_ids = {topic["id"] for topic in seed_data["topics"] if isinstance(topic, dict)}
     for pack in packs:
         assert pack["title"]
         assert pack["description"]
         assert pack["topics"]
+        assert set(pack["topics"]) <= topic_ids, pack["id"]
         assert 6 <= len(pack["feedIds"]) <= 12
         assert set(pack["feedIds"]) <= valid_ids, pack["id"]

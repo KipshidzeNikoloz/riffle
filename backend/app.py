@@ -1920,14 +1920,29 @@ async def api_reader_profile(request: Request) -> JSONResponse:
     if is_self or target.get("showSaved"):
         for item in _saved_items_for_user(database, target_id):
             if not is_self:
-                blog = item.get("blog")
-                if isinstance(blog, dict):
-                    item = {**item, "blog": _safe_blog_summary(blog)}
+                if item.get("feedId") not in feeds_by_id:
+                    continue
+                item = {
+                    **item,
+                    "blog": _safe_blog_summary(item.get("blog") or {}),
+                }
+                for heavy_key in ("readerHtml", "blocks", "slides"):
+                    item.pop(heavy_key, None)
             shared_saved.append(item)
 
     shared_highlights: list[dict[str, Any]] = []
     if is_self or target.get("showHighlights"):
-        shared_highlights = database.list_highlights(target_id)
+        highlights = database.list_highlights(target_id)
+        if not is_self and highlights:
+            visible_articles = {
+                a["id"]
+                for a in database.get_articles_by_ids(
+                    [h.get("articleId") for h in highlights if h.get("articleId")],
+                    user_id=viewer_id,
+                )
+            }
+            highlights = [h for h in highlights if h.get("articleId") in visible_articles]
+        shared_highlights = highlights
 
     target_taste = _merged_taste(database, target_id)
     followed_blogs: list[dict[str, Any]] = []
@@ -1968,6 +1983,8 @@ async def api_reader_follow(request: Request) -> JSONResponse:
         return JSONResponse({"error": "Reader not found"}, status_code=404)
     if int(target["id"]) == viewer_id:
         return JSONResponse({"error": "You cannot follow yourself"}, status_code=400)
+    if not target.get("publicProfile"):
+        return JSONResponse({"error": "Reader not found"}, status_code=404)
     database.follow_user(viewer_id, int(target["id"]))
     return JSONResponse({"isFollowing": True})
 
@@ -1980,6 +1997,8 @@ async def api_reader_unfollow(request: Request) -> JSONResponse:
         return JSONResponse({"error": "Reader not found"}, status_code=404)
     if int(target["id"]) == viewer_id:
         return JSONResponse({"error": "You cannot follow yourself"}, status_code=400)
+    if not target.get("publicProfile"):
+        return JSONResponse({"error": "Reader not found"}, status_code=404)
     database.unfollow_user(viewer_id, int(target["id"]))
     return JSONResponse({"isFollowing": False})
 
@@ -2523,7 +2542,7 @@ def _pick_of_day(
     best: tuple[float, str, dict[str, Any], str] | None = None
     for feed in feeds:
         fid = feed["id"]
-        if feed.get("status") == "removed":
+        if feed.get("status") != "active":
             continue
         if fid in followed or fid in muted or fid in dismissed:
             continue
