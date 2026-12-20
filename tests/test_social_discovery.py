@@ -767,7 +767,14 @@ def test_discovery_deck_exclusions_dismiss_undo_determinism_topics_and_latest_ar
 
 def test_new_spa_routes_serve_index(tmp_path, monkeypatch):
     with _client(tmp_path, monkeypatch) as client:
-        for path in ("/profile", "/settings", "/browse", "/u/alice"):
+        for path in (
+            "/profile",
+            "/settings",
+            "/browse",
+            "/browse/packs/small-web-selfhost",
+            "/browse/deck",
+            "/u/alice",
+        ):
             res = client.get(path)
             assert res.status_code == 200, path
             assert "text/html" in res.headers.get("content-type", "")

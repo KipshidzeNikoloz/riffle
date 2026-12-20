@@ -2940,6 +2940,8 @@ routes = [
     Route("/profile", spa_index, methods=["GET"]),
     Route("/settings", spa_index, methods=["GET"]),
     Route("/browse", spa_index, methods=["GET"]),
+    Route("/browse/packs/{pack_id}", spa_index, methods=["GET"]),
+    Route("/browse/deck", spa_index, methods=["GET"]),
     Route("/u/{username}", spa_index, methods=["GET"]),
     Mount("/", app=StaticFiles(directory=str(WEB_DIR), html=True), name="web"),
 ]
