@@ -283,4 +283,50 @@ for (const status of [401, 403, 429]) {
   );
 }
 
+// Discovery hub, packs, and algorithmic deck helpers keep exact URLs and payloads.
+{
+  resetStorage();
+  const calls = [];
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({
+      url: String(url),
+      method: options.method || 'GET',
+      body: options.body ? JSON.parse(options.body) : null
+    });
+    return jsonResponse(200, { ok: true });
+  };
+  await api.getPacks();
+  await api.getPack('small web/pack');
+  await api.followPack('small web/pack');
+  await api.getDiscovery();
+  await api.getDiscoveryDeck({ includeNew: false, boostIndependent: true, topicsOnly: true });
+  await api.getDiscoveryDeck();
+  await api.dismissDiscoveryFeed('feed 1');
+  await api.undismissDiscoveryFeed('feed/1');
+
+  assert.equal(calls[0].url, '/api/packs');
+  assert.equal(calls[0].method, 'GET');
+  assert.equal(calls[1].url, '/api/packs/small%20web%2Fpack');
+  assert.equal(calls[1].method, 'GET');
+  assert.equal(calls[2].url, '/api/packs/small%20web%2Fpack/follow');
+  assert.equal(calls[2].method, 'POST');
+  assert.deepEqual(calls[2].body, {});
+  assert.equal(calls[3].url, '/api/discovery');
+  assert.equal(calls[3].method, 'GET');
+  assert.equal(
+    calls[4].url,
+    '/api/discovery/deck?includeNew=0&boostIndependent=1&topicsOnly=1'
+  );
+  assert.equal(calls[4].method, 'GET');
+  assert.equal(
+    calls[5].url,
+    '/api/discovery/deck?includeNew=1&boostIndependent=1&topicsOnly=0'
+  );
+  assert.equal(calls[6].url, '/api/discovery/deck/dismiss');
+  assert.equal(calls[6].method, 'POST');
+  assert.deepEqual(calls[6].body, { feedId: 'feed 1' });
+  assert.equal(calls[7].url, '/api/discovery/deck/dismiss/feed%2F1');
+  assert.equal(calls[7].method, 'DELETE');
+}
+
 console.log('frontend queue tests passed');
