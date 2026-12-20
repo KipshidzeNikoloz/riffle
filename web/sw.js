@@ -1,4 +1,4 @@
-const CACHE_NAME = 'riffle-web-v7';
+const CACHE_NAME = 'riffle-web-v8';
 const MAX_CACHE_ENTRIES = 80;
 const ASSETS = [
   './',
