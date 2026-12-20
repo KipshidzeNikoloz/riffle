@@ -322,3 +322,47 @@ def test_migration_12_keeps_existing_saved_rows_and_drops_article_cascade(tmp_pa
     assert [row["articleId"] for row in database.get_saved_rows(user["id"])] == [
         "art-saved-migration"
     ]
+
+
+def test_migration_13_adds_profile_social_and_discovery_schema_with_legacy_defaults(tmp_path, monkeypatch):
+    db_path = tmp_path / "social-migration.db"
+    database = db_mod.Database(db_path)
+    real_migrations = db_mod._MIGRATIONS
+    monkeypatch.setattr(db_mod, "_MIGRATIONS", real_migrations[:12])
+    database.init_and_seed(tmp_path / "missing-seed.json")
+    assert database.get_schema_version() == 12
+    legacy = database.create_user("legacy", "hash-value")
+    with database._connect() as conn:
+        columns = {row[1] for row in conn.execute("PRAGMA table_info(users)")}
+        tables = {
+            row[0]
+            for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
+        }
+    assert "bio" not in columns
+    assert "user_follows" not in tables
+    assert "discovery_dismissals" not in tables
+
+    monkeypatch.setattr(db_mod, "_MIGRATIONS", real_migrations)
+    assert database.migrate() == db_mod.SCHEMA_VERSION == 13
+    migrated = database.get_user(legacy["id"])
+    assert migrated["bio"] == ""
+    assert migrated["website"] == ""
+    assert migrated["publicProfile"] is False
+    assert migrated["showSaved"] is True
+    assert migrated["showHighlights"] is True
+    assert migrated["createdAt"]
+    assert "passwordHash" not in migrated
+    assert "password" not in str(migrated).lower()
+
+    other = database.create_user("other", "hash-value-2")
+    database.follow_user(migrated["id"], other["id"])
+    assert database.is_following(migrated["id"], other["id"]) is True
+    database.dismiss_discovery_feed(migrated["id"], "feed-example")
+    assert database.list_dismissed_feed_ids(migrated["id"]) == ["feed-example"]
+    assert database.list_public_readers() == []
+    database.update_user_profile(migrated["id"], {"publicProfile": True})
+    assert [r["username"] for r in database.list_public_readers()] == ["legacy"]
+    database.delete_user(other["id"])
+    assert database.is_following(migrated["id"], other["id"]) is False
+    database.delete_user(migrated["id"])
+    assert database.list_dismissed_feed_ids(migrated["id"]) == []

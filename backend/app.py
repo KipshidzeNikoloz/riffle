@@ -4,6 +4,7 @@ import asyncio
 import base64
 from contextlib import asynccontextmanager, suppress
 from datetime import datetime, timezone
+import hashlib
 import json
 import logging
 import math
@@ -32,6 +33,7 @@ from backend import (
     db as db_mod,
     discovery as discovery_mod,
     images as image_mod,
+    packs as packs_mod,
     ranking,
     rss as rss_mod,
     worker,
@@ -445,6 +447,46 @@ def _feed_visible_to_user(feed: dict[str, Any] | None, user_id: int) -> bool:
         return False
     owner = feed.get("ownerUserId")
     return owner is None or int(owner) == int(user_id)
+
+
+def _utc_today() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+
+
+def _safe_blog_summary(feed: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": feed.get("id") or "",
+        "title": feed.get("title") or feed.get("domain") or "",
+        "domain": feed.get("domain") or "",
+        "bio": feed.get("bio") or "",
+        "topics": list(feed.get("topics") or []),
+        "accentLight": feed.get("accentLight") or "#A33E1E",
+        "accentDark": feed.get("accentDark") or "#E2835F",
+    }
+
+
+def _latest_summary_with_media(summary: dict[str, Any] | None) -> dict[str, Any] | None:
+    if not isinstance(summary, dict):
+        return None
+    return _with_proxied_media(summary)
+
+
+def _parse_bool_param(raw: str | None, default: bool) -> bool:
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in ("1", "true", "yes", "on")
+
+
+def _topic_labels(request: Request) -> dict[str, str]:
+    labels: dict[str, str] = {}
+    for topic in getattr(request.app.state, "topics", None) or _load_seed_topics():
+        if isinstance(topic, dict) and isinstance(topic.get("id"), str) and isinstance(topic.get("label"), str):
+            labels[topic["id"]] = topic["label"]
+    return labels
+
+
+def _pretty_topic(topic: str, labels: dict[str, str]) -> str:
+    return labels.get(topic) or topic.replace("-", " ").title()
 
 
 def _scoped_sync_status(request: Request) -> dict[str, Any]:
@@ -906,6 +948,58 @@ def _sanitize_taste_feed_ids(taste: dict[str, Any], feeds: list[dict[str, Any]])
                 fid for fid in raw if isinstance(fid, str) and fid in visible
             ]
     return cleaned
+
+
+async def api_auth_profile(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user = request.state.user
+    payload = await _json_object(request)
+    if payload is None:
+        return JSONResponse({"error": "JSON body must be an object"}, status_code=400)
+    updates: dict[str, Any] = {}
+    if "displayName" in payload:
+        raw = payload["displayName"]
+        if not isinstance(raw, str):
+            return JSONResponse({"error": "displayName must be a string"}, status_code=400)
+        trimmed = raw.strip()
+        if len(trimmed) > 80:
+            return JSONResponse(
+                {"error": "displayName must be 80 characters or fewer"}, status_code=400
+            )
+        updates["displayName"] = trimmed or user["username"]
+    if "bio" in payload:
+        raw = payload["bio"]
+        if not isinstance(raw, str):
+            return JSONResponse({"error": "bio must be a string"}, status_code=400)
+        trimmed = raw.strip()
+        if len(trimmed) > 500:
+            return JSONResponse({"error": "bio must be 500 characters or fewer"}, status_code=400)
+        updates["bio"] = trimmed
+    if "website" in payload:
+        raw = payload["website"]
+        if not isinstance(raw, str):
+            return JSONResponse({"error": "website must be a string"}, status_code=400)
+        trimmed = raw.strip()
+        if len(trimmed) > 300:
+            return JSONResponse({"error": "website must be 300 characters or fewer"}, status_code=400)
+        if trimmed:
+            cleaned = config.clean_public_http_url(trimmed)
+            if not cleaned:
+                return JSONResponse(
+                    {"error": "website must be a valid public http(s) URL"}, status_code=400
+                )
+            updates["website"] = cleaned
+        else:
+            updates["website"] = ""
+    for key in ("publicProfile", "showSaved", "showHighlights"):
+        if key in payload:
+            if not isinstance(payload[key], bool):
+                return JSONResponse({"error": f"{key} must be a boolean"}, status_code=400)
+            updates[key] = payload[key]
+    updated = database.update_user_profile(int(user["id"]), updates)
+    if updated is None:
+        return JSONResponse({"error": "User not found"}, status_code=404)
+    return JSONResponse({"user": updated})
 
 
 async def api_bootstrap(request: Request) -> JSONResponse:
@@ -1599,6 +1693,10 @@ async def api_put_taste(request: Request) -> JSONResponse:
             prefs["fontFamily"] = rp["fontFamily"]
         if rp.get("fontSize") in ("sm", "md", "lg"):
             prefs["fontSize"] = rp["fontSize"]
+        if isinstance(rp.get("showCardMeta"), bool):
+            prefs["showCardMeta"] = rp["showCardMeta"]
+        if isinstance(rp.get("reduceMotion"), bool):
+            prefs["reduceMotion"] = rp["reduceMotion"]
         if prefs:
             updates["readerPrefs"] = prefs
     if isinstance(patch.get("selectedTopics"), list):
@@ -1741,10 +1839,7 @@ async def api_liked(request: Request) -> JSONResponse:
     return JSONResponse({"items": items})
 
 
-async def api_saved(request: Request) -> JSONResponse:
-    database: db_mod.Database = request.app.state.db
-    user_id = int(request.state.user["id"])
-    flt = request.query_params.get("filter", "all")
+def _saved_items_for_user(database: db_mod.Database, user_id: int) -> list[dict[str, Any]]:
     feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)}
     saved_rows = database.get_saved_rows(user_id)
     article_map = {
@@ -1753,7 +1848,6 @@ async def api_saved(request: Request) -> JSONResponse:
             [row["articleId"] for row in saved_rows], user_id=user_id
         )
     }
-
     items = []
     for saved in saved_rows:
         article = article_map.get(saved["articleId"])
@@ -1781,22 +1875,113 @@ async def api_saved(request: Request) -> JSONResponse:
                 "blog": snapshot_blog,
                 "snapshotOnly": True,
             }
-        mins = article.get("estimatedReadMinutes", 3)
-        if flt == "quick" and mins >= 5:
-            continue
-        if flt == "deep" and mins < 5:
-            continue
+        blog = article.get("blog") or feeds_by_id.get(article.get("feedId"))
         items.append(
             _with_proxied_media(
-                {
-                    **article,
-                    "savedAt": saved.get("savedAt"),
-                    "blog": article.get("blog") or feeds_by_id.get(article.get("feedId")),
-                }
+                {**article, "savedAt": saved.get("savedAt"), "blog": blog}
             )
         )
+    return items
+
+
+async def api_saved(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user_id = int(request.state.user["id"])
+    flt = request.query_params.get("filter", "all")
+    items = _saved_items_for_user(database, user_id)
+    if flt == "quick":
+        items = [item for item in items if item.get("estimatedReadMinutes", 3) < 5]
+    elif flt == "deep":
+        items = [item for item in items if item.get("estimatedReadMinutes", 3) >= 5]
     return JSONResponse({"items": items})
 
+
+async def api_readers_list(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    return JSONResponse({"readers": database.list_public_readers()})
+
+
+async def api_reader_profile(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    current = request.state.user
+    viewer_id = int(current["id"])
+    username = request.path_params.get("username", "")
+    target = database.get_user_by_username(username)
+    if target is None:
+        return JSONResponse({"error": "Reader not found"}, status_code=404)
+    is_self = int(target["id"]) == viewer_id
+    if not target.get("publicProfile") and not is_self:
+        return JSONResponse({"error": "Reader not found"}, status_code=404)
+    target_id = int(target["id"])
+
+    feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=viewer_id)}
+
+    shared_saved: list[dict[str, Any]] = []
+    if is_self or target.get("showSaved"):
+        for item in _saved_items_for_user(database, target_id):
+            if not is_self:
+                blog = item.get("blog")
+                if isinstance(blog, dict):
+                    item = {**item, "blog": _safe_blog_summary(blog)}
+            shared_saved.append(item)
+
+    shared_highlights: list[dict[str, Any]] = []
+    if is_self or target.get("showHighlights"):
+        shared_highlights = database.list_highlights(target_id)
+
+    target_taste = _merged_taste(database, target_id)
+    followed_blogs: list[dict[str, Any]] = []
+    for fid in target_taste.get("followedFeedIds") or []:
+        if isinstance(fid, str) and fid in feeds_by_id:
+            followed_blogs.append(_safe_blog_summary(feeds_by_id[fid]))
+
+    return JSONResponse(
+        {
+            "profile": {
+                "id": target["id"],
+                "username": target["username"],
+                "displayName": target["displayName"],
+                "bio": target.get("bio") or "",
+                "website": target.get("website") or "",
+                "createdAt": target["createdAt"],
+                "publicProfile": bool(target.get("publicProfile")),
+                "isSelf": is_self,
+                "isFollowing": (not is_self) and database.is_following(viewer_id, target_id),
+            },
+            "stats": {
+                "sharedSavedCount": len(shared_saved),
+                "sharedHighlightsCount": len(shared_highlights),
+                "followingBlogCount": len(followed_blogs),
+            },
+            "sharedSaved": shared_saved,
+            "sharedHighlights": shared_highlights,
+            "followedBlogs": followed_blogs,
+        }
+    )
+
+
+async def api_reader_follow(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    viewer_id = int(request.state.user["id"])
+    target = database.get_user_by_username(request.path_params.get("username", ""))
+    if target is None:
+        return JSONResponse({"error": "Reader not found"}, status_code=404)
+    if int(target["id"]) == viewer_id:
+        return JSONResponse({"error": "You cannot follow yourself"}, status_code=400)
+    database.follow_user(viewer_id, int(target["id"]))
+    return JSONResponse({"isFollowing": True})
+
+
+async def api_reader_unfollow(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    viewer_id = int(request.state.user["id"])
+    target = database.get_user_by_username(request.path_params.get("username", ""))
+    if target is None:
+        return JSONResponse({"error": "Reader not found"}, status_code=404)
+    if int(target["id"]) == viewer_id:
+        return JSONResponse({"error": "You cannot follow yourself"}, status_code=400)
+    database.unfollow_user(viewer_id, int(target["id"]))
+    return JSONResponse({"isFollowing": False})
 
 async def api_highlights(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
@@ -2091,6 +2276,524 @@ async def api_opml_export(request: Request) -> Response:
     )
 
 
+def _pack_summaries(packs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
+        {
+            "id": pack["id"],
+            "title": pack["title"],
+            "description": pack.get("description") or "",
+            "topics": list(pack.get("topics") or []),
+            "feedCount": len(pack.get("feedIds") or []),
+        }
+        for pack in packs
+    ]
+
+
+def _visible_pack_feeds(
+    pack: dict[str, Any], feeds_by_id: dict[str, dict[str, Any]]
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for fid in pack.get("feedIds") or []:
+        feed = feeds_by_id.get(fid)
+        if feed is not None:
+            out.append(feed)
+    return out
+
+
+def _find_pack(pack_id: str) -> dict[str, Any] | None:
+    for pack in packs_mod.load_packs():
+        if pack["id"] == pack_id:
+            return pack
+    return None
+
+
+def _choose_story_pack(
+    packs: list[dict[str, Any]],
+    selected_topics: set[str],
+    date_str: str,
+    visible_ids: set[str],
+) -> dict[str, Any] | None:
+    if not packs:
+        return None
+    visible_packs = [
+        pack for pack in packs if any(fid in visible_ids for fid in (pack.get("feedIds") or []))
+    ]
+    pool = visible_packs or packs
+
+    def rank(pack: dict[str, Any]) -> tuple[int, str]:
+        overlap = len(set(pack.get("topics") or []) & selected_topics)
+        digest = hashlib.sha256(f"{date_str}:{pack['id']}".encode("utf-8")).hexdigest()
+        return (-overlap, digest)
+
+    return sorted(pool, key=rank)[0]
+
+
+def _synthetic_story_pack(
+    selected_topics: list[str],
+    feeds: list[dict[str, Any]],
+    labels: dict[str, str],
+) -> dict[str, Any]:
+    topic = ""
+    for candidate in selected_topics:
+        if any(candidate in (feed.get("topics") or []) for feed in feeds):
+            topic = candidate
+            break
+    if not topic and selected_topics:
+        topic = selected_topics[0]
+    if not topic:
+        all_topics = sorted(
+            {
+                t
+                for feed in feeds
+                for t in (feed.get("topics") or [])
+                if isinstance(t, str) and t
+            }
+        )
+        topic = all_topics[0] if all_topics else "independent"
+    pretty = _pretty_topic(topic, labels)
+    feed_ids = [
+        feed["id"]
+        for feed in feeds
+        if topic in (feed.get("topics") or [])
+    ][:8]
+    return {
+        "id": f"topic-{topic}",
+        "title": pretty,
+        "description": f"Independent writing on {pretty}.",
+        "topics": [topic],
+        "feedIds": feed_ids,
+    }
+
+
+def _build_hub_story(
+    database: db_mod.Database,
+    pack: dict[str, Any],
+    feeds_by_id: dict[str, dict[str, Any]],
+    user_id: int,
+    date_str: str,
+    labels: dict[str, str],
+) -> dict[str, Any]:
+    pack_feeds = _visible_pack_feeds(pack, feeds_by_id)
+    pack_feed_ids = [feed["id"] for feed in pack_feeds]
+    latest_map = database.get_latest_article_summaries(pack_feed_ids, user_id=user_id)
+
+    lead_feed: dict[str, Any] | None = None
+    lead_latest: dict[str, Any] | None = None
+    with_articles = [fid for fid in pack_feed_ids if fid in latest_map]
+    if with_articles:
+        lead_id = max(
+            with_articles,
+            key=lambda fid: ((latest_map[fid].get("publishedAt") or ""), fid),
+        )
+        lead_feed = feeds_by_id[lead_id]
+        lead_latest = latest_map[lead_id]
+    elif pack_feeds:
+        lead_feed = pack_feeds[0]
+    lead_summary = _latest_summary_with_media(lead_latest)
+
+    story_feeds: list[dict[str, Any]] = []
+    if lead_feed is not None:
+        story_feeds.append(_safe_blog_summary(lead_feed))
+    for feed in pack_feeds:
+        if lead_feed is not None and feed["id"] == lead_feed["id"]:
+            continue
+        story_feeds.append(_safe_blog_summary(feed))
+    story_feeds = story_feeds[:8]
+
+    pretty_topics = [
+        _pretty_topic(topic, labels)
+        for topic in (pack.get("topics") or [])
+        if isinstance(topic, str) and topic
+    ]
+    topic_phrase = " & ".join(pretty_topics[:2]) if pretty_topics else "the open web"
+    base_dek = pack.get("description") or f"Independent writing on {topic_phrase}."
+    if lead_feed is not None:
+        title = f"{pack['title']} · {lead_feed['title']}"
+        dek = base_dek
+        if lead_summary and lead_summary.get("title"):
+            dek = f"{base_dek} Leading piece: {lead_summary['title']} — {lead_feed['title']}."
+    else:
+        title = f"{pack['title']} · {pretty_topics[0]}" if pretty_topics else pack["title"]
+        dek = base_dek
+    story_id = "story-" + hashlib.sha256(
+        f"{date_str}:{pack['id']}".encode("utf-8")
+    ).hexdigest()[:12]
+    return {
+        "id": story_id,
+        "packId": pack["id"],
+        "title": title,
+        "dek": dek,
+        "topics": list(pack.get("topics") or []),
+        "leadFeed": _safe_blog_summary(lead_feed) if lead_feed is not None else None,
+        "leadArticle": lead_summary,
+        "feeds": story_feeds,
+    }
+
+
+def _blogroll_neighbor_title(
+    feed: dict[str, Any],
+    feeds_by_id: dict[str, dict[str, Any]],
+    followed_ids: list[str],
+) -> str | None:
+    followed_set = set(followed_ids)
+    if not followed_set:
+        return None
+    for fid in feed.get("blogrollIds") or []:
+        if fid in followed_set and fid in feeds_by_id:
+            other = feeds_by_id[fid]
+            return other.get("title") or other.get("domain") or fid
+    for followed_id in followed_ids:
+        other = feeds_by_id.get(followed_id)
+        if other is not None and feed["id"] in (other.get("blogrollIds") or []):
+            return other.get("title") or other.get("domain") or followed_id
+    return None
+
+
+def _matching_selected_topic(feed: dict[str, Any], selected_topics: list[str]) -> str | None:
+    feed_topics = set(feed.get("topics") or [])
+    for topic in selected_topics:
+        if topic in feed_topics:
+            return topic
+    return None
+
+
+def _discovery_reason_label(
+    feed: dict[str, Any],
+    neighbor_title: str | None,
+    matching_topic: str | None,
+    labels: dict[str, str],
+) -> str:
+    if neighbor_title:
+        return f"Linked by {neighbor_title}, a blog you follow"
+    if matching_topic:
+        return f"From your {_pretty_topic(matching_topic, labels)} topic"
+    feed_topics = [t for t in (feed.get("topics") or []) if isinstance(t, str) and t]
+    if feed_topics:
+        return f"Independent pick · {_pretty_topic(feed_topics[0], labels)}"
+    return "Independent web pick"
+
+
+def _freshness_score(published_at: Any, day_ts: float) -> float:
+    ts = ranking._parse_iso_ts(published_at)
+    if ts is None:
+        return 0.0
+    age_days = max(0.0, (day_ts - ts) / 86400.0)
+    return 1.0 / (1.0 + age_days / 21.0)
+
+
+def _daily_jitter(user_id: int, date_str: str, feed_id: str) -> float:
+    digest = hashlib.sha256(
+        f"{int(user_id)}:{date_str}:{feed_id}".encode("utf-8")
+    ).hexdigest()
+    return (int(digest[:8], 16) / 0xFFFFFFFF) * 0.04
+
+
+def _day_timestamp(date_str: str) -> float:
+    return datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=timezone.utc).timestamp()
+
+
+def _latest_articles_for_all_feeds(
+    database: db_mod.Database, feeds: list[dict[str, Any]], user_id: int
+) -> dict[str, dict[str, Any]]:
+    return database.get_latest_article_summaries([f["id"] for f in feeds], user_id=user_id)
+
+
+def _pick_of_day(
+    database: db_mod.Database,
+    feeds: list[dict[str, Any]],
+    feeds_by_id: dict[str, dict[str, Any]],
+    taste: dict[str, Any],
+    selected_topics: list[str],
+    labels: dict[str, str],
+    user_id: int,
+    date_str: str,
+) -> dict[str, Any] | None:
+    followed_ids = [
+        fid for fid in (taste.get("followedFeedIds") or [])
+        if isinstance(fid, str) and fid in feeds_by_id
+    ]
+    followed = set(followed_ids)
+    muted = {
+        fid for fid in (taste.get("mutedFeedIds") or []) if isinstance(fid, str) and fid
+    }
+    dismissed = set(database.list_dismissed_feed_ids(user_id))
+    selected_set = set(selected_topics)
+    latest_map = _latest_articles_for_all_feeds(database, feeds, user_id)
+    day_ts = _day_timestamp(date_str)
+    best: tuple[float, str, dict[str, Any], str] | None = None
+    for feed in feeds:
+        fid = feed["id"]
+        if feed.get("status") == "removed":
+            continue
+        if fid in followed or fid in muted or fid in dismissed:
+            continue
+        feed_topics = set(feed.get("topics") or [])
+        overlap = len(feed_topics & selected_set)
+        topic_score = min(1.0, overlap / max(1, len(selected_set))) if selected_set else 0.0
+        quality = max(0.0, min(1.0, float(feed.get("qualityScore") or 0.85)))
+        neighbor_title = _blogroll_neighbor_title(feed, feeds_by_id, followed_ids)
+        matching_topic = _matching_selected_topic(feed, selected_topics)
+        latest = latest_map.get(fid)
+        freshness = (
+            _freshness_score(latest.get("publishedAt"), day_ts) if latest else 0.0
+        )
+        score = (
+            0.38 * topic_score
+            + 0.24 * quality
+            + 0.18 * (1.0 if neighbor_title else 0.0)
+            + 0.20 * freshness
+            + _daily_jitter(user_id, date_str, fid)
+        )
+        if neighbor_title:
+            reason = f"Linked by {neighbor_title}, a blog you follow"
+        elif matching_topic:
+            reason = f"Today's pick · {_pretty_topic(matching_topic, labels)}"
+        else:
+            feed_topic = next(
+                (t for t in (feed.get("topics") or []) if isinstance(t, str) and t), ""
+            )
+            reason = (
+                f"Today's pick · {_pretty_topic(feed_topic, labels)}"
+                if feed_topic
+                else "Today's independent pick"
+            )
+        if best is None or score > best[0]:
+            best = (score, fid, feed, reason)
+    if best is None:
+        return None
+    return {**_safe_blog_summary(best[2]), "reasonLabel": best[3]}
+
+
+async def api_packs_list(request: Request) -> JSONResponse:
+    return JSONResponse({"packs": _pack_summaries(packs_mod.load_packs())})
+
+
+async def api_pack_detail(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user_id = int(request.state.user["id"])
+    pack = _find_pack(request.path_params.get("pack_id", ""))
+    if pack is None:
+        return JSONResponse({"error": "Pack not found"}, status_code=404)
+    feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)}
+    pack_feeds = _visible_pack_feeds(pack, feeds_by_id)
+    visible_feed_ids = [feed["id"] for feed in pack_feeds]
+    latest_map = database.get_latest_article_summaries(visible_feed_ids, user_id=user_id)
+    articles = [
+        _with_proxied_media(latest_map[fid])
+        for fid in visible_feed_ids
+        if fid in latest_map
+    ]
+    return JSONResponse(
+        {
+            "pack": {
+                "id": pack["id"],
+                "title": pack["title"],
+                "description": pack.get("description") or "",
+                "topics": list(pack.get("topics") or []),
+                "feedIds": visible_feed_ids,
+                "feeds": [_safe_blog_summary(feed) for feed in pack_feeds],
+                "articles": articles,
+            }
+        }
+    )
+
+
+async def api_pack_follow(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user_id = int(request.state.user["id"])
+    pack = _find_pack(request.path_params.get("pack_id", ""))
+    if pack is None:
+        return JSONResponse({"error": "Pack not found"}, status_code=404)
+    feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)}
+    pack_feed_ids = [feed["id"] for feed in _visible_pack_feeds(pack, feeds_by_id)]
+    pack_set = set(pack_feed_ids)
+
+    def apply_pack(conn: sqlite3.Connection, stored: dict[str, Any]) -> dict[str, Any]:
+        taste = _taste_in_conn(conn, user_id, stored)
+        followed = list(taste.get("followedFeedIds") or [])
+        for fid in pack_feed_ids:
+            if fid not in followed:
+                followed.append(fid)
+        taste["followedFeedIds"] = followed
+        taste["mutedFeedIds"] = [
+            fid
+            for fid in (taste.get("mutedFeedIds") or [])
+            if fid not in pack_set
+        ]
+        return ranking._merge_taste(taste)
+
+    taste = database.mutate_taste(user_id, apply_pack)
+    return JSONResponse({"ok": True, "taste": taste})
+
+
+async def api_pack_opml(request: Request) -> Response:
+    database: db_mod.Database = request.app.state.db
+    user_id = int(request.state.user["id"])
+    pack = _find_pack(request.path_params.get("pack_id", ""))
+    if pack is None:
+        return JSONResponse({"error": "Pack not found"}, status_code=404)
+    feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)}
+    pack_feeds = _visible_pack_feeds(pack, feeds_by_id)
+    xml_out = ranking.export_opml(pack_feeds, [], [])
+    safe_id = "".join(
+        ch for ch in pack["id"] if ch.isalnum() or ch in ("-", "_", ".")
+    ) or "pack"
+    return Response(
+        content=xml_out,
+        media_type="application/xml",
+        headers={
+            "Content-Disposition": f'attachment; filename="riffle-pack-{safe_id}.opml"'
+        },
+    )
+
+
+async def api_discovery(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user_id = int(request.state.user["id"])
+    date_str = _utc_today()
+    taste = _merged_taste(database, user_id)
+    feeds = database.get_feeds(user_id=user_id)
+    feeds_by_id = {f["id"]: f for f in feeds}
+    selected_topics = [
+        topic for topic in (taste.get("selectedTopics") or [])
+        if isinstance(topic, str) and topic
+    ]
+    selected_set = set(selected_topics)
+    labels = _topic_labels(request)
+    packs = packs_mod.load_packs()
+    pack = _choose_story_pack(packs, selected_set, date_str, set(feeds_by_id))
+    if pack is None:
+        pack = _synthetic_story_pack(selected_topics, feeds, labels)
+    story = _build_hub_story(database, pack, feeds_by_id, user_id, date_str, labels)
+    pick = _pick_of_day(
+        database, feeds, feeds_by_id, taste, selected_topics, labels, user_id, date_str
+    )
+    return JSONResponse(
+        {
+            "date": date_str,
+            "story": story,
+            "pickOfDay": pick,
+            "packs": _pack_summaries(packs),
+        }
+    )
+
+
+async def api_discovery_deck(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user_id = int(request.state.user["id"])
+    date_str = _utc_today()
+    include_new = _parse_bool_param(request.query_params.get("includeNew"), True)
+    boost_independent = _parse_bool_param(
+        request.query_params.get("boostIndependent"), True
+    )
+    topics_only = _parse_bool_param(request.query_params.get("topicsOnly"), False)
+    taste = _merged_taste(database, user_id)
+    feeds = database.get_feeds(user_id=user_id)
+    feeds_by_id = {f["id"]: f for f in feeds}
+    followed_ids = [
+        fid for fid in (taste.get("followedFeedIds") or [])
+        if isinstance(fid, str) and fid
+    ]
+    followed_visible = [fid for fid in followed_ids if fid in feeds_by_id]
+    muted = {
+        fid for fid in (taste.get("mutedFeedIds") or []) if isinstance(fid, str) and fid
+    }
+    dismissed = set(database.list_dismissed_feed_ids(user_id))
+    excluded = set(followed_ids) | muted | dismissed
+    selected_topics = [
+        topic for topic in (taste.get("selectedTopics") or [])
+        if isinstance(topic, str) and topic
+    ]
+    selected_set = set(selected_topics)
+    labels = _topic_labels(request)
+    day_ts = _day_timestamp(date_str)
+    article_feed_ids = (
+        database.get_feed_ids_with_articles(user_id=user_id) if not include_new else set()
+    )
+    latest_map = _latest_articles_for_all_feeds(database, feeds, user_id)
+
+    scored: list[dict[str, Any]] = []
+    for feed in feeds:
+        fid = feed["id"]
+        if feed.get("status") != "active":
+            continue
+        if fid in excluded:
+            continue
+        feed_topics = set(feed.get("topics") or [])
+        if topics_only and not (feed_topics & selected_set):
+            continue
+        if not include_new and fid not in article_feed_ids:
+            continue
+        latest = latest_map.get(fid)
+        neighbor_title = _blogroll_neighbor_title(feed, feeds_by_id, followed_visible)
+        matching_topic = _matching_selected_topic(feed, selected_topics)
+        overlap = len(feed_topics & selected_set)
+        topic_score = (
+            min(1.0, overlap / max(1, len(selected_set))) if selected_set else 0.0
+        )
+        quality = max(0.0, min(1.0, float(feed.get("qualityScore") or 0.85)))
+        freshness = (
+            _freshness_score(latest.get("publishedAt"), day_ts) if latest else 0.0
+        )
+        curated_bonus = (
+            0.12 if boost_independent and feed.get("ownerUserId") is None else 0.0
+        )
+        score = (
+            0.34 * topic_score
+            + 0.20 * quality
+            + 0.22 * (1.0 if neighbor_title else 0.0)
+            + 0.14 * freshness
+            + curated_bonus
+            + _daily_jitter(user_id, date_str, fid)
+        )
+        scored.append(
+            {
+                "feed": feed,
+                "score": score,
+                "latest": latest,
+                "reasonLabel": _discovery_reason_label(
+                    feed, neighbor_title, matching_topic, labels
+                ),
+            }
+        )
+
+    scored.sort(key=lambda entry: (-entry["score"], entry["feed"]["id"]))
+    items = [
+        {
+            **_safe_blog_summary(entry["feed"]),
+            "reasonLabel": entry["reasonLabel"],
+            "latestArticle": _latest_summary_with_media(entry["latest"]),
+        }
+        for entry in scored[:12]
+    ]
+    return JSONResponse({"date": date_str, "items": items})
+
+
+async def api_discovery_dismiss(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user_id = int(request.state.user["id"])
+    payload = await _json_object(request)
+    if payload is None:
+        return JSONResponse({"error": "JSON body must be an object"}, status_code=400)
+    raw_feed_id = payload.get("feedId")
+    if not isinstance(raw_feed_id, str) or not raw_feed_id.strip():
+        return JSONResponse({"error": "feedId is required"}, status_code=400)
+    feed_id = raw_feed_id.strip()
+    feed = database.get_feed(feed_id)
+    if not _feed_visible_to_user(feed, user_id):
+        return JSONResponse({"error": "Feed not found"}, status_code=404)
+    database.dismiss_discovery_feed(user_id, feed_id)
+    return JSONResponse({"ok": True})
+
+
+async def api_discovery_undismiss(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user_id = int(request.state.user["id"])
+    feed_id = request.path_params.get("feed_id", "")
+    database.undismiss_discovery_feed(user_id, feed_id)
+    return JSONResponse({"ok": True})
+
+
 async def spa_index(request: Request) -> Response:
     return FileResponse(WEB_DIR / "index.html", media_type="text/html")
 
@@ -2178,6 +2881,7 @@ routes = [
     Route("/api/auth/logout", api_auth_logout, methods=["POST"]),
     Route("/api/auth/password", api_auth_password, methods=["POST"]),
     Route("/api/auth/logout-all", api_auth_logout_all, methods=["POST"]),
+    Route("/api/auth/profile", api_auth_profile, methods=["PATCH"]),
     Route("/api/users", api_users_list, methods=["GET"]),
     Route("/api/users", api_users_create, methods=["POST"]),
     Route("/api/users/{user_id}", api_users_delete, methods=["DELETE"]),
@@ -2200,6 +2904,22 @@ routes = [
     Route("/api/taste", api_put_taste, methods=["PUT"]),
     Route("/api/saved", api_saved, methods=["GET"]),
     Route("/api/liked", api_liked, methods=["GET"]),
+    Route("/api/readers", api_readers_list, methods=["GET"]),
+    Route("/api/readers/{username}", api_reader_profile, methods=["GET"]),
+    Route("/api/readers/{username}/follow", api_reader_follow, methods=["POST"]),
+    Route("/api/readers/{username}/follow", api_reader_unfollow, methods=["DELETE"]),
+    Route("/api/packs", api_packs_list, methods=["GET"]),
+    Route("/api/packs/{pack_id}", api_pack_detail, methods=["GET"]),
+    Route("/api/packs/{pack_id}/follow", api_pack_follow, methods=["POST"]),
+    Route("/api/packs/{pack_id}/opml", api_pack_opml, methods=["GET"]),
+    Route("/api/discovery", api_discovery, methods=["GET"]),
+    Route("/api/discovery/deck", api_discovery_deck, methods=["GET"]),
+    Route("/api/discovery/deck/dismiss", api_discovery_dismiss, methods=["POST"]),
+    Route(
+        "/api/discovery/deck/dismiss/{feed_id}",
+        api_discovery_undismiss,
+        methods=["DELETE"],
+    ),
     Route("/api/export", api_export, methods=["GET"]),
     Route("/api/highlights", api_highlights, methods=["GET"]),
     Route("/api/highlights", api_highlight_create, methods=["POST"]),
@@ -2217,6 +2937,10 @@ routes = [
     Route("/saved/liked", spa_index, methods=["GET"]),
     Route("/saved/continue", spa_index, methods=["GET"]),
     Route("/saved/history", spa_index, methods=["GET"]),
+    Route("/profile", spa_index, methods=["GET"]),
+    Route("/settings", spa_index, methods=["GET"]),
+    Route("/browse", spa_index, methods=["GET"]),
+    Route("/u/{username}", spa_index, methods=["GET"]),
     Mount("/", app=StaticFiles(directory=str(WEB_DIR), html=True), name="web"),
 ]
 

@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Iterator
 
 from . import config
-from .ranking import default_taste
+from .ranking import _merge_taste, default_taste
 
 logger = logging.getLogger(__name__)
 
@@ -450,7 +450,27 @@ CREATE INDEX IF NOT EXISTS idx_user_saved_user_saved_article
 ON user_saved_items(user_id, saved_at DESC, article_id ASC);
 """
 
-SCHEMA_VERSION = 12
+_MIGRATION_13_SQL = """
+ALTER TABLE users ADD COLUMN bio TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN website TEXT NOT NULL DEFAULT '';
+ALTER TABLE users ADD COLUMN public_profile INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE users ADD COLUMN show_saved INTEGER NOT NULL DEFAULT 1;
+ALTER TABLE users ADD COLUMN show_highlights INTEGER NOT NULL DEFAULT 1;
+CREATE TABLE IF NOT EXISTS user_follows (
+    follower_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    followed_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (follower_id, followed_id)
+);
+CREATE TABLE IF NOT EXISTS discovery_dismissals (
+    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    feed_id TEXT NOT NULL,
+    dismissed_at TEXT NOT NULL,
+    PRIMARY KEY (user_id, feed_id)
+);
+"""
+
+SCHEMA_VERSION = 13
 
 # Ordered, append-only schema migrations. Each entry runs once and bumps
 # PRAGMA user_version, so existing deployed databases gain new schema safely.
@@ -467,6 +487,7 @@ _MIGRATIONS: tuple[tuple[int, str], ...] = (
     (10, _MIGRATION_10_SQL),
     (11, _MIGRATION_11_SQL),
     (12, _MIGRATION_12_SQL),
+    (13, _MIGRATION_13_SQL),
 )
 
 
@@ -894,10 +915,16 @@ COMMIT;
             return self._row_to_feed(row, [r["to_feed_id"] for r in edge_rows])
 
     def _row_to_user(self, row: sqlite3.Row, *, include_hash: bool = False) -> dict[str, Any]:
+        keys = row.keys()
         user: dict[str, Any] = {
             "id": int(row["id"]),
             "username": row["username"],
             "displayName": row["display_name"] or row["username"],
+            "bio": row["bio"] if "bio" in keys else "",
+            "website": row["website"] if "website" in keys else "",
+            "publicProfile": bool(row["public_profile"]) if "public_profile" in keys else False,
+            "showSaved": bool(row["show_saved"]) if "show_saved" in keys else True,
+            "showHighlights": bool(row["show_highlights"]) if "show_highlights" in keys else True,
             "isAdmin": bool(row["is_admin"]),
             "createdAt": row["created_at"],
         }
@@ -962,6 +989,117 @@ COMMIT;
                 "UPDATE users SET password_hash = ?, updated_at = ? WHERE id = ?",
                 (password_hash, _utc_now_iso(), int(user_id)),
             )
+
+    def update_user_profile(
+        self, user_id: int, updates: dict[str, Any]
+    ) -> dict[str, Any] | None:
+        col_map = {
+            "displayName": "display_name",
+            "bio": "bio",
+            "website": "website",
+            "publicProfile": "public_profile",
+            "showSaved": "show_saved",
+            "showHighlights": "show_highlights",
+        }
+        assignments: list[str] = []
+        values: list[Any] = []
+        for key, val in updates.items():
+            col = col_map.get(key)
+            if not col:
+                continue
+            if key in ("publicProfile", "showSaved", "showHighlights"):
+                val = 1 if val else 0
+            assignments.append(f"{col} = ?")
+            values.append(val)
+        if not assignments:
+            return self.get_user(user_id)
+        assignments.append("updated_at = ?")
+        values.append(_utc_now_iso())
+        values.append(int(user_id))
+        with self._connect() as conn:
+            cur = conn.execute(
+                f"UPDATE users SET {', '.join(assignments)} WHERE id = ?", values
+            )
+            if not cur.rowcount:
+                return None
+            row = conn.execute("SELECT * FROM users WHERE id = ?", (int(user_id),)).fetchone()
+            return self._row_to_user(row) if row is not None else None
+
+    def list_public_readers(self) -> list[dict[str, Any]]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT username, display_name, bio, created_at
+                FROM users
+                WHERE public_profile = 1
+                ORDER BY username COLLATE NOCASE ASC, id ASC
+                """
+            ).fetchall()
+            return [
+                {
+                    "username": row["username"],
+                    "displayName": row["display_name"] or row["username"],
+                    "bio": row["bio"] or "",
+                    "createdAt": row["created_at"],
+                }
+                for row in rows
+            ]
+
+    def follow_user(self, follower_id: int, followed_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO user_follows (follower_id, followed_id, created_at)
+                VALUES (?, ?, ?)
+                """,
+                (int(follower_id), int(followed_id), _utc_now_iso()),
+            )
+
+    def unfollow_user(self, follower_id: int, followed_id: int) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM user_follows WHERE follower_id = ? AND followed_id = ?",
+                (int(follower_id), int(followed_id)),
+            )
+
+    def is_following(self, follower_id: int, followed_id: int) -> bool:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT 1 FROM user_follows WHERE follower_id = ? AND followed_id = ?",
+                (int(follower_id), int(followed_id)),
+            ).fetchone()
+            return row is not None
+
+    def dismiss_discovery_feed(self, user_id: int, feed_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO discovery_dismissals (user_id, feed_id, dismissed_at)
+                VALUES (?, ?, ?)
+                ON CONFLICT(user_id, feed_id) DO UPDATE SET
+                    dismissed_at = excluded.dismissed_at
+                """,
+                (int(user_id), feed_id, _utc_now_iso()),
+            )
+
+    def undismiss_discovery_feed(self, user_id: int, feed_id: str) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "DELETE FROM discovery_dismissals WHERE user_id = ? AND feed_id = ?",
+                (int(user_id), feed_id),
+            )
+
+    def list_dismissed_feed_ids(self, user_id: int) -> list[str]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT feed_id FROM discovery_dismissals
+                WHERE user_id = ?
+                ORDER BY dismissed_at DESC, feed_id ASC
+                """,
+                (int(user_id),),
+            ).fetchall()
+            return [str(row["feed_id"]) for row in rows]
 
     def create_first_admin(
         self, username: str, password_hash: str, *, display_name: str = ""
@@ -1592,6 +1730,62 @@ COMMIT;
             result["heroImage"] = hero_img
         return result
 
+    def _row_to_latest_article_summary(self, row: sqlite3.Row) -> dict[str, Any]:
+        item: dict[str, Any] = {
+            "id": row["id"],
+            "title": row["title"],
+            "hookExcerpt": row["hook_excerpt"],
+            "estimatedReadMinutes": row["estimated_read_minutes"],
+            "publishedAt": row["published_at"],
+            "isEvergreen": bool(row["is_evergreen"]),
+            "topics": _json_loads(row["topics_json"], []),
+        }
+        hero_img = _json_loads(row["hero_image_json"], None)
+        if hero_img is not None:
+            item["heroImage"] = hero_img
+        return item
+
+    def get_latest_article_summaries(
+        self, feed_ids: list[str], user_id: int | None = None
+    ) -> dict[str, dict[str, Any]]:
+        """Return the newest article summary per feed, scoped to visible feeds."""
+        clean: list[str] = []
+        seen: set[str] = set()
+        for raw in feed_ids or []:
+            if isinstance(raw, str) and raw and raw not in seen:
+                seen.add(raw)
+                clean.append(raw)
+        if not clean:
+            return {}
+        summaries: dict[str, dict[str, Any]] = {}
+        with self._connect() as conn:
+            for start in range(0, len(clean), 500):
+                chunk = clean[start:start + 500]
+                placeholders = ", ".join(["?"] * len(chunk))
+                rows = conn.execute(
+                    f"""
+                    SELECT a.id, a.feed_id, a.title, a.hook_excerpt,
+                           a.estimated_read_minutes, a.hero_image_json,
+                           a.published_at, a.is_evergreen, a.topics_json
+                    FROM articles a
+                    JOIN feeds f ON f.id = a.feed_id
+                    WHERE a.feed_id IN ({placeholders})
+                      AND f.status != 'removed'
+                      AND (? IS NULL OR f.owner_user_id IS NULL OR f.owner_user_id = ?)
+                      AND a.published_at = (
+                          SELECT MAX(a2.published_at) FROM articles a2
+                          WHERE a2.feed_id = a.feed_id
+                      )
+                    ORDER BY a.feed_id ASC, a.published_at DESC, a.id DESC
+                    """,
+                    (*chunk, user_id, user_id),
+                ).fetchall()
+                for row in rows:
+                    fid = str(row["feed_id"])
+                    if fid not in summaries:
+                        summaries[fid] = self._row_to_latest_article_summary(row)
+        return summaries
+
     def _upsert_article_row(self, conn: sqlite3.Connection, article: dict[str, Any], now: str) -> str:
         feed_id = article.get("feedId") or article.get("feed_id") or ""
         canonical_url = article.get("canonicalUrl") or article.get("canonical_url") or article.get("url") or ""
@@ -2182,11 +2376,8 @@ COMMIT;
             row = conn.execute(
                 "SELECT state_json FROM user_taste_state WHERE user_id = ?", (int(user_id),)
             ).fetchone()
-            merged = default_taste()
             stored = _json_loads(row["state_json"], {}) if row is not None else {}
-            if isinstance(stored, dict):
-                merged.update(stored)
-            return merged
+            return _merge_taste(stored if isinstance(stored, dict) else {})
 
     def mutate_taste(self, user_id: int, updater: Any) -> dict[str, Any]:
         """Read-modify-write a user's taste row under BEGIN IMMEDIATE.

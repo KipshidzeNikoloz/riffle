@@ -198,7 +198,12 @@ def test_mute_persistence_and_put_taste_validation(tmp_path, monkeypatch):
         assert saved_taste["followedFeedIds"] == [f2]
         assert saved_taste["onboardingComplete"] is True
         assert saved_taste["theme"] == "dark"
-        assert saved_taste["readerPrefs"] == {"fontFamily": "sans", "fontSize": "lg"}
+        assert saved_taste["readerPrefs"] == {
+            "fontFamily": "sans",
+            "fontSize": "lg",
+            "showCardMeta": True,
+            "reduceMotion": False,
+        }
         assert saved_taste["selectedTopics"] == ["urbanism"]
         assert saved_taste["dials"]["explorationRatio"] == 0.31
         assert saved_taste["dials"]["lengthPreference"] == "quick"
