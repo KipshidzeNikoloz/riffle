@@ -3,7 +3,7 @@ import json
 
 from starlette.testclient import TestClient
 
-from backend import app as app_mod, packs as packs_mod, ranking
+from backend import app as app_mod, config as config_mod, packs as packs_mod, ranking
 
 HEADERS = {"Origin": "http://testserver", "Content-Type": "application/json"}
 ADMIN_PASSWORD = "test-password-123"
@@ -772,3 +772,21 @@ def test_new_spa_routes_serve_index(tmp_path, monkeypatch):
             assert res.status_code == 200, path
             assert "text/html" in res.headers.get("content-type", "")
             assert 'id="app"' in res.text
+
+
+
+def test_seed_packs_reference_valid_seed_feeds():
+    seed_data = json.loads(config_mod.SEED_PATH.read_text(encoding="utf-8"))
+    valid_ids = {blog["id"] for blog in seed_data["blogs"] if isinstance(blog, dict)}
+    packs = packs_mod.load_packs(config_mod.SEED_PACKS_PATH)
+    assert [pack["id"] for pack in packs] == [
+        "small-web-selfhost",
+        "quiet-cities-slow-travel",
+        "field-notes-odd-histories",
+    ]
+    for pack in packs:
+        assert pack["title"]
+        assert pack["description"]
+        assert pack["topics"]
+        assert 6 <= len(pack["feedIds"]) <= 12
+        assert set(pack["feedIds"]) <= valid_ids, pack["id"]
