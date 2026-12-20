@@ -470,7 +470,11 @@ CREATE TABLE IF NOT EXISTS discovery_dismissals (
 );
 """
 
-SCHEMA_VERSION = 13
+_MIGRATION_14_SQL = """
+ALTER TABLE users ADD COLUMN show_following INTEGER NOT NULL DEFAULT 1;
+"""
+
+SCHEMA_VERSION = 14
 
 # Ordered, append-only schema migrations. Each entry runs once and bumps
 # PRAGMA user_version, so existing deployed databases gain new schema safely.
@@ -488,6 +492,7 @@ _MIGRATIONS: tuple[tuple[int, str], ...] = (
     (11, _MIGRATION_11_SQL),
     (12, _MIGRATION_12_SQL),
     (13, _MIGRATION_13_SQL),
+    (14, _MIGRATION_14_SQL),
 )
 
 
@@ -925,6 +930,7 @@ COMMIT;
             "publicProfile": bool(row["public_profile"]) if "public_profile" in keys else False,
             "showSaved": bool(row["show_saved"]) if "show_saved" in keys else True,
             "showHighlights": bool(row["show_highlights"]) if "show_highlights" in keys else True,
+            "showFollowing": bool(row["show_following"]) if "show_following" in keys else True,
             "isAdmin": bool(row["is_admin"]),
             "createdAt": row["created_at"],
         }
@@ -1000,6 +1006,7 @@ COMMIT;
             "publicProfile": "public_profile",
             "showSaved": "show_saved",
             "showHighlights": "show_highlights",
+            "showFollowing": "show_following",
         }
         assignments: list[str] = []
         values: list[Any] = []
@@ -1007,7 +1014,7 @@ COMMIT;
             col = col_map.get(key)
             if not col:
                 continue
-            if key in ("publicProfile", "showSaved", "showHighlights"):
+            if key in ("publicProfile", "showSaved", "showHighlights", "showFollowing"):
                 val = 1 if val else 0
             assignments.append(f"{col} = ?")
             values.append(val)

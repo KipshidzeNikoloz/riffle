@@ -218,13 +218,16 @@ export interface ReaderProfile {
   publicProfile: boolean;         // Opt-in; defaults private
   showSaved: boolean;             // Public shared shelf default on once public
   showHighlights: boolean;        // Public shared highlights default on once public
+  showFollowing: boolean;         // Public followed-blog list toggle (on by default once public)
   createdAt: string;
   isSelf?: boolean;               // Present on GET /api/readers/:username
   isFollowing?: boolean;          // Reader-to-reader follow state (never follower counts)
 }
 // Public shared shelf responses only include saved/highlighted items whose
-// feeds are visible to the viewer and omit saved article bodies/blocks/slides.
-// Private imported feeds are never exposed; private profiles return 404 to others.
+// feeds are visible to the viewer and omit saved article bodies/slides (snapshot-only
+// items keep sanitized blocks so the saved reader can open); highlight rows are
+// projected to display fields only. Private imported feeds are never exposed;
+// private profiles return 404 to others.
 
 // user_follows (follower_id, followed_id, created_at): simple reader-to-reader
 // follow graph with no follower counts/badges exposed by the API.
