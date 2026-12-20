@@ -73,9 +73,9 @@ docker compose up -d
 # Open http://127.0.0.1:8768
 ```
 
-The example `docker-compose.yml` pulls `ghcr.io/kipshidzenikoloz/riffle:latest`, publishes `8768` on all interfaces by default (set `RIFFLE_BIND=127.0.0.1` in `.env` for loopback-only or restrict with firewall/Tailscale), mounts the host `./data` bind mount at `/data`, and sets `RIFFLE_DATA_DIR=/data`. Copy `.env.example` to `.env` to configure `RIFFLE_BIND`, `RIFFLE_SETUP_TOKEN`, `RIFFLE_ALLOWED_ORIGINS`, and `RIFFLE_TRUST_PROXY_HEADERS`.
+The example `docker-compose.yml` pulls `ghcr.io/kipshidzenikoloz/riffle:latest`, publishes `8768` on all interfaces by default (set `RIFFLE_BIND=127.0.0.1` in `.env` for loopback-only or restrict with firewall/Tailscale), mounts the host `./data` bind mount at `/data`, and sets `RIFFLE_DATA_DIR=/data`. It also runs with a read-only root filesystem (`read_only: true` plus a writable `/tmp` tmpfs), drops all Linux capabilities except the minimal set the root entrypoint needs to chown `/data` and drop privileges, and enables `no-new-privileges`; only the `./data` bind mount is persistent writable state. Copy `.env.example` to `.env` to configure `RIFFLE_BIND`, `RIFFLE_SETUP_TOKEN`, `RIFFLE_ALLOWED_ORIGINS`, and `RIFFLE_TRUST_PROXY_HEADERS`.
 
-Riffle must be served at the root of its origin (`https://riffle.example.com/`); sub-path hosting (`https://example.com/riffle/`) is not supported. See [docs/deployment.md](docs/deployment.md) for Caddy/nginx reverse-proxy examples, TLS, health checks, backup/restore, and upgrade/rollback guidance.
+Riffle must be served at the root of its origin (`https://riffle.example.com/`); sub-path hosting (`https://example.com/riffle/`) is not supported. See [docs/deployment.md](docs/deployment.md) for Caddy/nginx/OpenResty reverse-proxy examples (including HSTS and `/sw.js` no-cache rules), TLS, security headers, health checks, backup/restore, and upgrade/rollback guidance.
 
 Back up before upgrading, then pull and recreate:
 
