@@ -696,6 +696,10 @@ button {
   flex-shrink: 0;
 }
 
+.chrome-scoped-actions .chrome-pill {
+  min-width: 44px;
+}
+
 .chrome-follow-btn {
   padding: 6px 10px;
   font-size: 0.76rem;
@@ -2430,6 +2434,11 @@ button {
   font-size: 0.84em;
   line-height: 1.5;
   overflow-x: auto;
+}
+
+.reader-article pre:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }
 
 .reader-article pre code {
@@ -5936,6 +5945,11 @@ html[data-reduce-motion="true"] *::after {
   gap: 8px;
 }
 
+.settings-card#settings-followed-muted {
+  scroll-margin-top: 12px;
+  scroll-margin-bottom: 12px;
+}
+
 .settings-chip-wrap .chrome-pill {
   max-width: 100%;
   white-space: normal;
@@ -7129,7 +7143,7 @@ html[data-reduce-motion="true"] *::after {
   font-weight: 600;
 }
 
-.creator-tab-btn[aria-pressed="true"] {
+.creator-tab-btn[aria-selected="true"] {
   background: var(--accent);
   border-color: var(--accent);
   color: var(--accent-ink);

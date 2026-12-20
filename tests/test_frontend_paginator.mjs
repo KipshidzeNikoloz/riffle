@@ -311,4 +311,75 @@ const CARD = { viewportHeight: 620, viewportWidth: 390, contentBudget: 459, cont
   assert.ok(withHeading.blocks.some((b) => b.type === 'paragraph' || b.type === 'image'));
 }
 
+
+// Punctuation-only and single-word fragment slides are merged/dropped, never emitted.
+{
+  const countWords = (text) => {
+    if (!/\p{L}/u.test(text)) return 0;
+    return Array.from(new Intl.Segmenter(undefined, { granularity: 'word' }).segment(text))
+      .filter((part) => part.isWordLike).length;
+  };
+  const assertNoOrphanSlides = (slides, label) => {
+    for (const slide of slides.filter((s) => s.kind === 'content')) {
+      assert.ok(Array.isArray(slide.blocks) && slide.blocks.length > 0, `${label}: blank slide`);
+      if (slide.blocks.some((b) => !['heading', 'paragraph', 'blockquote'].includes(b.type))) continue;
+      const text = slide.blocks.map((b) => String(b.text || '')).join(' ').trim();
+      assert.ok(countWords(text) >= 2, `${label}: orphan slide ${JSON.stringify(text)}`);
+    }
+  };
+
+  for (const fragment of ['!', 'UTC).', 'menu.']) {
+    const slides = contentSlides(
+      {
+        blocks: [
+          {
+            type: 'paragraph',
+            text: 'A full paragraph with enough sentences to fill the first slide of the article. '.repeat(16)
+          },
+          { type: 'paragraph', text: fragment }
+        ]
+      },
+      CARD
+    );
+    assertNoOrphanSlides(slides, `fragment ${fragment}`);
+    const allText = slides.flatMap((slide) => slide.blocks).map((b) => b.text || '').join(' ');
+    assert.ok(allText.includes(fragment), `fragment ${fragment} should not be dropped when adjacent content exists`);
+  }
+
+  const fixtureSlides = contentSlides(
+    {
+      blocks: [
+        {
+          type: 'paragraph',
+          text:
+            'Here’s an eye-opening snippet from an essay about the expansion of the universe and the cold glow of the Big Bang. '.repeat(20)
+        },
+        { type: 'blockquote', text: 'The light from that long-burned-out fire has been traveling to us all this time. '.repeat(24) },
+        { type: 'paragraph', text: '!' },
+        { type: 'paragraph', text: 'UTC).' },
+        { type: 'paragraph', text: 'menu.' },
+        { type: 'paragraph', text: 'A closing paragraph with enough words to remain meaningful on its own.' }
+      ]
+    },
+    CARD
+  );
+  assert.ok(fixtureSlides.length >= 2);
+  assertNoOrphanSlides(fixtureSlides, 'fixture');
+
+  // Precomputed content slides with an orphan fragment also merge.
+  const precomputed = paginateArticle({
+    slides: [
+      { index: 1, kind: 'content', blocks: [{ type: 'paragraph', text: 'A real paragraph with several words.' }] },
+      { index: 2, kind: 'content', blocks: [{ type: 'paragraph', text: '!' }] },
+      { index: 3, kind: 'content', blocks: [{ type: 'paragraph', text: 'menu.' }] }
+    ]
+  });
+  assert.equal(precomputed.filter((s) => s.kind === 'content').length, 1);
+  assertNoOrphanSlides(precomputed, 'precomputed');
+
+  // A lone punctuation-only article produces no content slide rather than a blank one.
+  const lone = contentSlides({ blocks: [{ type: 'paragraph', text: '!' }] }, CARD);
+  assert.equal(lone.length, 0);
+}
+
 console.log('frontend paginator tests passed');

@@ -462,9 +462,8 @@ for (const action of ['open-search', 'open-tune', 'open-account', 'switch-stream
   assert.ok(topChromeMobile.includes(`data-action="${action}"`), `top chrome missing ${action}`);
 }
 assert.ok(topChromeMobile.includes("'open-following-blogs'"), 'Following pill opens followed blogs management');
-for (const label of ['Tune stream', 'Account settings']) {
-  assert.ok(topChromeMobile.includes(`aria-label="${label}"`), `top chrome missing aria-label ${label}`);
-}
+assert.ok(topChromeMobile.includes('aria-label="Tune stream"'));
+assert.ok(topChromeMobile.includes('aria-label="${esc(accountMonogramLetter())} Account settings"'), 'account label includes visible monogram text');
 assert.ok(!topChromeMobile.includes('open-browse'), 'old Browse pill removed from top chrome');
 assert.ok(!topChromeMobile.includes('open-saved'), 'old Saved pill removed from top chrome');
 const scopedTopChrome = section(js, 'if (scopedBlog) {', 'const isForYouActive');
@@ -640,5 +639,84 @@ assert.ok(trailerSource.includes('rawBlocks'));
 assert.ok(trailerSource.includes('paginateBlocksToContentSlides(rawBlocks, options, card.id)'));
 assert.ok(trailerSource.includes("kind: 'reader-handoff'"));
 assert.ok(trailerSource.includes('resumeAnchorId'));
+
+
+// Final audit regressions: history, library state, tabs, reader code, following focus, mobile chrome.
+{
+  const pushLayerSource = section(js, 'function pushOrReplaceUiLayer', 'function updateLayerUrl');
+  const blogBranch = pushLayerSource.slice(pushLayerSource.indexOf("} else if (layer === 'blog')"));
+  assert.ok(blogBranch.includes("history.pushState(payload, '', targetUrl)"), 'scoped blog stream pushes a history entry');
+  assert.ok(!blogBranch.includes('replaceState'), 'entering scoped stream from blog must not replace the blog entry');
+  const creatorPop = section(js, "} else if (layer === 'creator' && blogMatch)", "} else if (layer === 'saved' || libraryRoute)");
+  assert.ok(creatorPop.includes('exitBlogStream()'), 'back from scoped stream leaves the scoped stream');
+  assert.ok(creatorPop.includes('openCreatorProfile(feedId'), 'back from scoped stream restores the blog page');
+
+  const openLibrarySource = section(js, 'function openLibrary(', 'async function navigateAppDestination');
+  assert.ok(openLibrarySource.includes('preserveState = false'));
+  assert.ok(openLibrarySource.includes("origin?.type === 'library'"));
+  assert.ok(openLibrarySource.includes('savedQuery = origin.query'));
+  assert.ok(openLibrarySource.includes('savedFilter = origin.filter'));
+  const popstateSource = section(js, 'async function handlePopstateNavigation', 'let popstateHandling = false');
+  assert.ok(popstateSource.includes('preserveState: true'), 'library popstate restores preserve query/filter');
+  const closeSettingsSource = section(js, 'function closeSettingsPage()', 'function openSettingsPage');
+  assert.ok(closeSettingsSource.includes('returnOrigin?.type === \'library\''));
+  assert.ok(closeSettingsSource.includes('savedQuery = returnOrigin.query'));
+  assert.ok(closeSettingsSource.includes('savedFilter = returnOrigin.filter'));
+  const readerOriginSource = section(js, 'function captureReaderOrigin', 'function isTuneSurfaceOpen');
+  assert.ok(readerOriginSource.includes('query: savedQuery'));
+  assert.ok(readerOriginSource.includes('filter: savedFilter'));
+  assert.ok(readerOriginSource.includes('savedQuery = origin.query'));
+  assert.ok(readerOriginSource.includes('savedFilter = origin.filter'));
+
+  const libraryHtml2 = section(js, 'function renderLibraryPageHtml', 'function openLibrary');
+  assert.ok(!libraryHtml2.includes('aria-pressed="${savedView === id'), 'library tabs use aria-selected only');
+  assert.ok(libraryHtml2.includes('role="tab"'));
+  assert.ok(libraryHtml2.includes('aria-selected="${savedView === id'));
+  assert.ok(libraryHtml2.includes('aria-controls="library-results"'));
+  assert.ok(libraryHtml2.includes('tabindex="${savedView === id ? \'0\' : \'-1\'}"'));
+  assert.ok(libraryHtml2.includes('role="tabpanel"'));
+  const creatorHtml = section(js, 'function renderCreatorProfileSheetHtml', 'async function openSummaryArticle');
+  assert.ok(!creatorHtml.includes('aria-pressed="${creatorTab === id'), 'blog tabs use aria-selected only');
+  assert.ok(creatorHtml.includes('aria-controls="creator-tab-panel"'));
+  assert.ok(creatorHtml.includes('tabindex="${creatorTab === id ? \'0\' : \'-1\'}"'));
+  assert.ok(js.includes('<h2 class="creator-featured-title"'));
+  assert.ok(js.includes('<h2 class="creator-section-title">All posts</h2>'));
+  assert.ok(js.includes('<h2 class="creator-section-title">Blogroll</h2>'));
+  const tabKeys = section(js, "document.addEventListener('keydown', (e) => {\n  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;", 'function setAccountAdminMessage');
+  for (const key of ['ArrowLeft', 'ArrowRight', 'Home', 'End', 'role="tablist"', 'role="tab"']) {
+    assert.ok(tabKeys.includes(key), `tab keyboard handler missing ${key}`);
+  }
+  assert.ok(css.includes('.creator-tab-btn[aria-selected="true"]'));
+
+  const prepareBody = section(js, 'function prepareReaderBody', 'function updateReaderScrollState');
+  for (const marker of ["querySelectorAll('pre')", "setAttribute('role', 'region')", "setAttribute('tabindex', '0')", "'Code block'"]) {
+    assert.ok(prepareBody.includes(marker), `prepareReaderBody pre accessibility missing ${marker}`);
+  }
+  assert.ok(prepareBody.includes("root.querySelectorAll('table')"));
+  assert.ok(prepareBody.includes("table.setAttribute('tabindex', '0')"));
+  assert.ok(prepareBody.includes("root.querySelectorAll('th')"));
+  const slideBlocks = section(js, 'function renderSlideBlocks', 'function renderCarouselSlide');
+  assert.ok(slideBlocks.includes('<pre role="region" tabindex="0" aria-label="${codeLabel}">'));
+  const aaStepper = section(js, 'function renderReaderSizeStepperHtml', 'function renderReaderLineHeightButtonsHtml');
+  assert.ok(aaStepper.includes('aria-label="A− Smaller reader text"'));
+  assert.ok(aaStepper.includes('aria-label="A+ Larger reader text"'));
+  assert.ok(js.includes('aria-label="${esc(accountMonogramLetter())} Account settings"'));
+  assert.ok(js.includes('aria-label="${esc(accountMonogramLetter())} Account settings">'));
+
+  const followingFeeds = section(js, 'function renderSettingsFeedsSectionHtml', 'function renderSettingsAppearanceSectionHtml');
+  assert.ok(followingFeeds.includes('id="settings-followed-muted" tabindex="-1"'));
+  const followingAction = section(js, "case 'open-following-blogs':", "case 'open-settings':");
+  assert.ok(followingAction.includes("settingsRevealTarget = 'settings-followed-muted'"));
+  assert.ok(followingAction.includes('revealSettingsTarget('));
+  const revealSettings = section(js, 'function revealSettingsTarget', 'function setSettingsSection');
+  assert.ok(revealSettings.includes("getElementById(settingsRevealTarget)"));
+  assert.ok(revealSettings.includes('scrollIntoView('));
+  assert.ok(revealSettings.includes('focus({ preventScroll: true })'));
+  assert.ok(js.includes("settingsRevealTarget = 'settings-followed-muted'"));
+  assert.ok(css.includes('.settings-card#settings-followed-muted'));
+
+  assert.ok(css.includes('.chrome-scoped-actions .chrome-pill {\n  min-width: 44px;'));
+  assert.ok(css.includes('.reader-article pre:focus-visible'));
+}
 
 console.log('frontend amber foundation tests passed');
