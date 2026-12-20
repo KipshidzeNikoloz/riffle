@@ -1,10 +1,17 @@
 export const READER_FONTS = [
   ['serif', 'Newsreader'],
-  ['book', 'Book'],
-  ['sans', 'Sans'],
-  ['hyperlegible', 'Hyperlegible'],
-  ['mono', 'Mono']
+  ['book', 'Charter'],
+  ['sans', 'Inter'],
+  ['hyperlegible', 'Atkinson (sys)'],
+  ['mono', 'Plex']
 ];
+export const READER_FONT_TITLES = {
+  serif: 'Newsreader (bundled)',
+  book: 'Charter / Georgia (system)',
+  sans: 'Inter Tight (bundled)',
+  hyperlegible: 'Atkinson Hyperlegible (system if installed)',
+  mono: 'IBM Plex Mono (bundled)'
+};
 export const READER_FONT_ALIASES = {
   newsreader: 'serif',
   charter: 'book',

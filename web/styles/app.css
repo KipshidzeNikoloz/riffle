@@ -1424,6 +1424,11 @@ button {
   }
 }
 
+html[data-reduce-motion="true"] .hero-cover-frame.is-loading {
+  animation: none;
+  background-image: none;
+}
+
 .hero-text-stack {
   display: flex;
   flex-direction: column;
@@ -5422,6 +5427,12 @@ button.chrome-scope-meta:focus-visible .chrome-scope-title {
   }
 }
 
+html[data-reduce-motion="true"] .stream-health-progress.is-indeterminate .stream-health-progress-fill {
+  animation: none;
+  width: 100%;
+  opacity: 0.4;
+}
+
 /* Why this post note + compact card shell */
 .card-shell {
   gap: 2px;
@@ -8473,6 +8484,62 @@ html[data-reduce-motion="true"] *::after {
   .tune-topic-check input {
     forced-color-adjust: none;
   }
+
+  .settings-switch,
+  .settings-switch[aria-checked="true"] {
+    forced-color-adjust: auto;
+    border: 1px solid ButtonText;
+  }
+
+  .settings-switch[aria-checked="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .settings-switch[aria-checked="true"] .settings-switch-dot {
+    background: HighlightText;
+    box-shadow: none;
+  }
+
+  .profile-tab-btn[aria-selected="true"],
+  .creator-tab-btn[aria-selected="true"],
+  .theme-option[aria-pressed="true"],
+  .seg-btn[aria-pressed="true"],
+  .app-nav-btn.is-active,
+  .app-nav-btn[aria-current="page"],
+  .mobile-bottom-tab.is-active,
+  .mobile-bottom-tab[aria-current="page"] {
+    forced-color-adjust: auto;
+    outline: 2px solid Highlight;
+    outline-offset: 1px;
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .library-tabs .profile-tab-btn[aria-selected="true"],
+  .library-tabs .profile-tab-btn[aria-pressed="true"] {
+    background: Canvas;
+    color: Highlight;
+    border-bottom-color: Highlight;
+  }
+
+  .slide-bar.is-active .slide-bar-track,
+  .slide-rail-segment.is-active {
+    background: Highlight;
+  }
+
+  .reader-highlight,
+  mark.reader-highlight {
+    forced-color-adjust: auto;
+    background: Highlight;
+    color: HighlightText;
+  }
+
+  .reader-highlight-item {
+    border-top-color: CanvasText;
+  }
 }
 
 /* Avoid breaking short labels mid-word; long URLs/titles still wrap cleanly. */
@@ -8796,6 +8863,42 @@ html[data-reduce-motion="true"] *::after {
 .library-tools {
   gap: 8px;
 }
+.saved-filter-chip-slot:empty {
+  display: none;
+}
+
+.saved-filter-chip-row {
+  display: flex;
+}
+
+.saved-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: var(--size-touch);
+  padding: 6px 12px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--border-subtle);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-family: var(--font-sans);
+  font-size: 0.78rem;
+  font-weight: 600;
+  max-width: 100%;
+}
+
+.saved-filter-chip span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.saved-filter-chip-x {
+  font-size: 1rem;
+  line-height: 1;
+  flex-shrink: 0;
+}
+
 
 .library-filter-row {
   display: flex;

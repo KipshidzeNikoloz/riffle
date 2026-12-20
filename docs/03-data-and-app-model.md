@@ -162,10 +162,13 @@ export interface UserTasteProfile {
   };
 
   readerPrefs: {
-    fontFamily: 'serif' | 'sans' | 'mono';
-    fontSize: 'sm' | 'md' | 'lg';
+    fontFamily: 'serif' | 'book' | 'sans' | 'hyperlegible' | 'mono'; // legacy aliases: newsreader, charter, georgia, inter, inter-tight, system, plex, atkinson
+    fontSize: 'xs' | 'sm' | 'md' | 'lg' | 'xl' | '2xl' | '3xl'; // 14, 16, 18, 20, 22, 24, 26px
+    lineHeight: '1.52' | '1.72' | '1.92';
+    columnWidth: '58ch' | '66ch' | '76ch';
+    paperTint: 'paper' | 'sepia' | 'espresso';
     showCardMeta: boolean;                  // Default true
-    reduceMotion: boolean;                  // Default false
+    reduceMotion: boolean;                  // Default false; root data-reduce-motion + OS preference
   };
 
   // Recent history for deduplication & anti-repetition (no unread counter!)
@@ -310,7 +313,7 @@ For Deep Dives (`>= 1,400 words`), Riffle builds up to **3 verbatim highlight bl
 #### Server-Side Block AST + Per-Device Pagination
 Instead of baking fixed-size slides on the server (which either clip on a `375×640` phone or leave huge blank voids on a `1280×800` desktop):
 - **Server parses once (at ingest):** Trafilatura + HTML parser emit a device-agnostic **Normalized Block AST** (`heading`, `paragraph`, `blockquote`, `code`, `image`, `list`, each tagged with `wordCount`, `highlightScore`, and `sectionIndex`).
-- **Client packs per-device (in ~1ms):** Using the device's real card height and the user's `[Aa]` font-size setting, the client packs AST blocks into viewport-safe slides—preserving sentence boundaries, keeping headings with their first paragraph, and keeping images with captions. Highlight-trailer cards use their server highlight slides + handoff; complete cards that exceed 12 content pages at the current viewport build a bounded preview + handoff.
+- **Client packs per-device (in ~1ms):** Using the device's real card height and the user's `[Aa]` reader settings, the client packs AST blocks into viewport-safe slides—preserving sentence boundaries, keeping headings with their first paragraph, keeping images with captions, splitting blocks over 250 words (including oversized list items while preserving list numbering), and folding sub-30-word sparse text slides into a neighbor when it fits. Hero excerpts skip only the prefix already shown on the cover; a trimmed opening block keeps its unshown tail for Slide 1, and highlight-trailer/server slides drop leading hero repeats without dropping unique text. Highlight-trailer cards use their server highlight slides + handoff; complete cards that exceed 12 content pages at the current viewport build a bounded preview + handoff.
 - **Graceful deep-dive handoff:** Deep Dives emit highlight slides followed by a crisp `reader-handoff` slide anchored to the exact next AST block (`data-resume-anchor`). Deck responses omit `readerHtml` (and complete-mode slides) and the client fetches full article HTML on reader open, with the Block AST as offline fallback.
 
 ### Step 6: Outbound Link & Blogroll Harvest
@@ -334,7 +337,7 @@ Because there is no multi-tenant commercial bloat, the server API stays tiny and
 | `GET /api/feeds/:id/icon` | SSRF-safe, cached favicon proxy. Uses the feed's stored `iconUrl` (persisted from probe metadata/discovery, Atom `<icon>`, RSS `<image>`, JSON Feed `icon`, or HTML `<link rel="icon">`/`apple-touch-icon` discovery) and falls back to the site's `/favicon.ico`; sniffs ICO/PNG/JPEG/GIF/WebP with a 256 KB cap, negatively caches repeated missing/failed fetches briefly, and returns `404` with `Cache-Control: private, no-store` when unavailable. Feed summaries include `iconUrl`/`iconEndpoint` when an icon URL is known. |
 | `GET/POST /api/feeds/:id/backfill` | List and queue opt-in sitemap backfill runs for owned/admin feeds. |
 | `POST /api/events` | Batch-ingests interaction signals (dwell, carousel depth, like, save, follow, mute, less-like-this, open-original) atomically into the user's taste. |
-| `PUT /api/taste` | Update Tune Drawer dials, topics, followed/muted feeds, and reader prefs (`fontFamily`, `fontSize`, `showCardMeta`, `reduceMotion`); current taste is returned by `/api/bootstrap`. |
+| `PUT /api/taste` | Update Tune Drawer dials, topics, followed/muted feeds, and reader prefs (`fontFamily`, `fontSize`, `lineHeight`, `columnWidth`, `paperTint`, `showCardMeta`, `reduceMotion`); current taste is returned by `/api/bootstrap`. |
 | `GET /api/saved`, `GET /api/liked`, `GET/POST/PATCH/DELETE /api/highlights` | Saved shelf rows/snapshots (fallback includes feed/body data), liked shelf, and highlights with notes/block anchors. |
 | `PATCH /api/auth/profile` | Update the signed-in reader's `displayName`, `bio`, `website`, `publicProfile`, `showSaved`, `showHighlights`, and `showFollowing`; returns `{user}` without credential fields. |
 | `GET /api/readers`, `GET /api/readers/following`, `GET /api/readers/:username`, `POST/DELETE /api/readers/:username/follow` | Public reader directory, authenticated list of readers the current user follows (minimal `username`/`displayName`/`bio`/`createdAt`; no counts; followed private readers stay listed with only those fields), opt-in public profile (shared saved shelf with snapshot fallback, shared highlights, followed visible blogs; self can always view own profile), and reader-to-reader follow toggle. Private profiles return 404 to others. |

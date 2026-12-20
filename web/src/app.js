@@ -52,7 +52,8 @@ import {
   undismissDiscoveryFeed,
   startBackfill,
   listBackfillRuns,
-  clearSessionLocalState
+  clearSessionLocalState,
+  bumpSessionEpoch
 } from './engine/api.js';
 import {
   paginateArticle,
@@ -61,6 +62,7 @@ import {
 } from './engine/paginator.js';
 import {
   READER_FONTS,
+  READER_FONT_TITLES,
   READER_SIZES,
   READER_SIZE_REM,
   READER_SIZE_PX,
@@ -289,6 +291,7 @@ function stopSessionTimers() {
 }
 
 function clearInMemorySessionState() {
+  bumpSessionEpoch();
   stopSessionTimers();
   state = normalizeTaste(createDefaultTaste());
   tasteRevision += 1;
@@ -690,9 +693,13 @@ function safeAccentHex(raw, fallback = 'var(--accent)') {
 
 function feedIconSrc(feed) {
   if (!feed) return '';
+  // Only request a stored/discovered icon; never speculate on the site fallback
+  // endpoint for feeds that have no iconUrl (avoids 404 storms on seed Feeds).
+  const iconUrl = proxiedMediaUrl(feed.iconUrl);
+  if (!iconUrl) return '';
   const endpoint = safeMediaUrl(feed.iconEndpoint || '');
   if (endpoint && endpoint.startsWith('/')) return endpoint;
-  return feed.iconUrl ? proxiedMediaUrl(feed.iconUrl) : '';
+  return iconUrl;
 }
 
 function renderFeedMark(feed, { className = 'blog-monogram', fallbackTitle = '' } = {}) {
@@ -701,11 +708,12 @@ function renderFeedMark(feed, { className = 'blog-monogram', fallbackTitle = '' 
   const accent = safeAccentHex(
     feed ? (isDarkUi() ? feed.accentDark : feed.accentLight) : null
   );
-  const src = feedIconSrc(feed);
-  if (!src || failedFeedIconKeys.has(src)) {
-    return `<span class="${className}" style="background: ${accent};" aria-hidden="true">${letter}</span>`;
-  }
-  return `<span class="${className} feed-mark" data-feed-icon-src="${esc(src)}" style="background: ${accent};" aria-hidden="true"><span class="feed-mark-fallback">${letter}</span><img class="feed-mark-img" src="${esc(src)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-feed-icon="true" /></span>`;
+  const rawSrc = feedIconSrc(feed);
+  const src = rawSrc && !failedFeedIconKeys.has(rawSrc) ? rawSrc : '';
+  const imgHtml = src
+    ? `<img class="feed-mark-img" src="${esc(src)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" draggable="false" data-feed-icon="true" />`
+    : '';
+  return `<span class="${className} feed-mark" ${src ? `data-feed-icon-src="${esc(src)}"` : ''} style="background: ${accent};" aria-hidden="true"><span class="feed-mark-fallback">${letter}</span>${imgHtml}</span>`;
 }
 
 function languageDirection(lang) {
@@ -899,7 +907,7 @@ function paginateBlocksToContentSlides(blocks, options, articleId = '') {
   ).filter((slide) => slide && slide.kind === 'content');
 }
 
-function buildServerTrailerSlides(card, options) {
+function buildServerTrailerSlides(card, options, heroPlan = null) {
   if (!card || !Array.isArray(card.slides) || card.slides.length === 0) return null;
   const handoffSource = card.slides.find((slide) => slide && slide.kind === 'reader-handoff');
   if (!handoffSource) return null;
@@ -909,8 +917,9 @@ function buildServerTrailerSlides(card, options) {
     if (!slide || slide.kind !== 'content') continue;
     if (Array.isArray(slide.blocks)) rawBlocks.push(...slide.blocks);
   }
-  if (rawBlocks.length === 0) return null;
-  const content = paginateBlocksToContentSlides(rawBlocks, options, card.id);
+  const dedupedBlocks = applyHeroPlanToBlocks(rawBlocks, heroPlan);
+  if (dedupedBlocks.length === 0) return null;
+  const content = paginateBlocksToContentSlides(dedupedBlocks, options, card.id);
   if (content.length === 0) return null;
   const bounded = content.slice(0, MAX_CAROUSEL_CONTENT_SLIDES);
   return [
@@ -925,13 +934,16 @@ function buildServerTrailerSlides(card, options) {
   ];
 }
 
-function pickClientPreviewBlocks(card, skipIndexes = null) {
+function pickClientPreviewBlocks(card, skipIndexes = null, heroPlan = null) {
   const rawBlocks = Array.isArray(card?.blocks) ? card.blocks : [];
   const skipSet = skipIndexes instanceof Set ? skipIndexes : new Set(skipIndexes || []);
-  const blocks = rawBlocks
-    .map((block, index) => ({ block, index }))
-    .filter(({ index }) => !skipSet.has(index))
-    .map(({ block }) => block);
+  const blocks = applyHeroPlanToBlocks(
+    rawBlocks
+      .map((block, index) => ({ block, index }))
+      .filter(({ index }) => !skipSet.has(index))
+      .map(({ block }) => block),
+    heroPlan
+  );
   if (blocks.length === 0) return [];
   const substantive = (block) => {
     if (!block || typeof block !== 'object') return false;
@@ -967,8 +979,8 @@ function pickClientPreviewBlocks(card, skipIndexes = null) {
   return picked.map(({ block }) => block);
 }
 
-function buildClientPreviewSlides(card, options, skipIndexes = null) {
-  const blocks = pickClientPreviewBlocks(card, skipIndexes);
+function buildClientPreviewSlides(card, options, skipIndexes = null, heroPlan = null) {
+  const blocks = pickClientPreviewBlocks(card, skipIndexes, heroPlan);
   if (blocks.length === 0) return null;
   const content = [];
   for (const block of blocks) {
@@ -1017,9 +1029,10 @@ function getSlidesForCard(card, layout = null) {
     .filter((key) => key.startsWith(`${card.id}|`))
     .sort()
     .join(',');
-  const key = `${card.id}:${layoutKey}:${card.carouselMode || 'complete'}:${card.blocks?.length || 0}:${serverSlidesCount}:${failedKey}`;
+  const heroOpts = heroExcerptCarouselOptions(card);
+  const key = `${card.id}:${layoutKey}:${card.carouselMode || 'complete'}:${card.blocks?.length || 0}:${serverSlidesCount}:${heroPlanSignature(heroOpts.plan)}:${failedKey}`;
   if (slideCache.has(key)) return slideCache.get(key);
-  const heroSkipIndexes = heroExcerptBlockIndexes(card);
+  const heroSkipIndexes = heroOpts.skipIndexes;
   const options = {
     viewportHeight: vh,
     viewportWidth: vw,
@@ -1030,14 +1043,19 @@ function getSlidesForCard(card, layout = null) {
     contentBudget: budget,
     contentWidth: width,
     failedImageKeys: failedImageBlockKeys,
-    skipBlockIndexes: heroSkipIndexes
+    skipBlockIndexes: heroSkipIndexes,
+    leadingBlockRemainders: heroOpts.leadingBlockRemainders
   };
-  let slides = buildServerTrailerSlides(card, { ...options, skipBlockIndexes: [] });
+  let slides = buildServerTrailerSlides(
+    card,
+    { ...options, skipBlockIndexes: [], leadingBlockRemainders: null },
+    heroOpts.plan
+  );
   if (!slides) {
     slides = paginateArticle(card, options);
     const contentCount = slides.filter((slide) => slide && slide.kind === 'content').length;
     if (contentCount > MAX_CAROUSEL_CONTENT_SLIDES) {
-      const preview = buildClientPreviewSlides(card, options, heroSkipIndexes);
+      const preview = buildClientPreviewSlides(card, options, heroSkipIndexes, heroOpts.plan);
       if (preview) slides = preview;
     }
   }
@@ -1108,16 +1126,18 @@ function slideContentPageNumber(slides, idx) {
 }
 
 function folioCounterLabel(slides, idx) {
-  const totalSlides = (Array.isArray(slides) ? slides.length : 0) + 1;
-  if (idx <= 0) return `COVER · 01/${String(totalSlides).padStart(2, '0')}`;
-  const slide = slides[idx - 1];
-  if (slide?.kind === 'outtro') return 'FINISHED';
-  if (slide?.kind === 'reader-handoff') return 'CONTINUE';
+  const list = Array.isArray(slides) ? slides : [];
+  // One denominator everywhere: content pages only. The cover is page 0, so
+  // crossing into Slide 1 never swaps denominators mid-swipe.
   const total = Math.max(
     1,
-    slides.filter((item) => item && item.kind === 'content').length
+    list.filter((item) => item && item.kind === 'content').length
   );
-  return `PAGE ${Math.max(1, slideContentPageNumber(slides, idx))} OF ${total}`;
+  if (idx <= 0) return `COVER · 00/${String(total).padStart(2, '0')}`;
+  const slide = list[idx - 1];
+  if (slide?.kind === 'outtro') return 'FINISHED';
+  if (slide?.kind === 'reader-handoff') return 'CONTINUE';
+  return `PAGE ${Math.max(1, slideContentPageNumber(list, idx))} OF ${total}`;
 }
 
 function slideAriaLabel(slides, idx) {
@@ -3852,7 +3872,7 @@ function renderCreatorLinkedCardsHtml() {
                 data-action="open-creator-profile"
                 data-blog-id="${esc(peer.id)}"
               >
-                View profile
+                Open blog
               </button>
             </div>
           </div>
@@ -5271,6 +5291,8 @@ function patchHighlightShelfUi() {
 function patchSavedResultsAndCount() {
   const resultsEl = document.getElementById('library-results');
   if (resultsEl) resultsEl.innerHTML = renderLibraryResultsHtml();
+  const filterChipSlot = document.getElementById('library-filter-chip');
+  if (filterChipSlot) filterChipSlot.innerHTML = renderLibraryFilterChipHtml();
   const counts = libraryTabCounts();
   sheetMount.querySelectorAll('.library-tab-btn').forEach((btn) => {
     const id = btn.getAttribute('data-value');
@@ -6161,9 +6183,10 @@ async function initializeAuth() {
     const storedIdentity =
       readLastUserId() || String(readCachedAuthUser()?.id || '');
     const nextIdentity = String(authState.user.id || '');
-    if (storedIdentity && nextIdentity && storedIdentity !== nextIdentity) {
+    if (storedIdentity !== nextIdentity) {
       // Never let one account's local taste, offline queue, highlights or cached
-      // deck replay into another account on the same browser.
+      // deck replay into another account (or onto a fresh local profile) when
+      // the stored user marker is missing or belongs to a different account.
       await clearSessionLocalState();
       clearInMemorySessionState();
       authState.user = status.user;
@@ -6333,10 +6356,10 @@ function getHeroExcerptMax(card = null) {
   return Math.max(120, max);
 }
 
-function trimHeroExcerpt(raw, maxLength = 360) {
+function trimHeroExcerptParts(raw, maxLength = 360) {
   const max = Math.max(80, Math.round(Number(maxLength) || 360));
   const text = String(raw || '').replace(/\s+/g, ' ').trim();
-  if (text.length <= max) return text;
+  if (text.length <= max) return { text, remainder: '' };
 
   const windowText = text.slice(0, max + 1);
   const sentenceRe = /[.!?]["'”’)\]]*(?=\s|$)/g;
@@ -6347,7 +6370,9 @@ function trimHeroExcerpt(raw, maxLength = 360) {
     const pos = match.index + match[0].length;
     if (pos >= minEnd && pos <= max) end = pos;
   }
-  if (end > 0) return text.slice(0, end).trim();
+  if (end > 0) {
+    return { text: text.slice(0, end).trim(), remainder: text.slice(end).trim() };
+  }
 
   let cut = text.slice(0, max + 1);
   const lastSpace = cut.lastIndexOf(' ');
@@ -6359,55 +6384,20 @@ function trimHeroExcerpt(raw, maxLength = 360) {
     else cut = text.slice(0, max);
   }
   cut = cut.replace(/[\s,;:–—-]+$/g, '').replace(/…+$/g, '').trim();
-  return cut ? `${cut}…` : '';
+  if (!cut) return { text: '', remainder: text };
+  return { text: `${cut}…`, remainder: text.slice(cut.length).trim() };
 }
 
-function heroExcerptFor(card) {
-  if (!card) return [];
+function trimHeroExcerpt(raw, maxLength = 360) {
+  return trimHeroExcerptParts(raw, maxLength).text;
+}
+function heroExcerptPlan(card) {
+  if (!card) return { paragraphs: [], usedBlocks: [], usesHook: false };
   const maxTotal = getHeroExcerptMax(card);
   const title = String(card.title || '').replace(/\s+/g, ' ').trim().toLowerCase();
   const blocks = Array.isArray(card.blocks) ? card.blocks : [];
-  const paragraphs = [];
-  for (const block of blocks) {
-    if (paragraphs.length >= 2) break;
-    if (!block || (block.type !== 'paragraph' && block.type !== 'blockquote')) continue;
-    const raw = String(block.text || '').replace(/\s+/g, ' ').trim();
-    if (!raw) continue;
-    if (raw.toLowerCase() === title) continue;
-    if (HERO_META_OPENER_RE.test(raw)) continue;
-    if (raw.split(' ').length < 4) continue;
-    if (paragraphs.includes(raw)) continue;
-    paragraphs.push(raw);
-  }
-
-  const hook = String(card.hookExcerpt || card.summary || '').replace(/\s+/g, ' ').trim();
-  if (paragraphs.length === 0) {
-    if (!hook || HERO_META_OPENER_RE.test(hook)) return [];
-    return [trimHeroExcerpt(hook, Math.min(maxTotal, 560))].filter(Boolean);
-  }
-
-  const firstBudget = Math.max(80, Math.min(360, Math.round(maxTotal * 0.58)));
-  const first = trimHeroExcerpt(paragraphs[0], firstBudget);
-  const result = [first].filter(Boolean);
-  if (paragraphs[1]) {
-    const secondBudget = maxTotal - first.length;
-    if (secondBudget >= 80) {
-      const second = trimHeroExcerpt(paragraphs[1], secondBudget);
-      if (second) result.push(second);
-    }
-  }
-  return result;
-}
-
-function heroExcerptBlockIndexes(card) {
-  if (!card) return [];
-  const heroParagraphs = heroExcerptFor(card);
-  if (heroParagraphs.length === 0) return [];
-  const title = String(card.title || '').replace(/\s+/g, ' ').trim().toLowerCase();
-  const blocks = Array.isArray(card.blocks) ? card.blocks : [];
-  const seen = [];
-  const indexes = [];
-  for (let i = 0; i < blocks.length && indexes.length < 2; i += 1) {
+  const candidates = [];
+  for (let i = 0; i < blocks.length && candidates.length < 2; i += 1) {
     const block = blocks[i];
     if (!block || (block.type !== 'paragraph' && block.type !== 'blockquote')) continue;
     const raw = String(block.text || '').replace(/\s+/g, ' ').trim();
@@ -6415,13 +6405,102 @@ function heroExcerptBlockIndexes(card) {
     if (raw.toLowerCase() === title) continue;
     if (HERO_META_OPENER_RE.test(raw)) continue;
     if (raw.split(' ').length < 4) continue;
-    if (seen.includes(raw)) continue;
-    seen.push(raw);
-    indexes.push(i);
+    if (candidates.some((candidate) => candidate.raw === raw)) continue;
+    candidates.push({ index: i, raw });
   }
-  return indexes.slice(0, heroParagraphs.length);
+
+  const hook = String(card.hookExcerpt || card.summary || '').replace(/\s+/g, ' ').trim();
+  if (candidates.length === 0) {
+    if (!hook || HERO_META_OPENER_RE.test(hook)) {
+      return { paragraphs: [], usedBlocks: [], usesHook: false };
+    }
+    const text = trimHeroExcerpt(hook, Math.min(maxTotal, 560));
+    return {
+      paragraphs: text ? [text] : [],
+      usedBlocks: [],
+      usesHook: Boolean(text)
+    };
+  }
+
+  const firstBudget = Math.max(80, Math.min(360, Math.round(maxTotal * 0.58)));
+  const firstParts = trimHeroExcerptParts(candidates[0].raw, firstBudget);
+  const paragraphs = [];
+  const usedBlocks = [];
+  if (firstParts.text) {
+    paragraphs.push(firstParts.text);
+    usedBlocks.push({
+      index: candidates[0].index,
+      original: candidates[0].raw,
+      shown: firstParts.text,
+      remainder: firstParts.remainder
+    });
+  }
+  if (candidates[1]) {
+    const secondBudget = maxTotal - firstParts.text.length;
+    if (secondBudget >= 80) {
+      const secondParts = trimHeroExcerptParts(candidates[1].raw, secondBudget);
+      if (secondParts.text) {
+        paragraphs.push(secondParts.text);
+        usedBlocks.push({
+          index: candidates[1].index,
+          original: candidates[1].raw,
+          shown: secondParts.text,
+          remainder: secondParts.remainder
+        });
+      }
+    }
+  }
+  return { paragraphs, usedBlocks, usesHook: false };
 }
 
+function heroExcerptFor(card) {
+  return heroExcerptPlan(card).paragraphs;
+}
+
+function heroExcerptBlockIndexes(card) {
+  return heroExcerptPlan(card)
+    .usedBlocks.filter((used) => !used.remainder)
+    .map((used) => used.index);
+}
+
+function heroExcerptCarouselOptions(card) {
+  const plan = heroExcerptPlan(card);
+  const skipIndexes = [];
+  const leadingBlockRemainders = {};
+  for (const used of plan.usedBlocks) {
+    if (used.remainder) leadingBlockRemainders[used.index] = used.remainder;
+    else skipIndexes.push(used.index);
+  }
+  return { plan, skipIndexes, leadingBlockRemainders };
+}
+
+function applyHeroPlanToBlocks(blocks, plan) {
+  const list = Array.isArray(blocks) ? blocks : [];
+  if (!plan || !Array.isArray(plan.usedBlocks) || plan.usedBlocks.length === 0) return list;
+  const byOriginal = new Map(plan.usedBlocks.map((used) => [used.original, used]));
+  const consumed = new Set();
+  const out = [];
+  for (const block of list) {
+    if (block && (block.type === 'paragraph' || block.type === 'blockquote')) {
+      const raw = String(block.text || '').replace(/\s+/g, ' ').trim();
+      const used = byOriginal.get(raw);
+      if (used && !consumed.has(used.index)) {
+        consumed.add(used.index);
+        if (used.remainder) out.push({ ...block, text: used.remainder });
+        continue;
+      }
+    }
+    out.push(block);
+  }
+  return out;
+}
+
+function heroPlanSignature(plan) {
+  if (!plan || !Array.isArray(plan.usedBlocks)) return '';
+  return plan.usedBlocks
+    .map((used) => `${used.index}:${used.remainder ? used.remainder.length : 0}`)
+    .join(',');
+}
 function renderHeroExcerptHtml(card, maxParagraphs = 2) {
   const paragraphs = heroExcerptFor(card).slice(0, Math.max(1, maxParagraphs));
   if (paragraphs.length === 0) return '';
@@ -7103,11 +7182,11 @@ function renderTopChromeHtml(scopedBlog) {
           class="chrome-scope-meta"
           data-action="open-creator-profile"
           data-blog-id="${esc(scopedBlog.id)}"
-          aria-label="Open ${esc(scopedBlog.title)} blog page"
+          aria-label="Open ${esc(scopedBlog.title)} blog"
         >
           <span class="chrome-scope-title">${esc(scopedBlog.title)}</span>
           <span class="chrome-scope-count">· ${esc(countLabel)}</span>
-          <span class="sr-only">Open blog page</span>
+          <span class="sr-only">Open blog</span>
         </button>
         ${renderAppNavHtml('stream')}
         <div class="chrome-scoped-actions">
@@ -7770,7 +7849,7 @@ function renderStream() {
                   <span class="card-blog-text">
                     <span class="card-blog-title" dir="auto">${esc(blog.title)}</span>
                     <span class="card-blog-meta">${esc(blog.domain || blog.title)}</span>
-                    <span class="sr-only">Open blog page</span>
+                    <span class="sr-only">Open blog</span>
                   </span>
                 </button>
                 <span class="card-folio-counter">${esc(counterLabel)}</span>
@@ -8639,7 +8718,7 @@ function renderReader() {
                 class="reader-crumb-blog"
                 data-action="open-creator-profile"
                 data-blog-id="${esc(blog.id)}"
-                aria-label="Open ${esc(blog.title)} blog page"
+                aria-label="Open ${esc(blog.title)} blog"
               >${esc(blog.title)}</button>
               <span aria-hidden="true"> · </span>
               <span class="reader-crumb-title" dir="auto">${esc(article.title)}</span>
@@ -8830,7 +8909,7 @@ function renderReaderFontButtonsHtml() {
         data-action="set-reader-font"
         data-value="${value}"
         aria-pressed="${current === value ? 'true' : 'false'}"
-        title="${esc(label)} reading font"
+        title="${esc(READER_FONT_TITLES[value] || `${label} reading font`)}"
       >${esc(label)}</button>`
     ).join('')}
   </div>`;
@@ -9220,7 +9299,7 @@ function renderHubLibraryHtml() {
               <span class="browse-identity-text">
                 <span class="discovery-item-title" dir="auto">${esc(feed.title || 'Untitled Blog')}</span>
                 <span class="discovery-item-domain">${esc(feed.domain || '')}</span>
-                <span class="sr-only">Open blog page</span>
+                <span class="sr-only">Open blog</span>
               </span>
             </button>
             <button
@@ -9290,7 +9369,7 @@ function renderHubReadersHtml() {
             href="/u/${encodeURIComponent(username)}"
             data-action="open-reader-profile"
             data-username="${esc(username)}"
-          >${isSelf ? 'Open profile' : 'View profile'}</a>
+          >View profile</a>
         </div>
       </article>`;
     })
@@ -9796,7 +9875,7 @@ function renderPackFeedItemHtml(feed, article) {
         <span class="browse-identity-text">
           <span class="discovery-item-title" dir="auto">${esc(feed.title || 'Untitled Blog')}</span>
           <span class="discovery-item-domain">${esc(feed.domain || '')}</span>
-          <span class="sr-only">Open blog page</span>
+          <span class="sr-only">Open blog</span>
         </span>
       </button>
       <button
@@ -9896,7 +9975,7 @@ function renderPackPageHtml() {
           </button>
           <a class="btn-secondary pack-opml-link" href="${esc(opmlUrl)}" download>
             ${icon('arrowDown', { size: 15 })}
-            <span>Download pack OPML</span>
+            <span>Export pack OPML</span>
           </a>
         </div>
         <p id="pack-follow-status" class="pack-follow-status">${
@@ -10996,7 +11075,7 @@ function renderQuickKeysCardHtml() {
   const rows = [
     ['B / F', 'Like'],
     ['S', 'Save'],
-    ['T', 'Tune sheet'],
+    ['T', 'Tune drawer'],
     ['J / K', 'Next / previous post'],
     ['H / L', 'Previous / next page'],
     ['D', 'Toggle theme'],
@@ -11372,7 +11451,7 @@ function renderSettingsDataSectionHtml() {
         <span class="brand-orb" aria-hidden="true"></span>
         <div>
           <strong>About Riffle</strong>
-          <div class="list-row-sub">A self-hosted, calm swipe reader for the independent web. Amber Tide interface.</div>
+          <div class="list-row-sub">A self-hosted, calm swipe reader for the independent web. Archival Paper and Espresso themes.</div>
         </div>
       </div>
       <dl class="settings-about-meta">
@@ -11652,6 +11731,22 @@ function renderLibraryResultsHtml() {
     </div>`;
 }
 
+function renderLibraryFilterChipHtml() {
+  const query = savedQuery.trim();
+  if (!query) return '';
+  return `<div class="saved-filter-chip-row">
+    <button
+      type="button"
+      class="saved-filter-chip"
+      data-action="clear-saved-query"
+      aria-label="Clear filter ${esc(query)}"
+    >
+      <span>Filtered by “${esc(query)}”</span>
+      <span class="saved-filter-chip-x" aria-hidden="true">×</span>
+    </button>
+  </div>`;
+}
+
 function renderLibraryPageHtml() {
   const user = authState.user || {};
   const username = String(user.username || '');
@@ -11740,6 +11835,7 @@ function renderLibraryPageHtml() {
                 aria-label="${searchPlaceholder.replace('…', '')}"
               />
             </label>
+            <div id="library-filter-chip" class="saved-filter-chip-slot">${renderLibraryFilterChipHtml()}</div>
             ${
               savedView !== 'highlights'
                 ? `<div class="segmented-row library-filter-row" role="group" aria-label="Filter by reading length">
@@ -12239,7 +12335,7 @@ function renderPublicProfileBodyHtml(data) {
             });
           })
           .join('')}</div>`
-      : `<p class="saved-empty">Nothing shared on this shelf yet.</p>`;
+      : `<p class="saved-empty">Nothing saved on this shelf yet.</p>`;
   }
 
   return `<div class="profile-header">
@@ -12296,7 +12392,7 @@ function renderPublicProfileBodyHtml(data) {
             : ''
         }
         <div class="profile-stats" aria-label="Reader stats">
-          <div class="profile-stat"><strong>${savedCount}</strong><span>shared saved</span></div>
+          <div class="profile-stat"><strong>${savedCount}</strong><span>saved</span></div>
           <div class="profile-stat"><strong>${highlightCount}</strong><span>${esc(highlightsStatLabel)}</span></div>
           ${
             followingVisible
@@ -12947,11 +13043,22 @@ async function handlePopstateNavigation(event) {
 }
 
 let popstateHandling = false;
+let queuedPopstateEvent = null;
 window.addEventListener('popstate', async (event) => {
-  if (popstateHandling) return;
+  if (popstateHandling) {
+    // Coalesce rapid Back/Forward presses into the newest location instead of
+    // dropping the navigation while the previous handler is still awaiting.
+    queuedPopstateEvent = event;
+    return;
+  }
   popstateHandling = true;
+  let currentEvent = event;
   try {
-    await handlePopstateNavigation(event);
+    while (currentEvent) {
+      queuedPopstateEvent = null;
+      await handlePopstateNavigation(currentEvent);
+      currentEvent = queuedPopstateEvent;
+    }
   } finally {
     popstateHandling = false;
   }
@@ -13734,6 +13841,16 @@ appEl.addEventListener('click', async (e) => {
       savedFilter = trigger.getAttribute('data-value') || 'all';
       renderSheet();
       break;
+    case 'clear-saved-query': {
+      savedQuery = '';
+      const input = document.getElementById('saved-search');
+      if (input instanceof HTMLInputElement) {
+        input.value = '';
+        input.focus({ preventScroll: true });
+      }
+      patchSavedResultsAndCount();
+      break;
+    }
     case 'set-library-tab': {
       const next = trigger.getAttribute('data-value');
       savedView = ['articles', 'highlights', 'liked', 'history'].includes(next)
@@ -14763,7 +14880,7 @@ document.addEventListener('click', (e) => {
 });
 
 function handleUnauthorized() {
-  stopSessionTimers();
+  clearInMemorySessionState();
   cacheAuthUser(null);
   authState.user = null;
   authState.checked = true;
