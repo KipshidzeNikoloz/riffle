@@ -879,6 +879,8 @@ def test_new_spa_routes_serve_index(tmp_path, monkeypatch):
     with _client(tmp_path, monkeypatch) as client:
         for path in (
             "/discover",
+            "/discover/packs/small-web-selfhost",
+            "/discover/deck",
             "/browse",
             "/library",
             "/library/highlights",
@@ -1073,6 +1075,8 @@ def test_ia_spa_routes_and_aliases_serve_index(tmp_path, monkeypatch):
             "/settings/admin",
             "/blogs/kottke",
             "/browse",
+            "/discover/packs/small-web-selfhost",
+            "/discover/deck",
             "/saved",
             "/saved/highlights",
             "/saved/continue",

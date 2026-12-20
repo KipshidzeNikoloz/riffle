@@ -334,6 +334,84 @@ def test_auth_rate_limits_proxy_ip_spray_password_and_cleanup(tmp_path, monkeypa
             assert conn.execute("SELECT 1 FROM auth_attempts WHERE key = 'old-key'").fetchone() is None
 
 
+def test_login_lockout_is_scoped_per_ip_and_clears_credential_attempts(tmp_path, monkeypatch):
+    _configure(tmp_path, monkeypatch)
+    monkeypatch.setenv("RIFFLE_TRUST_PROXY_HEADERS", "1")
+    with TestClient(app_mod.app) as client:
+        headers = {"Origin": "http://testserver", "Content-Type": "application/json"}
+        assert (
+            client.post(
+                "/api/auth/setup",
+                json={"username": "admin", "password": "test-password-123"},
+                headers=headers,
+            ).status_code
+            == 200
+        )
+        client.post("/api/auth/logout", json={}, headers=headers)
+        database = app_mod.app.state.db
+        monkeypatch.setattr(
+            app_mod.auth_mod,
+            "verify_password",
+            lambda password, stored_hash: password == "test-password-123",
+        )
+
+        # Distributed guesses across many IPs must not globally lock the username.
+        for idx in range(26):
+            bad = client.post(
+                "/api/auth/login",
+                json={"username": "admin", "password": "wrong-password"},
+                headers={**headers, "X-Forwarded-For": f"203.0.113.{idx + 1}"},
+            )
+            assert bad.status_code == 401
+        assert database.auth_lock_until("user:admin") is None
+        assert (
+            client.post(
+                "/api/auth/login",
+                json={"username": "admin", "password": "test-password-123"},
+                headers={**headers, "X-Forwarded-For": "198.51.100.99"},
+            ).status_code
+            == 200
+        )
+        client.post("/api/auth/logout", json={}, headers=headers)
+
+        # Successful login clears credential failures and stale legacy global keys.
+        for _ in range(4):
+            bad = client.post(
+                "/api/auth/login",
+                json={"username": "admin", "password": "wrong-password"},
+                headers={**headers, "X-Forwarded-For": "203.0.113.50"},
+            )
+            assert bad.status_code == 401
+        with database._connect() as conn:
+            conn.execute(
+                "INSERT OR REPLACE INTO auth_attempts (key, attempts, first_attempt_at, locked_until) "
+                "VALUES (?, ?, ?, ?)",
+                ("user:admin", 25, "2026-12-20T00:00:00Z", "2099-01-01T00:00:00Z"),
+            )
+        success = client.post(
+            "/api/auth/login",
+            json={"username": "admin", "password": "test-password-123"},
+            headers={**headers, "X-Forwarded-For": "203.0.113.50"},
+        )
+        assert success.status_code == 200
+        with database._connect() as conn:
+            keys = {
+                row["key"]
+                for row in conn.execute("SELECT key FROM auth_attempts").fetchall()
+            }
+        assert "203.0.113.50:admin" not in keys
+        assert "user:admin" not in keys
+        # Credential attempts reset: four more failures stay unauthorized, not locked.
+        client.post("/api/auth/logout", json={}, headers=headers)
+        for _ in range(4):
+            again = client.post(
+                "/api/auth/login",
+                json={"username": "admin", "password": "wrong-password"},
+                headers={**headers, "X-Forwarded-For": "203.0.113.50"},
+            )
+            assert again.status_code == 401
+
+
 def test_setup_rate_limit_throttles_setup_token_bruteforce(tmp_path, monkeypatch):
     _configure(tmp_path, monkeypatch)
     monkeypatch.setenv("RIFFLE_SETUP_TOKEN", "setup-secret")

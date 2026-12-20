@@ -30,7 +30,7 @@ def test_feed_create_validation_probe_and_duplicate(tmp_path, monkeypatch):
         monkeypatch.setattr(app_mod, "_start_sync_task", lambda app: started.append(True))
 
         async def ok_probe(url):
-            return True, ""
+            return True, "", ""
 
         monkeypatch.setattr(app_mod, "_probe_feed_url", ok_probe)
         created = client.post(
@@ -71,7 +71,7 @@ def test_feed_create_validation_probe_and_duplicate(tmp_path, monkeypatch):
         assert client.post("/api/feeds", json={"feedUrl": "https://example.org/x", "siteUrl": "nope"}, headers=headers).status_code == 400
 
         async def bad_probe(url):
-            return False, "Invalid XML feed"
+            return False, "Invalid XML feed", ""
 
         monkeypatch.setattr(app_mod, "_probe_feed_url", bad_probe)
         failed = client.post(
@@ -93,7 +93,7 @@ def test_feed_update_pause_resume_ownership_and_due_skip(tmp_path, monkeypatch):
         monkeypatch.setattr(app_mod, "_start_sync_task", lambda app: started.append(True))
 
         async def ok_probe(url):
-            return True, ""
+            return True, "", ""
 
         monkeypatch.setattr(app_mod, "_probe_feed_url", ok_probe)
         feed = client.post(
@@ -183,7 +183,7 @@ def test_feed_soft_delete_preserves_saved_and_cleans_taste(tmp_path, monkeypatch
         monkeypatch.setattr(app_mod, "_start_sync_task", lambda app: None)
 
         async def ok_probe(url):
-            return True, ""
+            return True, "", ""
 
         monkeypatch.setattr(app_mod, "_probe_feed_url", ok_probe)
         feed = client.post(
@@ -286,7 +286,7 @@ def test_opml_export_includes_followed_and_imported_only(tmp_path, monkeypatch):
         monkeypatch.setattr(app_mod, "_start_sync_task", lambda app: None)
 
         async def ok_probe(url):
-            return True, ""
+            return True, "", ""
 
         monkeypatch.setattr(app_mod, "_probe_feed_url", ok_probe)
         imported = client.post(

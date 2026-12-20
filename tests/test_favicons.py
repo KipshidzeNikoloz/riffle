@@ -193,7 +193,10 @@ def test_feed_icon_endpoint_auth_cache_fallback_and_ssrf(tmp_path, monkeypatch):
     _configure(tmp_path, monkeypatch)
     with TestClient(app_mod.app) as client:
         headers = _setup_admin(client)
-        assert client.get("/api/feeds/missing/icon").status_code == 404
+        missing_icon = client.get("/api/feeds/missing/icon")
+        assert missing_icon.status_code == 404
+        assert "private" in missing_icon.headers["cache-control"]
+        assert "no-store" in missing_icon.headers["cache-control"]
         database = app_mod.app.state.db
         feed = database.upsert_feed(
             {
@@ -252,14 +255,24 @@ def test_feed_icon_endpoint_auth_cache_fallback_and_ssrf(tmp_path, monkeypatch):
         assert fallback.status_code == 200
         assert calls == ["https://fallback.example/favicon.ico"]
 
-        # Failures bubble as 404 instead of 500.
+        # Failures bubble as 404 instead of 500 and are negatively cached briefly.
+        fail_calls = []
+
         async def failing_fetch_icon(url, **kwargs):
+            fail_calls.append(url)
             raise images.ImageProxyError(502, "upstream failed")
 
         monkeypatch.setattr(images, "fetch_icon", failing_fetch_icon)
         database.update_feed_metadata(another["id"], {"iconUrl": ""})
         app_mod.app.state.icon_cache.clear()
-        assert client.get(f"/api/feeds/{another['id']}/icon").status_code == 404
+        app_mod.app.state.icon_fail_cache.clear()
+        failed_first = client.get(f"/api/feeds/{another['id']}/icon")
+        assert failed_first.status_code == 404
+        assert "private" in failed_first.headers["cache-control"]
+        assert "no-store" in failed_first.headers["cache-control"]
+        failed_second = client.get(f"/api/feeds/{another['id']}/icon")
+        assert failed_second.status_code == 404
+        assert fail_calls == ["https://fallback.example/favicon.ico"]
 
         # A feed whose stored and fallback URLs are both unsafe never fetches.
         unsafe = database.upsert_feed(
@@ -308,6 +321,39 @@ def test_feed_icon_endpoint_auth_cache_fallback_and_ssrf(tmp_path, monkeypatch):
         # Unauthenticated requests stay blocked.
         with TestClient(app_mod.app) as anon:
             assert anon.get(f"/api/feeds/{feed['id']}/icon").status_code == 401
+
+
+def test_feed_create_persists_probed_icon_url(tmp_path, monkeypatch):
+    _configure(tmp_path, monkeypatch)
+    with TestClient(app_mod.app) as client:
+        headers = _setup_admin(client)
+        monkeypatch.setattr(app_mod, "_start_sync_task", lambda app: None)
+
+        async def probe_with_icon(url):
+            return True, "", "https://icons.example/discovered.ico"
+
+        monkeypatch.setattr(app_mod, "_probe_feed_url", probe_with_icon)
+        created = client.post(
+            "/api/feeds",
+            json={"feedUrl": "https://icons.example/feed.xml", "title": "Icon Feed"},
+            headers=headers,
+        )
+        assert created.status_code == 201
+        feed = created.json()["feed"]
+        assert feed["iconUrl"] == "https://icons.example/discovered.ico"
+        assert feed["iconEndpoint"] == f"/api/feeds/{feed['id']}/icon"
+
+        async def probe_with_unsafe_icon(url):
+            return True, "", "http://127.0.0.1/private.ico"
+
+        monkeypatch.setattr(app_mod, "_probe_feed_url", probe_with_unsafe_icon)
+        created_unsafe = client.post(
+            "/api/feeds",
+            json={"feedUrl": "https://icons.example/feed2.xml", "title": "Unsafe Icon Feed"},
+            headers=headers,
+        )
+        assert created_unsafe.status_code == 201
+        assert created_unsafe.json()["feed"]["iconUrl"] == ""
 
 
 def test_fetch_icon_ssrf_redirect_and_256kb_cap(monkeypatch):

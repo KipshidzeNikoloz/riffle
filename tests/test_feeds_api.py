@@ -204,6 +204,8 @@ def test_spa_deep_link_routes_serve_index_without_breaking_assets(tmp_path, monk
             "/feeds/kottke?stream=1",
             "/blogs/kottke",
             "/discover",
+            "/discover/packs/small-web-selfhost",
+            "/discover/deck",
             "/library",
             "/library/history",
             "/settings",
