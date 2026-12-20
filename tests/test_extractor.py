@@ -423,6 +423,11 @@ def test_byline_boilerplate_preserves_prose_and_strips_real_byline_and_ctas():
         "By the end of the afternoon the fog had lifted.",
         "By morning the river had returned to its banks.",
         "By the way, this argument matters for everyone reading.",
+        "By September Everyone Had Moved On",
+        "By Default Settings Are Safe",
+        "Listen to this essay about the river and the way it moves each spring.",
+        "Support our journalism by reading the rest of our stories.",
+        "Some samples: this is not a stub but a sentence.",
     ):
         assert extractor._strip_boilerplate_text(prose) == prose
     for byline in (
@@ -430,6 +435,7 @@ def test_byline_boilerplate_preserves_prose_and_strips_real_byline_and_ctas():
         "By Jane Doe | March 3, 2026",
         "Written by Jane Q. Doe",
         "Posted by Ada Lovelace on 2026-12-01",
+        "By Jane Doe and John Smith",
     ):
         assert extractor._strip_boilerplate_text(byline) == "", byline
     for cta in (
@@ -443,6 +449,8 @@ def test_byline_boilerplate_preserves_prose_and_strips_real_byline_and_ctas():
         "Subscribe to our newsletter",
     ):
         assert extractor._strip_boilerplate_text(cta) == "", cta
+    for stub in ("Some samples:", "For example:"):
+        assert extractor._strip_boilerplate_text(stub) == "", stub
     real = (
         "Support for the proposal grew slowly among residents who had watched "
         "the old bridge fail for years and wanted something safer."
@@ -580,3 +588,87 @@ def test_extract_article_multiblock_fixture_reuses_single_content_parse(monkeypa
     assert "<script" not in result["readerHtml"].lower()
     assert "By Jane Doe" not in result["readerHtml"]
     assert "Subscribe to our newsletter" not in result["readerHtml"]
+
+def test_trafilatura_extract_disables_comments_and_ignores_xml_declaration(monkeypatch):
+    import warnings
+    from bs4 import XMLParsedAsHTMLWarning
+
+    captured = {}
+    real_extract = extractor.trafilatura.extract
+
+    def spy_extract(*args, **kwargs):
+        captured.update(kwargs)
+        return real_extract(*args, **kwargs)
+
+    monkeypatch.setattr(extractor.trafilatura, "extract", spy_extract)
+    body = " ".join(
+        ["Independent writing thrives when readers take their time with careful paragraphs."] * 12
+    )
+    result = extractor.extract_article_from_html(
+        f"<html><body><article><p>{body}</p></article></body></html>",
+        "https://example.org/comments",
+    )
+    assert result["blocks"]
+    assert captured.get("include_comments") is False
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        soup = extractor._parse_html(
+            '<?xml version="1.0" encoding="UTF-8"?><p>Hello XML prefixed fragment.</p>'
+        )
+    assert not any(issubclass(item.category, XMLParsedAsHTMLWarning) for item in caught)
+    assert "Hello XML prefixed fragment." in soup.get_text()
+
+
+def test_layout_table_preserves_headings_paragraphs_and_captioned_tables():
+    fixture = """
+    <table><tr><td>
+      <h2>Roden</h2>
+      <h3>Eternal October Summer</h3>
+      <h4># Archive of Walks</h4>
+      <p>I was looking to organize all my GPS data from all my walks since 2013, which is about when I started recording walks in earnest.</p>
+      <p>Well, heck, if they are in a folder, maybe we can make an interface for a walk archive of sorts and keep reading.</p>
+      <h4># Read Good Things</h4>
+      <p>The mantra you should be repeating to yourself daily is reading good things carefully and slowly without noise.</p>
+      <table>
+        <caption>Sample table</caption>
+        <tr><th>Year</th><th>Walk</th></tr>
+        <tr><td>2013</td><td>Nakasendo</td></tr>
+      </table>
+      <h4># Dig, Dug, Dads</h4>
+      <p>Digger is great, it is a great film and this final paragraph has enough words to stand on its own.</p>
+    </td></tr></table>
+    """
+    blocks, _ = extractor.html_to_blocks(fixture)
+    headings = [block for block in blocks if block["type"] == "heading"]
+    assert len(headings) == 5
+    paragraph_texts = [block.get("text", "") for block in blocks if block["type"] == "paragraph"]
+    assert any("I was looking to organize" in text for text in paragraph_texts)
+    assert any("Sample table" in text and "2013 | Nakasendo" in text for text in paragraph_texts)
+    assert len(blocks) > 1
+
+    clean = extractor.sanitize_html(
+        "<table><caption>Quarterly totals</caption><tr><td>10</td><td>20</td></tr></table>"
+    )
+    assert "<caption>Quarterly totals</caption>" in clean
+    extracted = extractor.extract_article_from_html(
+        f"<html><body><article>{fixture}</article></body></html>",
+        "https://craigmod.com/roden/119/",
+    )
+    assert sum(1 for block in extracted["blocks"] if block["type"] == "heading") == 5
+    assert any("Sample table" in block.get("text", "") for block in extracted["blocks"])
+
+    simple = extractor.extract_article_from_html(
+        "<html><body><article>"
+        "<table><caption>Quarterly totals</caption>"
+        "<tr><th>Year</th><th>Total</th></tr>"
+        "<tr><td>2025</td><td>10</td></tr><tr><td>2026</td><td>20</td></tr></table>"
+        "<p>" + ("Careful article prose about open publishing and slow reading. " * 8) + "</p>"
+        "</article></body></html>",
+        "https://example.org/captioned-table",
+    )
+    assert "<caption>Quarterly totals</caption>" in simple["readerHtml"]
+    assert any(
+        "Quarterly totals" in block.get("text", "") and "2025 | 10" in block.get("text", "")
+        for block in simple["blocks"]
+    )

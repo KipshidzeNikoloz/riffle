@@ -314,7 +314,7 @@ Section routes are deep-linkable and update the URL on navigation: `reading`, `f
 - Public profiles show the Shared shelf, Highlights, and (only when allowed and non-empty) Following tab with no follower counts. Missing/private profiles return 404 with no retry; offline or server failures show Try again.
 - Reader origin restoration returns to the exact Library tab/query/filter, search query, public profile tab, or blog page it came from.
 
-### Discover Hub, Packs & Daily Deck (`/discover`, `/browse/packs/:id`, `/browse/deck`)
+### Discover Hub, Packs & Daily Deck (`/discover`, `/discover/packs/:id`, `/discover/deck`; legacy `/browse/*` aliases)
 - **Discover hub:** searchable blog directory with topic chips, curated pack cards, an algorithmic daily story card, Pick of the day, starter library, and Readers on this server. No follower counts. "Add a blog" opens Settings → Feeds & OPML with a truthful Back to Discover origin.
 - **Pack detail:** pack theme, feed list with Follow pack (union follows / clears mutes) and Download pack OPML.
 - **Discovery deck:** one blog suggestion at a time with progress, topic/new/independent controls (persisted locally), Follow and Dismiss with Undo, keyboard shortcuts (`F` follow, `N` dismiss, `Enter` open blog), and a queue preview. Dismissals are private and undoable.

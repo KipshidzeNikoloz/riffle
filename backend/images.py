@@ -83,6 +83,11 @@ async def _url_is_allowed(url: str) -> bool:
     return await asyncio.to_thread(config.is_safe_public_url, url.strip())
 
 
+AVIF_BRANDS = frozenset({b"avif", b"avis"})
+HEIC_BRANDS = frozenset({b"heic", b"heix", b"hevc", b"hevx"})
+AVIF_COMPATIBLE_BRANDS = AVIF_BRANDS | frozenset({b"mif1", b"msf1"})
+
+
 def _is_avif_ftyp(data: bytes) -> bool:
     if len(data) < 12 or data[4:8] != b"ftyp":
         return False
@@ -91,7 +96,11 @@ def _is_avif_ftyp(data: bytes) -> bool:
     end = min(len(data), box_size if 8 <= box_size <= 4096 else len(data))
     for pos in range(16, end - 3, 4):
         brands.append(data[pos:pos + 4])
-    return any(brand in (b"avif", b"avis", b"mif1", b"msf1") for brand in brands)
+    if any(brand in AVIF_BRANDS for brand in brands):
+        return True
+    if any(brand in HEIC_BRANDS for brand in brands):
+        return False
+    return any(brand in AVIF_COMPATIBLE_BRANDS for brand in brands)
 
 
 def _sniff_image_type(data: bytes) -> str | None:

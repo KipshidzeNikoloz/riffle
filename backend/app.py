@@ -344,19 +344,19 @@ def _client_ip(request: Request) -> str:
     return request.client.host if request.client else "unknown"
 
 
-def _auth_rate_keys(request: Request, username: str) -> tuple[str, str, str]:
+def _auth_rate_keys(request: Request, username: str) -> tuple[str, str]:
     client_ip = _client_ip(request)[:64]
     normalized = username[:64]
+    # Scope username throttling to the client IP so a distributed attacker cannot
+    # globally lock a legitimate account.
     return (
         f"{client_ip}:{normalized}",
         f"ip:{client_ip}",
-        f"user:{normalized}",
     )
 
 
 _LOGIN_CREDENTIAL_MAX_ATTEMPTS = 5
 _LOGIN_IP_MAX_ATTEMPTS = 20
-_LOGIN_USER_MAX_ATTEMPTS = 25
 _SETUP_MAX_ATTEMPTS = 5
 
 
@@ -577,7 +577,7 @@ def _sanitize_topics(raw: Any, valid_ids: set[str]) -> list[str]:
     return out
 
 
-async def _probe_feed_url(feed_url: str) -> tuple[bool, str]:
+async def _probe_feed_url(feed_url: str) -> tuple[bool, str, str]:
     try:
         async with httpx.AsyncClient(
             headers={"User-Agent": config.USER_AGENT},
@@ -587,10 +587,10 @@ async def _probe_feed_url(feed_url: str) -> tuple[bool, str]:
         ) as client:
             result = await rss_mod.fetch_feed(client, {"feedUrl": feed_url})
     except Exception as exc:
-        return False, f"Could not fetch feed: {exc}"
+        return False, f"Could not fetch feed: {exc}", ""
     if result.get("status") != "ok":
-        return False, str(result.get("error") or "Feed could not be validated")
-    return True, ""
+        return False, str(result.get("error") or "Feed could not be validated"), ""
+    return True, "", str(result.get("icon_url") or "")
 
 
 def _encode_archive_cursor(article: dict[str, Any]) -> str:
@@ -728,6 +728,7 @@ async def lifespan(app: Starlette):
     app.state.scheduler_task = None
     app.state.image_cache = image_mod.ImageCache()
     app.state.icon_cache = image_mod.ImageCache(max_items=256, max_bytes=8 * 1024 * 1024)
+    app.state.icon_fail_cache = {}
     app.state.image_semaphore = asyncio.Semaphore(4)
     app.state.image_inflight = {}
     app.state.icon_inflight = {}
@@ -870,9 +871,10 @@ async def api_auth_login(request: Request) -> JSONResponse:
     if not user_row or not verified:
         database.record_auth_failure(auth_keys[0], max_attempts=_LOGIN_CREDENTIAL_MAX_ATTEMPTS)
         database.record_auth_failure(auth_keys[1], max_attempts=_LOGIN_IP_MAX_ATTEMPTS)
-        database.record_auth_failure(auth_keys[2], max_attempts=_LOGIN_USER_MAX_ATTEMPTS)
         return JSONResponse({"error": "Invalid username or password"}, status_code=401)
     database.clear_auth_attempts(auth_keys[0])
+    # Clear credential failures (and legacy global username rows); keep per-IP spray counts.
+    database.clear_auth_attempts(f"user:{username[:64]}")
     user = database.get_user(user_row["id"])
     response = JSONResponse({"user": user})
     _issue_session(database, user["id"], request, response)
@@ -1320,11 +1322,14 @@ async def api_feed_create(request: Request) -> JSONResponse:
     if database.feed_url_exists(feed_url, user_id=user_id):
         return JSONResponse({"error": "Feed already exists"}, status_code=409)
 
-    ok, probe_error = await _probe_feed_url(feed_url)
+    probe_result = await _probe_feed_url(feed_url)
+    ok, probe_error = probe_result[0], probe_result[1]
+    probed_icon_url = probe_result[2] if len(probe_result) > 2 else ""
     if not ok:
         return JSONResponse({"error": probe_error}, status_code=400)
     if database.feed_url_exists(feed_url, user_id=user_id):
         return JSONResponse({"error": "Feed already exists"}, status_code=409)
+    icon_url = config.clean_public_http_url(probed_icon_url) if probed_icon_url else ""
 
     parsed_feed = urlparse(feed_url)
     if not site_url:
@@ -1343,6 +1348,7 @@ async def api_feed_create(request: Request) -> JSONResponse:
                 "sourceTier": "imported",
                 "topics": topics,
                 "ownerUserId": user_id,
+                "iconUrl": icon_url or "",
             }
         )
     except (ValueError, sqlite3.IntegrityError):
@@ -2962,6 +2968,17 @@ _ICON_RESPONSE_HEADERS = {
     "Cache-Control": "private, max-age=86400",
     "Content-Disposition": "inline",
 }
+_ICON_NOT_FOUND_HEADERS = {"Cache-Control": "private, no-store"}
+_ICON_NEGATIVE_CACHE_SECONDS = 300
+_ICON_NEGATIVE_CACHE_MAX = 512
+
+
+def _icon_not_found(message: str = "Icon not available") -> JSONResponse:
+    return JSONResponse(
+        {"error": message},
+        status_code=404,
+        headers=_ICON_NOT_FOUND_HEADERS,
+    )
 
 
 async def _fetch_shared(
@@ -3078,14 +3095,26 @@ async def api_feed_icon(request: Request) -> Response:
     database: db_mod.Database = request.app.state.db
     user_id = int(request.state.user["id"])
     feed_id = request.path_params.get("feed_id", "")
-    feed = database.get_feed(feed_id)
+    feed = await asyncio.to_thread(database.get_feed, feed_id)
     if not _feed_visible_to_user(feed, user_id):
-        return JSONResponse({"error": "Feed not found"}, status_code=404)
+        return _icon_not_found("Feed not found")
     if not _consume_rate_limit(request.app, user_id, "feed-icon", 120, 60):
         return JSONResponse(_RATE_LIMIT_ERROR, status_code=429)
     candidates = _feed_icon_candidates(feed)
+    fail_cache = getattr(request.app.state, "icon_fail_cache", None)
+    if not isinstance(fail_cache, dict):
+        fail_cache = {}
+        request.app.state.icon_fail_cache = fail_cache
+    now = time.monotonic()
+    for key, expires_at in list(fail_cache.items()):
+        if expires_at <= now:
+            fail_cache.pop(key, None)
+    fail_key = (feed_id, tuple(candidates))
+    if fail_cache.get(fail_key, 0) > now:
+        return _icon_not_found()
     if not candidates:
-        return JSONResponse({"error": "Icon not available"}, status_code=404)
+        fail_cache[fail_key] = now + _ICON_NEGATIVE_CACHE_SECONDS
+        return _icon_not_found()
     cache = getattr(request.app.state, "icon_cache", None)
     for url in candidates:
         if cache is not None:
@@ -3101,8 +3130,13 @@ async def api_feed_icon(request: Request) -> Response:
             continue
         if cache is not None:
             cache.set(url, data, content_type)
+        for key in [key for key in fail_cache if key[0] == feed_id]:
+            fail_cache.pop(key, None)
         return Response(content=data, media_type=content_type, headers=_ICON_RESPONSE_HEADERS)
-    return JSONResponse({"error": "Icon not available"}, status_code=404)
+    if len(fail_cache) >= _ICON_NEGATIVE_CACHE_MAX:
+        fail_cache.pop(next(iter(fail_cache)), None)
+    fail_cache[fail_key] = now + _ICON_NEGATIVE_CACHE_SECONDS
+    return _icon_not_found()
 
 
 async def api_status(request: Request) -> JSONResponse:
@@ -3183,6 +3217,8 @@ routes = [
     Route("/feeds/{feed_id}", spa_index, methods=["GET"]),
     Route("/blogs/{feed_id}", spa_index, methods=["GET"]),
     Route("/discover", spa_index, methods=["GET"]),
+    Route("/discover/packs/{pack_id}", spa_index, methods=["GET"]),
+    Route("/discover/deck", spa_index, methods=["GET"]),
     Route("/library", spa_index, methods=["GET"]),
     Route("/library/{tab}", spa_index, methods=["GET"]),
     Route("/saved", spa_index, methods=["GET"]),

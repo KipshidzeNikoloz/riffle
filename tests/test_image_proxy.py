@@ -119,6 +119,14 @@ def test_fetch_image_guardrails_with_mock_transport(monkeypatch):
 
     avif_mif1 = b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00mif1avif"
     avif_msf1 = b"\x00\x00\x00\x18ftypmsf1\x00\x00\x00\x00msf1avif"
+    avif_major = b"\x00\x00\x00\x18ftypavif\x00\x00\x00\x00avifmif1"
+    heic_bytes = b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic"
+    heic_variants = [
+        b"\x00\x00\x00\x18ftypheic\x00\x00\x00\x00mif1heic",
+        b"\x00\x00\x00\x18ftypheix\x00\x00\x00\x00mif1heix",
+        b"\x00\x00\x00\x18ftyphevc\x00\x00\x00\x00mif1hevc",
+        b"\x00\x00\x00\x18ftyphevx\x00\x00\x00\x00mif1hevx",
+    ]
     ico_bytes = b"\x00\x00\x01\x00\x01\x00\x01\x01\x00\x00\x01\x00\x18\x00\x30\x00\x00\x00\x16\x00\x00\x00"
 
     def run(handler, url="https://allowed.example/pic.png", max_bytes=None, deadline=None):
@@ -145,6 +153,14 @@ def test_fetch_image_guardrails_with_mock_transport(monkeypatch):
         if request.url.path == "/avif-msf1":
             return httpx.Response(
                 200, headers={"content-type": "application/octet-stream"}, content=avif_msf1
+            )
+        if request.url.path == "/avif-major":
+            return httpx.Response(
+                200, headers={"content-type": "image/avif"}, content=avif_major
+            )
+        if request.url.path == "/heic":
+            return httpx.Response(
+                200, headers={"content-type": "image/avif"}, content=heic_bytes
             )
         if request.url.path == "/ico":
             return httpx.Response(
@@ -193,10 +209,14 @@ def test_fetch_image_guardrails_with_mock_transport(monkeypatch):
     assert sniffed_jpg == b"\xff\xd8\xffJPEGDATA"
     assert sniffed_jpg_ctype == "image/jpeg"
 
-    for path in ("/avif-mif1", "/avif-msf1"):
+    for path in ("/avif-mif1", "/avif-msf1", "/avif-major"):
         avif_data, avif_ctype = run(ok_handler, url=f"https://allowed.example{path}")
         assert avif_ctype == "image/avif"
         assert avif_data.startswith(b"\x00\x00\x00\x18ftyp")
+    for data in heic_variants:
+        assert images._is_avif_ftyp(data) is False
+        assert images._sniff_image_type(data) is None
+        assert images._sniff_icon_type(data) is None
 
     redirected, _ = run(ok_handler, url="https://allowed.example/redirect")
     assert redirected == b"\x89PNG\r\n\x1a\nPNGDATA"
@@ -225,6 +245,7 @@ def test_fetch_image_guardrails_with_mock_transport(monkeypatch):
         ("/empty", 502),
         ("/fake-png", 415),
         ("/octet-fake", 415),
+        ("/heic", 415),
     ):
         with pytest.raises(images.ImageProxyError) as exc:
             run(ok_handler, url=f"https://allowed.example{path}")

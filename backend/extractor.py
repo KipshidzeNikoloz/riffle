@@ -36,13 +36,19 @@ ALLOWED_TAGS = frozenset({
     "a", "em", "i", "strong", "b", "u", "s", "del", "ins", "mark",
     "small", "sub", "sup", "q", "cite", "abbr", "time", "kbd", "samp", "var",
     "span", "bdi", "img", "picture",
-    "table", "thead", "tbody", "tfoot", "tr", "th", "td",
+    "table", "caption", "thead", "tbody", "tfoot", "tr", "th", "td",
 })
 
 BLOCK_CONTAINER_TAGS = frozenset({
     "div", "section", "article", "main", "header", "footer", "aside",
-    "body", "dl", "table", "thead", "tbody", "tfoot",
+    "body", "dl", "table", "caption", "thead", "tbody", "tfoot", "tr", "td", "th",
 })
+
+LAYOUT_TABLE_BLOCK_TAGS = (
+    "p", "div", "section", "article", "header", "footer", "aside",
+    "figure", "figcaption", "blockquote", "pre", "ul", "ol", "dl", "table",
+    "h1", "h2", "h3", "h4", "h5", "h6",
+)
 
 SOCIAL_GIANT_DOMAINS = frozenset({
     "x.com", "twitter.com", "mobile.twitter.com",
@@ -152,7 +158,7 @@ BOILERPLATE_CTA_RE = re.compile(
     r"(?:click|tap)\s+here\s+to\s+(?:listen|read|subscribe|support).{0,30}|"
     r"subscribe\s+(?:now|today)\s*!?|"
     r"(?:sign\s+up|subscribe)\s+for\s+(?:our|the)\s+newsletter.{0,30}"
-    r")",
+    r")\s*$",
     re.IGNORECASE,
 )
 
@@ -169,11 +175,19 @@ HIGHLIGHT_CTA_RE = re.compile(
 
 _BYLINE_NAME_TOKEN = r"(?:[A-Z][\w.'’\-]*|[A-Z]\.)"
 _BYLINE_PARTICLE = r"(?:de|del|della|der|den|di|da|du|la|le|van|von|bin|ibn|al|y|e)"
+_BYLINE_NAME = (
+    rf"(?:{_BYLINE_NAME_TOKEN}|{_BYLINE_PARTICLE})"
+    rf"(?:\s+(?:{_BYLINE_NAME_TOKEN}|{_BYLINE_PARTICLE})){{0,2}}"
+)
 BYLINE_BOILERPLATE_RE = re.compile(
     r"^\s*(?:(?i:by|written\s+by|posted\s+by))\s+"
-    rf"(?:{_BYLINE_NAME_TOKEN}|{_BYLINE_PARTICLE})"
-    rf"(?:\s+(?:{_BYLINE_NAME_TOKEN}|{_BYLINE_PARTICLE}|&|and)){{0,6}}"
-    r"(?:\s*(?:\||•|·|—|–|-|,|(?i:on|at))\s*.{3,40})?\s*$"
+    rf"{_BYLINE_NAME}"
+    rf"(?:\s*(?:&|and)\s*{_BYLINE_NAME})?"
+    r"(?:\s*(?:\||•|·|—|–|-|,)\s*.{3,40}|\s+(?i:on|at)\s+.{3,40})?\s*$"
+)
+
+DANGLING_COLON_STUB_RE = re.compile(
+    r"^\s*[A-Za-z0-9][\w'’\-]*(?:\s+[\w'’\-]+){0,5}\s*:\s*$"
 )
 
 STYLE_DIM_RE = {
@@ -193,7 +207,12 @@ SENTENCE_END_RE = re.compile(r"[.!?][\"'”’)\]]*(?=\s|$)")
 NUMERIC_HOST_PART_RE = re.compile(r"(?:0x[0-9a-f]+|[0-9]+)", re.IGNORECASE)
 
 
+XML_DECL_RE = re.compile(r"^\s*<\?xml\b[^>]*\?>", re.IGNORECASE)
+
+
 def _parse_html(markup: str) -> BeautifulSoup:
+    if isinstance(markup, str) and markup.lstrip().startswith("<?xml"):
+        markup = XML_DECL_RE.sub("", markup, count=1)
     return BeautifulSoup(markup, "lxml")
 
 
@@ -819,6 +838,8 @@ def _strip_boilerplate_text(text: str) -> str:
         return ""
     if BOILERPLATE_BLOCK_RE.search(cleaned):
         return ""
+    if DANGLING_COLON_STUB_RE.match(cleaned):
+        return ""
     words = _word_count(cleaned)
     if words <= 18 and (
         BOILERPLATE_LINE_RE.search(cleaned) or BOILERPLATE_CTA_RE.search(cleaned)
@@ -882,6 +903,12 @@ def _blocks_and_nodes_from_soup(
 
     def _emit_table(table: Tag) -> None:
         parts: list[str] = []
+        caption = table.find("caption", recursive=False) or table.find("caption")
+        caption_text = ""
+        if caption is not None:
+            caption_text = _strip_boilerplate_text(_extract_inline_text(caption))
+            if caption_text:
+                parts.append(caption_text)
         cells = 0
         rows = table.find_all("tr")
         if rows:
@@ -907,7 +934,7 @@ def _blocks_and_nodes_from_soup(
                 if text:
                     parts.append(text)
         text = _strip_boilerplate_text(_normalize_ws(" ".join(parts)))
-        if text and _word_count(text) >= 3:
+        if text and (_word_count(text) >= 3 or caption_text):
             _emit_paragraph(text, table)
 
     def _emit_img(img_tag: Tag, node_for_ref: Tag, caption_override: str = "", *, from_figure: bool = False) -> bool:
@@ -1033,7 +1060,10 @@ def _blocks_and_nodes_from_soup(
                 continue
 
             if name == "table":
-                _emit_table(child)
+                if child.find(list(LAYOUT_TABLE_BLOCK_TAGS)) is not None:
+                    walk(child, depth + 1)
+                else:
+                    _emit_table(child)
                 continue
 
             if name == "figure":
@@ -1470,6 +1500,39 @@ def _restore_code_languages_in_soup(
                 break
 
 
+def _restore_table_captions_in_soup(
+    extracted_soup: BeautifulSoup, raw_soup: BeautifulSoup
+) -> None:
+    """Restore captions when Trafilatura turns <caption> into a synthetic header row."""
+    captions: set[str] = set()
+    for raw_table in raw_soup.find_all("table"):
+        cap = raw_table.find("caption")
+        if cap is not None:
+            text = _normalize_ws(cap.get_text(" "))
+            if text:
+                captions.add(text)
+    if not captions:
+        return
+    for table in extracted_soup.find_all("table"):
+        if table.find("caption") is not None:
+            continue
+        first_row = table.find("tr")
+        if first_row is None:
+            continue
+        cells = first_row.find_all(["th", "td"], recursive=False)
+        if not cells:
+            continue
+        first_text = _normalize_ws(cells[0].get_text(" "))
+        if first_text not in captions:
+            continue
+        if any(_normalize_ws(cell.get_text(" ")) for cell in cells[1:]):
+            continue
+        caption = extracted_soup.new_tag("caption")
+        caption.string = first_text
+        first_row.extract()
+        table.insert(0, caption)
+
+
 def _restore_code_languages(extracted_html: str, raw_soup: BeautifulSoup) -> str:
     """Preserve language-* classes lost by Trafilatura on matching <pre> blocks."""
     raw_langs = _raw_code_languages(raw_soup)
@@ -1648,6 +1711,7 @@ def extract_article_from_html(
                 include_links=True,
                 include_images=True,
                 include_formatting=True,
+                include_comments=False,
                 url=url or None,
             )
         except Exception:
@@ -1680,6 +1744,7 @@ def extract_article_from_html(
 
     reader_soup = content_soup
     if reader_soup is not None:
+        _restore_table_captions_in_soup(reader_soup, raw_soup)
         _resolve_relative_urls_in_soup(reader_soup, url)
         _sanitize_soup(reader_soup)
         # Reparsing a serialized soup merges adjacent text nodes; smooth() keeps
