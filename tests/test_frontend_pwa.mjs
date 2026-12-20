@@ -156,6 +156,25 @@ await runFetch(
 );
 assert.equal(store.has(asset), false);
 
+const shellKeys = [
+  '/',
+  '/index.html',
+  '/manifest.webmanifest',
+  '/styles/tokens.css',
+  '/styles/app.css',
+  '/src/app.js',
+  '/src/engine/api.js',
+  '/src/engine/paginator.js',
+  '/src/ui/gestures.js',
+  '/src/ui/icons.js',
+  '/fonts/newsreader-latin.woff2',
+  '/fonts/newsreader-italic-latin.woff2',
+  '/fonts/inter-tight-latin.woff2',
+  '/fonts/ibm-plex-mono-400-latin.woff2',
+  '/fonts/ibm-plex-mono-500-latin.woff2',
+  '/icons/icon-192.png',
+  '/icons/icon-512.png'
+].map((path) => new URL(path, 'https://app.example').href);
 for (let i = 0; i < 100; i += 1) {
   await runFetch(
     { method: 'GET', mode: 'cors', url: `https://app.example/asset-${i}.js` },
@@ -164,6 +183,9 @@ for (let i = 0; i < 100; i += 1) {
 }
 await new Promise((resolve) => setTimeout(resolve, 0));
 assert.ok(store.size <= 80, `cache grew to ${store.size}`);
+for (const key of shellKeys) {
+  assert.ok(store.has(key), `shell asset evicted under cache pressure: ${key}`);
+}
 
 // App code assets are network-first, updating the cache and falling back when offline.
 const appAsset = 'https://app.example/src/app.js';

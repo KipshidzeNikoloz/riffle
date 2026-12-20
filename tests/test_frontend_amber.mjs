@@ -246,7 +246,7 @@ for (const marker of [
 const discoveryBlock = section(js, 'function filteredBrowseFeeds()', 'function captureTuneUiState()');
 assert.ok(!/follower/i.test(discoveryBlock), 'discovery UI must not show follower counts');
 assert.ok(!discoveryBlock.includes('readerHtml'), 'discovery hub/pack/deck should not rely on readerHtml');
-assert.ok(sw.includes("CACHE_NAME = 'riffle-web-v10'"), 'service worker cache version should bump to v10');
+assert.ok(sw.includes("CACHE_NAME = 'riffle-web-v11'"), 'service worker cache version should bump to v11');
 
 // Share profile one-click only shares the profile card; shelves/following stay private.
 const shareProfileFn = section(js, 'async function handleShareProfile()', 'async function openPublicSavedArticle');

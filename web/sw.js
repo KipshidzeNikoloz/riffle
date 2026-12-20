@@ -1,4 +1,4 @@
-const CACHE_NAME = 'riffle-web-v10';
+const CACHE_NAME = 'riffle-web-v11';
 const MAX_CACHE_ENTRIES = 80;
 const ASSETS = [
   './',
@@ -26,14 +26,28 @@ function isCacheableResponse(res) {
   return !cacheControl.includes('no-store');
 }
 
+const SHELL_PATHS = new Set(
+  ASSETS.map((asset) => new URL(asset, 'https://riffle.local/').pathname)
+);
+
+function isShellCacheKey(key) {
+  try {
+    const raw = typeof key === 'string' ? key : key.url;
+    return SHELL_PATHS.has(new URL(raw, self.location.origin).pathname);
+  } catch {
+    return false;
+  }
+}
+
 async function putBounded(cacheKey, response) {
   const cache = await caches.open(CACHE_NAME);
   await cache.put(cacheKey, response);
   const keys = await cache.keys();
-  if (keys.length > MAX_CACHE_ENTRIES) {
-    await Promise.all(
-      keys.slice(0, keys.length - MAX_CACHE_ENTRIES).map((key) => cache.delete(key))
-    );
+  const overflow = keys.length - MAX_CACHE_ENTRIES;
+  if (overflow > 0) {
+    // Evict runtime assets first; precached app-shell entries are never dropped.
+    const removable = keys.filter((key) => !isShellCacheKey(key));
+    await Promise.all(removable.slice(0, overflow).map((key) => cache.delete(key)));
   }
 }
 

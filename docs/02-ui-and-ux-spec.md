@@ -294,9 +294,13 @@ Full-screen settings page with a section nav (`Account`, `Reading & Stream`, `Fe
 - **Data & Privacy:** OPML/JSON export, public-profile privacy summary, backup controls.
 - Background feed/user/status refreshes must not wipe unsaved inputs: dirty fields are captured/restored across re-renders while preserving keyboard focus.
 - On mobile, the Back to stream button keeps an accessible name even when its visual label collapses to an icon.
+- **Topics (optional)** in Add a feed renders 12 labeled checkbox chips (44px hit targets), not bare 18px inputs.
+- Background stream/reader layers are marked `inert` + `aria-hidden` under overlays (settings, profile, public profile, browse/packs/deck, saved, search, account, tune, creator, more sheet, reader, lightbox); the active overlay is never inert.
+- **Stream health** "N feeds need attention" is a button that opens Settings → Feeds & Blogs. The exploration slider fill tracks the 10–50% value range with its thumb.
+- Optimistic Save/Like/Follow actions roll back on 4xx; failed requests never silently diverge from UI state; undo restores only the affected item/feed; async bootstrap refreshes preserve newer local edits.
 
 ### Profile, Public Profile & Social (`/profile`, `/u/:username`)
-- `/profile` shows the owner's profile header, Edit profile panel, shelf tabs (Articles, Highlights, Liked, Continue & History), profile search/filter, and a rail with continue reading, taste/rhythm, and followed blogs.
+- `/profile` shows the owner's profile header, Edit profile panel, shelf tabs (Articles, Highlights, Liked, Continue & History), profile search/filter, and a rail with reading rhythm and followed blogs (Continue reading is hidden while its tab is open; topics are not duplicated in the rail).
 - **Share profile** from `/profile` is one-click: enabling visibility shares only the profile card (`publicProfile: true` with saved shelf, highlights, and following off until explicitly enabled in Edit profile). The toast explains that shelves/following remain private. If clipboard copy fails (e.g. insecure HTTP), a persistent selectable share URL with a Copy link button stays visible until copied or the profile closes.
 - **Edit profile** exposes explicit toggles for Public profile, Show saved shelf, Show highlights & notes, and Show followed blogs; the live preview mirrors all four visibility choices.
 - **View public profile** is hidden while the profile is private. Opening your own `/u/:username` shows an **Owner preview** badge and note because the self API includes private shelves/details.
@@ -355,7 +359,8 @@ Cards subtly echo the character of the blog they come from:
   - `→` / `l` — Next carousel slide · `←` / `h` — Previous carousel slide
   - `Enter` / `Space` — Open Full Reader · `Esc` — Close Reader / Drawer
   - `s` — Save post · `b`/`f` — Like post · `m` — Mute blog · `t` — Open Tune Drawer
-- **Focus visibility:** Clear 2px offset `:focus-visible` ring on every interactive control—never stripped with `outline: none`.
+- **Focus visibility:** Clear 2px offset `:focus-visible` ring on every interactive control—including search inputs in normal and Forced Colors modes—never stripped with `outline: none`. The reader breadcrumb blog link keeps a 44px hit height.
 - **Touch target floor:** All buttons, chips, and dock controls sized at `>= 44×44px` with generous spacing to prevent accidental taps.
 - **Reduced motion (`prefers-reduced-motion`):** Replaces spring slide physics with crisp, fast crossfades (`120ms`).
 - **Narrow mobile resilience (`320px–390px`):** Single-column card layout, responsive `clamp()` font sizing, zero horizontal page overflow outside the intentional carousel container.
+- **Image resilience:** Failed `/api/image` loads hide/collapse the broken figure/cover (reader body/hero/lightbox, stream slides, deck covers) with no broken-image icon and no empty placeholder box.

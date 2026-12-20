@@ -198,11 +198,13 @@ function saveLocalTaste(next) {
 
 // Application State
 let state = loadLocalTaste();
+let tasteRevision = 0;
 let topics = [...DEFAULT_TOPICS];
 const blogById = new Map();
 const articleById = new Map();
 const slideCache = new Map();
 const failedImageIds = new Set();
+const actionTokens = new Map();
 
 let streamMode = 'for-you'; // 'for-you' | 'following'
 let scopedBlogId = null;
@@ -254,6 +256,85 @@ function writeLastUserId(userId) {
     if (userId) localStorage.setItem(LAST_USER_ID_KEY, String(userId));
     else localStorage.removeItem(LAST_USER_ID_KEY);
   } catch {}
+}
+
+function stopSessionTimers() {
+  stopFirstBootPolling();
+  stopStatusPolling();
+  clearTimeout(backfillPollTimer);
+  backfillPollTimer = null;
+  clearTimeout(searchDebounceTimer);
+  searchDebounceTimer = null;
+  clearTimeout(selectionCheckTimer);
+  selectionCheckTimer = null;
+  clearTimeout(readerPositionSaveTimer);
+  readerPositionSaveTimer = null;
+  clearTimeout(upcomingPreloadTimer);
+  upcomingPreloadTimer = null;
+  clearTimeout(toastTimer);
+  toastTimer = null;
+  if (toastRegion) toastRegion.innerHTML = '';
+  undoHandler = null;
+}
+
+function clearInMemorySessionState() {
+  stopSessionTimers();
+  state = normalizeTaste(createDefaultTaste());
+  tasteRevision += 1;
+  topics = [...DEFAULT_TOPICS];
+  deck = [];
+  postIndex = 0;
+  slideIndex = 0;
+  blogHistoryStack.length = 0;
+  streamCache['for-you'] = null;
+  streamCache.following = null;
+  blogRelatedBlogs = [];
+  starterBlogs = [];
+  deckLoading = false;
+  deckError = '';
+  articleById.clear();
+  blogById.clear();
+  slideCache.clear();
+  failedImageIds.clear();
+  actionTokens.clear();
+  preloadedImages.clear();
+  sessionEmitted.clear();
+  dismissedSessionIds.clear();
+  pendingSeenRequests.clear();
+  readerState = null;
+  readerLightbox = null;
+  aaPopoverOpen = false;
+  readerMoreOpen = false;
+  readerHighlights = [];
+  readerHighlightsError = '';
+  pendingHighlightSelection = null;
+  savedItemsList = [];
+  savedHighlights = [];
+  likedItemsList = [];
+  historyItemsList = [];
+  syncStatus = { status: 'idle', cachedDeckCount: 0, lastCompletedAt: null, activeJob: null };
+  refreshInProgress = false;
+  refreshStartedAt = 0;
+  pollObservedSyncing = false;
+  pendingRefreshDeckReload = false;
+  savedShelfOpen = false;
+  tuneDrawerOpen = false;
+  settingsOpen = false;
+  profileOpen = false;
+  publicProfileUsername = null;
+  publicProfileData = null;
+  moreSheetArticleId = null;
+  searchOpen = false;
+  browseOpen = false;
+  packId = null;
+  packData = null;
+  discoveryDeckOpen = false;
+  discoveryDeckItems = [];
+  discoveryDeckIndex = 0;
+  moreBlogId = null;
+  creatorFeedId = null;
+  accountOpen = false;
+  discoveryDeckControls = loadDiscoveryDeckControls();
 }
 
 // Overlays
@@ -640,8 +721,9 @@ function announce(msg) {
   });
 }
 
-function showToast(msg, { undoLabel = null, onUndo = null } = {}) {
+function showToast(msg, { undoLabel = null, onUndo = null, sticky = false } = {}) {
   clearTimeout(toastTimer);
+  toastTimer = null;
   undoHandler = onUndo;
   toastRegion.setAttribute('role', 'status');
   toastRegion.innerHTML = `
@@ -650,6 +732,7 @@ function showToast(msg, { undoLabel = null, onUndo = null } = {}) {
       ${undoLabel ? `<button type="button" class="toast-undo-btn" data-action="toast-undo">${esc(undoLabel)}</button>` : ''}
     </div>
   `;
+  if (sticky) return;
   toastTimer = setTimeout(() => {
     toastRegion.innerHTML = '';
     undoHandler = null;
@@ -1052,11 +1135,13 @@ function applyThemeAndReaderVars() {
 
 function persistTastePatch(patch, { localOnly = false } = {}) {
   state = normalizeTaste({ ...state, ...patch });
+  tasteRevision += 1;
   saveLocalTaste(state);
   applyThemeAndReaderVars();
-  if (!localOnly) {
-    putTaste(patch).catch(() => {});
-  }
+  if (localOnly) return Promise.resolve({ ok: true });
+  return putTaste(patch)
+    .then(() => ({ ok: true }))
+    .catch((err) => ({ ok: false, err }));
 }
 
 function emitSignalOnce(article, signal, meta = null) {
@@ -1122,11 +1207,43 @@ function resumeDwell() {
   }
 }
 
+function hasSheetOverlayOpen() {
+  return Boolean(
+    savedShelfOpen ||
+      creatorFeedId ||
+      tuneDrawerOpen ||
+      settingsOpen ||
+      profileOpen ||
+      publicProfileUsername ||
+      moreSheetArticleId ||
+      searchOpen ||
+      browseOpen ||
+      packId ||
+      discoveryDeckOpen ||
+      moreBlogId ||
+      accountOpen
+  );
+}
+
 function syncBackgroundInert() {
   const modalActive = isModalOpen();
+  const sheetOverlay = hasSheetOverlayOpen();
   if (streamMount) {
     streamMount.inert = modalActive;
     streamMount.setAttribute('aria-hidden', modalActive ? 'true' : 'false');
+  }
+  if (readerMount) {
+    // Reader stays interactive when it is the top overlay; a sheet opened above it
+    // (or a lightbox, handled by patchReaderLightbox) makes the reader background inert.
+    const readerHasContent = Boolean(readerState);
+    readerMount.inert = readerHasContent && sheetOverlay;
+    if (readerHasContent && sheetOverlay) readerMount.setAttribute('aria-hidden', 'true');
+    else readerMount.removeAttribute('aria-hidden');
+  }
+  if (sheetMount) {
+    // The active sheet overlay must never be inert.
+    sheetMount.inert = false;
+    sheetMount.removeAttribute('aria-hidden');
   }
   if (modalActive) pauseDwell();
   else resumeDwell();
@@ -1535,7 +1652,7 @@ function hasStoredLocalTaste() {
   }
 }
 
-function ingestBootstrapPayload(data) {
+function ingestBootstrapPayload(data, { preserveLocalState = false } = {}) {
   if (!data || typeof data !== 'object') return;
   const offlineBoot = Boolean(data.offline);
   isOffline = offlineBoot;
@@ -1554,7 +1671,7 @@ function ingestBootstrapPayload(data) {
   const pendingChanges = hasPendingOfflineChanges();
   const storedLocalTaste = hasStoredLocalTaste() ? loadLocalTaste() : null;
 
-  if (pendingChanges) {
+  if (pendingChanges || preserveLocalState) {
     // Merge unsynced local fields over cached/stale server taste.
     const serverNorm = normalizeTaste(serverTaste || {});
     const local = storedLocalTaste || state;
@@ -1736,9 +1853,10 @@ async function initApp() {
     await withTimeout(flushPendingHighlights(), 1200);
   }
 
+  const revisionAtStart = tasteRevision;
   try {
     const boot = await getBootstrap();
-    ingestBootstrapPayload(boot);
+    ingestBootstrapPayload(boot, { preserveLocalState: tasteRevision !== revisionAtStart });
     renderOnboarding();
     if (state.onboardingComplete) {
       await Promise.all([installRouteRestoreAfterBoot(), loadActiveDeck()]);
@@ -1787,6 +1905,7 @@ function patchFirstBootSyncCard() {
 
 async function pollFirstBootSync() {
   stopFirstBootPolling();
+  if (!isAuthenticatedStreamActive()) return;
   if (!state.onboardingComplete || scopedBlogId || isStarterFollowVisible() || deck.length > 0) {
     return;
   }
@@ -1795,6 +1914,7 @@ async function pollFirstBootSync() {
   firstBootPollCount += 1;
   try {
     const statusData = await getStatus();
+    if (!isAuthenticatedStreamActive()) return;
     if (statusData && typeof statusData === 'object') {
       syncStatus = { ...syncStatus, ...statusData };
       isOffline = Boolean(statusData.offline || statusData.status === 'offline');
@@ -1814,6 +1934,7 @@ async function pollFirstBootSync() {
       firstBootLastCheckedCompleted = completed;
       const modeAtCheck = streamMode;
       const probe = await getDeck({ mode: modeAtCheck }).catch(() => null);
+      if (!isAuthenticatedStreamActive()) return;
       const cards = Array.isArray(probe) ? probe : probe?.cards || probe?.articles || probe?.items || [];
       if (cards.length > 0 && !scopedBlogId && streamMode === modeAtCheck) {
         ingestDeckPayload(probe);
@@ -1822,11 +1943,20 @@ async function pollFirstBootSync() {
         return;
       }
     }
-  } catch {
+  } catch (err) {
+    if (err?.status === 401 || err?.status === 403) {
+      stopFirstBootPolling();
+      return;
+    }
     // Keep trying on next tick unless offline
   }
 
-  if (isStatusSyncing(syncStatus) && deck.length === 0 && !scopedBlogId) {
+  if (
+    isAuthenticatedStreamActive() &&
+    isStatusSyncing(syncStatus) &&
+    deck.length === 0 &&
+    !scopedBlogId
+  ) {
     firstBootPollTimer = setTimeout(pollFirstBootSync, 800);
   }
 }
@@ -3238,12 +3368,13 @@ function resetTuneSupportState() {
 }
 
 function loadTuneSupportData() {
+  if (!isAuthenticatedStreamActive()) return;
   refreshTuneFeeds();
   refreshTuneUsers();
   const token = ++tuneOpenToken;
   getStatus()
     .then(async (data) => {
-      if (!isTuneSurfaceOpen() || token !== tuneOpenToken) return;
+      if (!isTuneSurfaceOpen() || token !== tuneOpenToken || !isAuthenticatedStreamActive()) return;
       const offlineNow = Boolean(data?.offline || data?.status === 'offline');
       if (data && typeof data === 'object') {
         syncStatus = { ...syncStatus, ...data };
@@ -3271,13 +3402,15 @@ function loadTuneSupportData() {
         }
         return;
       }
-      if (refreshInProgress || syncing) {
+      if ((refreshInProgress || syncing) && isAuthenticatedStreamActive()) {
         pollObservedSyncing = Boolean(syncing);
         stopStatusPolling();
         statusPollTimer = setTimeout(pollStatusLoop, 800);
       }
     })
-    .catch(() => {});
+    .catch((err) => {
+      if (err?.status === 401 || err?.status === 403) stopStatusPolling();
+    });
 }
 
 function isDesktopSettingsViewport() {
@@ -4716,10 +4849,49 @@ function openSearchResult(articleId) {
   openReaderFor(article, null, { returnToSearchQuery });
 }
 
+function isClientActionError(err) {
+  return Boolean(err?.status && err.status >= 400 && err.status < 500);
+}
+
+function nextActionToken(key) {
+  const token = (actionTokens.get(key) || 0) + 1;
+  actionTokens.set(key, token);
+  return token;
+}
+
+function isLatestAction(key, token) {
+  return actionTokens.get(key) === token;
+}
+
+function patchReaderActionUi(articleId) {
+  if (!readerState || readerState.articleId !== articleId) return;
+  const liked = state.likedIds.includes(articleId);
+  const saved = state.savedIds.includes(articleId);
+  readerMount
+    .querySelectorAll(
+      `.reader-action-item[data-action="toggle-like"][data-article-id="${CSS.escape(articleId)}"]`
+    )
+    .forEach((btn) => {
+      const label = btn.querySelector('span');
+      if (label) label.textContent = liked ? 'Liked' : 'Like';
+      const svg = btn.querySelector('svg');
+      if (svg) svg.outerHTML = icon(liked ? 'heartFilled' : 'heart', { size: 17 });
+    });
+  const saveBtn = document.getElementById('reader-save-btn');
+  if (saveBtn && saveBtn.getAttribute('data-article-id') === articleId) {
+    saveBtn.classList.toggle('is-saved', saved);
+    saveBtn.setAttribute('aria-pressed', saved ? 'true' : 'false');
+    saveBtn.setAttribute('aria-label', saved ? 'Remove from Saved' : 'Save article');
+    saveBtn.innerHTML = icon(saved ? 'bookmarkFilled' : 'bookmark', { size: 17 });
+  }
+}
+
 function toggleLike(articleId, { withBurst = false } = {}) {
   const article = articleById.get(articleId);
   if (!article) return;
   const exists = state.likedIds.includes(articleId);
+  const previousLiked = [...state.likedIds];
+  const token = nextActionToken(`like:${articleId}`);
   const nextLiked = exists
     ? state.likedIds.filter((id) => id !== articleId)
     : [articleId, ...state.likedIds];
@@ -4729,7 +4901,14 @@ function toggleLike(articleId, { withBurst = false } = {}) {
     articleId: article.id,
     feedId: article.feedId,
     signal: exists ? 'unlike' : 'like'
-  }).catch(() => {});
+  }).catch((err) => {
+    if (!isClientActionError(err) || !isLatestAction(`like:${articleId}`, token)) return;
+    persistTastePatch({ likedIds: previousLiked }, { localOnly: true });
+    renderStream();
+    patchReaderActionUi(articleId);
+    if (profileOpen || (savedShelfOpen && savedView === 'liked')) renderSheet();
+    showToast('Could not update Like. Try again.');
+  });
 
   if (withBurst && !exists) {
     const stage = document.getElementById('card-stage');
@@ -4802,13 +4981,22 @@ function toggleSave(articleId) {
     ? state.savedIds.filter((id) => id !== articleId)
     : [articleId, ...state.savedIds];
 
+  const previousSaved = [...state.savedIds];
+  const token = nextActionToken(`save:${articleId}`);
   persistTastePatch({ savedIds: nextSaved });
   if (article) {
     postEvent({
       articleId: article.id,
       feedId: article.feedId,
       signal: exists ? 'unsave' : 'save'
-    }).catch(() => {});
+    }).catch((err) => {
+      if (!isClientActionError(err) || !isLatestAction(`save:${articleId}`, token)) return;
+      persistTastePatch({ savedIds: previousSaved }, { localOnly: true });
+      renderStream();
+      patchReaderActionUi(articleId);
+      if (profileOpen || savedShelfOpen) renderSheet();
+      showToast('Could not update Saved. Try again.');
+    });
   }
 
   if (exists) {
@@ -4877,6 +5065,8 @@ async function toggleFollowBlog(feedId, { quiet = false } = {}) {
   if (wasPickerVisible) followingPickerOpen = true;
   const focusDesc = captureFocusDescriptor();
 
+  const previousFollowed = [...state.followedFeedIds];
+  const token = nextActionToken(`follow:${feedId}`);
   persistTastePatch({ followedFeedIds: nextFollowed }, { localOnly: true });
   invalidateStreamCaches(['following']);
 
@@ -4928,7 +5118,14 @@ async function toggleFollowBlog(feedId, { quiet = false } = {}) {
         feedId,
         signal: exists ? 'unfollow-blog' : 'follow-blog'
       });
-    } catch {
+    } catch (err) {
+      if (isClientActionError(err) && isLatestAction(`follow:${feedId}`, token)) {
+        persistTastePatch({ followedFeedIds: previousFollowed }, { localOnly: true });
+        invalidateStreamCaches(['following']);
+        if (isTuneSurfaceOpen()) renderSheet();
+        renderStream();
+        showToast('Could not update Follow. Try again.');
+      }
       // Offline queue handles retry
     }
     return;
@@ -4978,7 +5175,14 @@ async function toggleFollowBlog(feedId, { quiet = false } = {}) {
         restoreSlide: slideIndex
       });
     }
-  } catch {
+  } catch (err) {
+    if (isClientActionError(err) && isLatestAction(`follow:${feedId}`, token)) {
+      persistTastePatch({ followedFeedIds: previousFollowed }, { localOnly: true });
+      invalidateStreamCaches(['following']);
+      renderStream();
+      if (isTuneSurfaceOpen() || creatorFeedId || packId) renderSheet();
+      showToast('Could not update Follow. Try again.');
+    }
     // Offline queue handles retry
   }
 }
@@ -4989,8 +5193,8 @@ function lessLikeThis(article) {
   dismissedSessionIds.add(removedId);
   postEvent({ articleId: removedId, feedId: article.feedId, signal: 'less-like-this' }).catch(() => {});
 
-  const prevDeck = [...deck];
   const prevIdx = postIndex;
+  const removedArticle = article;
   deck = deck.filter((c) => c.id !== removedId);
   if (postIndex >= deck.length && !hasBlogrollCard()) {
     postIndex = Math.max(0, deck.length - 1);
@@ -5004,7 +5208,11 @@ function lessLikeThis(article) {
     onUndo: () => {
       dismissedSessionIds.delete(removedId);
       postEvent({ articleId: removedId, feedId: article.feedId, signal: 'undo-less' }).catch(() => {});
-      deck = prevDeck;
+      // Reinsert the removed card into the current deck without restoring a stale snapshot.
+      if (removedArticle && !deck.some((c) => c && c.id === removedId)) {
+        const insertAt = Math.max(0, Math.min(prevIdx, deck.length));
+        deck = [...deck.slice(0, insertAt), removedArticle, ...deck.slice(insertAt)];
+      }
       postIndex = Math.min(prevIdx, Math.max(0, deck.length - 1));
       slideIndex = 0;
       saveCurrentStreamToCache();
@@ -5088,17 +5296,24 @@ async function toggleMuteBlog(feedId) {
       undoLabel: 'Undo',
       onUndo: async () => {
         const followedBeforeUndo = state.followedFeedIds.includes(feedId);
+        const shouldFollow = prevFollowed.includes(feedId);
+        // Restore only this feed's membership so newer changes to other feeds survive.
+        const restoredMuted = prevMuted.includes(feedId)
+          ? Array.from(new Set([...state.mutedFeedIds, feedId]))
+          : state.mutedFeedIds.filter((id) => id !== feedId);
+        const restoredFollowed = shouldFollow
+          ? Array.from(new Set([...state.followedFeedIds, feedId]))
+          : state.followedFeedIds.filter((id) => id !== feedId);
         persistTastePatch(
-          { mutedFeedIds: prevMuted, followedFeedIds: prevFollowed },
+          { mutedFeedIds: restoredMuted, followedFeedIds: restoredFollowed },
           { localOnly: true }
         );
         invalidateStreamCaches();
         try {
-          await putTaste({ mutedFeedIds: prevMuted, followedFeedIds: prevFollowed });
+          await putTaste({ mutedFeedIds: restoredMuted, followedFeedIds: restoredFollowed });
         } catch {}
         try {
           await postEvent({ articleId: null, feedId, signal: 'unmute-blog' });
-          const shouldFollow = prevFollowed.includes(feedId);
           if (shouldFollow && !followedBeforeUndo) {
             await postEvent({ articleId: null, feedId, signal: 'follow-blog' });
           } else if (!shouldFollow && followedBeforeUndo) {
@@ -5272,12 +5487,13 @@ function patchSyncStatusBox() {
 
 async function pollStatusLoop() {
   stopStatusPolling();
+  if (!isAuthenticatedStreamActive()) return;
   if (!refreshInProgress && !isStatusSyncing(syncStatus) && !pendingRefreshDeckReload) return;
   const token = statusPollToken;
 
   try {
     const data = await getStatus();
-    if (token !== statusPollToken) return;
+    if (token !== statusPollToken || !isAuthenticatedStreamActive()) return;
     if (data && typeof data === 'object') {
       syncStatus = { ...syncStatus, ...data };
       isOffline = Boolean(data.offline || data.status === 'offline');
@@ -5288,7 +5504,7 @@ async function pollStatusLoop() {
     patchSyncStatusBox();
 
     if (stillSyncing) {
-      statusPollTimer = setTimeout(pollStatusLoop, 800);
+      if (isAuthenticatedStreamActive()) statusPollTimer = setTimeout(pollStatusLoop, 800);
       return;
     }
 
@@ -5322,7 +5538,11 @@ async function pollStatusLoop() {
       showToast(elapsedSec ? `Feeds refreshed (${elapsedSec}s)` : 'Feeds refreshed');
       if (isTuneSurfaceOpen()) renderSheet();
     }
-  } catch {
+  } catch (err) {
+    if (err?.status === 401 || err?.status === 403) {
+      stopStatusPolling();
+      return;
+    }
     if (token !== statusPollToken) return;
     if (refreshInProgress) {
       refreshInProgress = false;
@@ -5355,11 +5575,15 @@ async function startManualRefresh() {
     if (isStatusSyncing(syncStatus)) pollObservedSyncing = true;
     patchSyncStatusBox();
     stopStatusPolling();
-    statusPollTimer = setTimeout(pollStatusLoop, 600);
-  } catch {
+    if (isAuthenticatedStreamActive()) statusPollTimer = setTimeout(pollStatusLoop, 600);
+  } catch (err) {
     refreshInProgress = false;
     refreshStartedAt = 0;
     patchSyncStatusBox();
+    if (err?.status === 401 || err?.status === 403) {
+      stopStatusPolling();
+      return;
+    }
     showToast('Could not reach server to refresh feeds');
   }
 }
@@ -6283,6 +6507,7 @@ function renderAuthScreen(mode = 'login') {
       </section>
     </main>
   `;
+  syncBackgroundInert();
   requestAnimationFrame(() => {
     const input = document.getElementById('auth-username');
     if (input instanceof HTMLInputElement) input.focus({ preventScroll: true });
@@ -6338,7 +6563,10 @@ async function handleAuthSubmit(event) {
     const nextUser = result?.user || null;
     const nextUserId = nextUser?.id ? String(nextUser.id) : '';
     const sameUser = Boolean(previousUserId && nextUserId && previousUserId === nextUserId);
-    if (!sameUser) await clearSessionLocalState();
+    if (!sameUser) {
+      await clearSessionLocalState();
+      clearInMemorySessionState();
+    }
     if (nextUserId) writeLastUserId(nextUserId);
     if (nextUser) cacheAuthUser(nextUser);
     window.location.reload();
@@ -6357,14 +6585,29 @@ async function initializeAuth() {
     authState.setupTokenRequired = Boolean(status?.setupTokenRequired);
     authState.user = status?.authenticated ? status.user : null;
     if (authState.needsSetup) {
+      // A fresh instance has no accounts; drop any stale local data from an
+      // earlier account so it cannot replay into the newly created admin.
+      await clearSessionLocalState();
+      clearInMemorySessionState();
       authView = 'setup';
       renderAuthScreen('setup');
       return false;
     }
     if (!authState.user) {
+      cacheAuthUser(null);
       authView = 'login';
       renderAuthScreen('login');
       return false;
+    }
+    const storedIdentity =
+      readLastUserId() || String(readCachedAuthUser()?.id || '');
+    const nextIdentity = String(authState.user.id || '');
+    if (storedIdentity && nextIdentity && storedIdentity !== nextIdentity) {
+      // Never let one account's local taste, offline queue, highlights or cached
+      // deck replay into another account on the same browser.
+      await clearSessionLocalState();
+      clearInMemorySessionState();
+      authState.user = status.user;
     }
     authView = null;
     authError = '';
@@ -7318,9 +7561,10 @@ function preloadUpcomingCards() {
   if (connection?.saveData || /(?:^|-)2g$/.test(String(connection?.effectiveType || ''))) {
     return;
   }
-  const urls = [];
+  const entries = [];
   const seenCards = new Set();
-  for (let offset = 1; offset <= 5 && urls.length < 5; offset += 1) {
+  const seenUrls = new Set();
+  for (let offset = 1; offset <= 5 && entries.length < 5; offset += 1) {
     const card = deck[(postIndex + offset) % deck.length];
     if (!card || seenCards.has(card.id) || failedImageIds.has(card.id)) continue;
     seenCards.add(card.id);
@@ -7335,9 +7579,12 @@ function preloadUpcomingCards() {
         url = proxiedMediaUrl(imageBlock.proxiedUrl || imageBlock.url);
       }
     }
-    if (url && !url.startsWith('data:')) urls.push(url);
+    if (url && !url.startsWith('data:') && !seenUrls.has(url)) {
+      seenUrls.add(url);
+      entries.push({ url, cardId: card.id });
+    }
   }
-  for (const url of urls) {
+  for (const { url, cardId } of entries) {
     if (preloadedImages.has(url)) continue;
     const img = new Image();
     img.decoding = 'async';
@@ -7345,6 +7592,10 @@ function preloadUpcomingCards() {
     try {
       img.fetchPriority = 'low';
     } catch {}
+    img.addEventListener('error', () => {
+      if (cardId) failedImageIds.add(cardId);
+      preloadedImages.delete(url);
+    });
     img.src = url;
     preloadedImages.set(url, img);
   }
@@ -7478,7 +7729,15 @@ function renderStreamHealthHtml() {
           style="${health.syncing && health.total > 0 ? `width: ${health.progressPct}%` : ''}"
         ></span>
       </div>
-      <p class="stream-health-note" data-health-note ${health.degradedNote ? '' : 'hidden'}>${esc(health.degradedNote)}</p>
+      <button
+        type="button"
+        class="stream-health-note"
+        data-health-note
+        data-action="open-settings"
+        data-section="feeds"
+        title="Open feed health in Settings"
+        ${health.degradedNote ? '' : 'hidden'}
+      >${esc(health.degradedNote)}</button>
       <div class="stream-health-footer">
         <span class="stream-health-cached" data-health-cached>${esc(healthCachedCountLabel(health.cachedPosts))}</span>
         <button
@@ -8010,12 +8269,14 @@ function sanitizeReaderRoot(root) {
         el.setAttribute('title', orig.title.trim().slice(0, 200));
       }
     } else if (name === 'img') {
-      const src = safeMediaUrl(orig.src);
+      const src = safeMediaUrl(orig.src || orig['data-src'] || orig['data-lazy-src'] || '');
       if (!src) {
         el.remove();
         continue;
       }
       el.setAttribute('src', src);
+      el.removeAttribute('data-src');
+      el.removeAttribute('data-lazy-src');
       if (typeof orig.alt === 'string' && orig.alt.trim()) el.setAttribute('alt', orig.alt.slice(0, 300));
       if (typeof orig.title === 'string' && orig.title.trim()) el.setAttribute('title', orig.title.trim().slice(0, 200));
       for (const dim of ['width', 'height']) {
@@ -9610,7 +9871,7 @@ function renderHubPageHtml() {
             <span>Import OPML</span>
           </button>
           <button type="button" class="btn-primary discovery-add-btn" data-action="open-add-blog">
-            ${icon('grid', { size: 15 })}
+            ${icon('plus', { size: 15 })}
             <span>Add a blog</span>
           </button>
         </div>
@@ -10359,9 +10620,9 @@ function renderDiscoveryDeckPageHtml() {
   const idx = total ? Math.max(0, Math.min(discoveryDeckIndex, total - 1)) : 0;
   const next = total > 1 ? discoveryDeckItems[Math.min(idx + 1, total - 1)] || null : null;
   const controls = [
-    ['includeNew', 'Include new blogs'],
-    ['boostIndependent', 'Small web boost'],
-    ['topicsOnly', 'Topics I follow only']
+    ['includeNew', 'Include new blogs', 'sparkles'],
+    ['boostIndependent', 'Small web boost', 'home'],
+    ['topicsOnly', 'Topics I follow only', 'grid']
   ];
   const progressText = discoveryDeckLoading
     ? 'Loading…'
@@ -10539,13 +10800,13 @@ function renderDiscoveryDeckPageHtml() {
           <section class="deck-controls" aria-label="Deck settings">
             ${controls
               .map(
-                ([id, label]) => `<button
+                ([id, label, iconName]) => `<button
                   type="button"
                   class="deck-control-btn"
                   data-action="toggle-deck-control"
                   data-control="${id}"
                   aria-pressed="${discoveryDeckControls[id] ? 'true' : 'false'}"
-                >${icon(discoveryDeckControls[id] ? 'following' : 'follow', { size: 14 })}<span>${label}</span></button>`
+                >${icon(iconName, { size: 14 })}<span>${label}</span></button>`
               )
               .join('')}
           </section>
@@ -10879,7 +11140,12 @@ function renderProfileFormHtml({ surface = 'settings' } = {}) {
       ${
         surface === 'profile'
           ? `<button type="button" class="btn-secondary" data-action="cancel-profile-edit">Cancel</button>`
-          : ''
+          : `<button type="button" class="btn-secondary" data-action="open-profile">Open profile</button>
+             ${
+               user.publicProfile
+                 ? `<button type="button" class="btn-secondary" data-action="view-public-profile">View public profile</button>`
+                 : ''
+             }`
       }
     </div>
   </form>`;
@@ -11146,7 +11412,8 @@ function renderSessionSecurityCardHtml() {
 
 function renderSettingsAsideHtml(section) {
   if (section === 'account') {
-    return `${renderAccountPreviewCardHtml()}${renderSessionSecurityCardHtml()}`;
+    // The profile form already carries the live profile preview; avoid a duplicate card.
+    return renderSessionSecurityCardHtml();
   }
   if (section === 'reading' || section === 'feeds' || section === 'about') {
     return `${renderSyncStatusCardHtml()}${renderQuickKeysCardHtml()}`;
@@ -11193,6 +11460,12 @@ function renderAddFeedFormHtml() {
   </div>`;
 }
 
+function explorationFillPct(value) {
+  const numeric = Number(value);
+  const pct = Number.isFinite(numeric) ? numeric : 25;
+  return Math.max(0, Math.min(100, Math.round(((pct - 10) / 40) * 1000) / 10));
+}
+
 function renderSettingsReadingSectionHtml() {
   const explorationPct = Math.round((state.dials.explorationRatio ?? 0.25) * 100);
   const selectedCount = state.selectedTopics.length;
@@ -11218,6 +11491,7 @@ function renderSettingsReadingSectionHtml() {
         max="50"
         step="5"
         value="${explorationPct}"
+        style="--range-progress: ${explorationFillPct(explorationPct)}%"
         aria-label="Exploration ratio"
         aria-valuetext="${explorationPct}% exploration"
       />
@@ -11616,6 +11890,7 @@ function renderTuneCompactSheetHtml() {
             max="50"
             step="5"
             value="${explorationPct}"
+            style="--range-progress: ${explorationFillPct(explorationPct)}%"
             aria-label="Exploration ratio"
             aria-valuetext="${explorationPct}% exploration"
           />
@@ -11794,13 +12069,15 @@ function weeklyRhythmData() {
 function renderProfileRailHtml() {
   const user = authState.user || {};
   const continueEntries = continueEntriesRaw().slice(0, 2);
-  const selectedTopics = (topics || []).filter((topic) => state.selectedTopics.includes(topic.id));
   const rhythm = weeklyRhythmData();
   const rhythmTotal = rhythm.reduce((sum, day) => sum + day.count, 0);
   const followed = state.followedFeedIds
     .map((id) => blogById.get(id) || { id, title: id })
     .filter(Boolean);
-  return `<section class="profile-card profile-rail-card" aria-label="Continue reading">
+  return `${
+    profileTab === 'continue'
+      ? ''
+      : `<section class="profile-card profile-rail-card" aria-label="Continue reading">
       <div class="profile-rail-head">
         <h2>Continue reading</h2>
         <span>${continueEntries.length ? `${continueEntries.length} in progress` : ''}</span>
@@ -11832,20 +12109,12 @@ function renderProfileRailHtml() {
           : `<p class="list-row-sub">Nothing in progress right now. Open a post in the reader and your place is saved here.</p>`
       }
       <p class="profile-device-note">Reading positions stay on this device.</p>
-    </section>
-    <section class="profile-card profile-rail-card" aria-label="Taste and rhythm">
+    </section>`
+  }
+    <section class="profile-card profile-rail-card" aria-label="Reading rhythm">
       <div class="profile-rail-head">
-        <h2>Taste &amp; rhythm</h2>
+        <h2>Reading rhythm</h2>
         <span>${user.publicProfile ? 'Public' : 'Private'}</span>
-      </div>
-      <div class="profile-topic-row">
-        ${
-          selectedTopics.length
-            ? selectedTopics
-                .map((topic) => `<span class="profile-topic-chip">${esc(topic.label)}</span>`)
-                .join('')
-            : `<span class="list-row-sub">No topics selected yet.</span>`
-        }
       </div>
       <div class="rhythm-chart" role="img" aria-label="Posts opened in the last 7 days: ${rhythmTotal}">
         ${rhythm
@@ -12551,6 +12820,7 @@ function bindExplorationSlider() {
     const text = `${e.target.value}% exploration`;
     if (valEl) valEl.textContent = text;
     e.target.setAttribute('aria-valuetext', text);
+    e.target.style.setProperty('--range-progress', `${explorationFillPct(e.target.value)}%`);
   });
   slider.addEventListener('change', async (e) => {
     const ratio = Number(e.target.value) / 100;
@@ -12969,30 +13239,60 @@ streamMount.addEventListener(
   true
 );
 
-streamMount.addEventListener(
+// Capture image failures everywhere (stream slides, reader body/hero/lightbox,
+// deck covers, preloaded images) and collapse broken frames instead of showing
+// a broken-image icon or an empty fixed-height box.
+document.addEventListener(
   'error',
   (e) => {
     const img = e.target;
     if (!(img instanceof HTMLImageElement)) return;
     const cardId = img.dataset.heroCardId;
-    if (!cardId) {
-      const figure = img.closest('.slide-figure');
-      if (figure) figure.hidden = true;
+    if (cardId) {
+      if (failedImageIds.has(cardId)) return;
+      const card = articleById.get(cardId);
+      const heroPanel = img.closest('.slide-panel-hero');
+      if (!card || !heroPanel) {
+        img.hidden = true;
+        return;
+      }
+      failedImageIds.add(cardId);
+      heroPanel.innerHTML = renderHeroSlide(card, resolveBlogForArticle(card));
       return;
     }
-    if (failedImageIds.has(cardId)) return;
-    failedImageIds.add(cardId);
-
-    const card = articleById.get(cardId);
-    const heroPanel = img.closest('.slide-panel-hero');
-    if (card && heroPanel) {
-      heroPanel.innerHTML = renderHeroSlide(card, resolveBlogForArticle(card));
+    if (img.closest('.reader-lightbox')) {
+      closeReaderLightbox();
+      return;
     }
+    const cover = img.closest('.deck-article-cover, .creator-featured-cover');
+    if (cover) {
+      cover.hidden = true;
+      return;
+    }
+    const figure = img.closest('figure');
+    if (figure) {
+      figure.hidden = true;
+      const trigger = figure.querySelector('img[data-action="open-reader-image"]');
+      if (trigger) {
+        trigger.removeAttribute('data-action');
+        trigger.removeAttribute('role');
+        trigger.removeAttribute('tabindex');
+        trigger.removeAttribute('aria-label');
+      }
+      return;
+    }
+    if (img.hasAttribute('data-action')) {
+      img.removeAttribute('data-action');
+      img.removeAttribute('role');
+      img.removeAttribute('tabindex');
+      img.removeAttribute('aria-label');
+    }
+    img.hidden = true;
   },
   true
 );
 
-window.addEventListener('popstate', async (event) => {
+async function handlePopstateNavigation(event) {
   if (ignoreNextHistoryPopstate) {
     ignoreNextHistoryPopstate = false;
     return;
@@ -13123,6 +13423,17 @@ window.addEventListener('popstate', async (event) => {
     } finally {
       suppressHistoryBackOnClose = false;
     }
+  }
+}
+
+let popstateHandling = false;
+window.addEventListener('popstate', async (event) => {
+  if (popstateHandling) return;
+  popstateHandling = true;
+  try {
+    await handlePopstateNavigation(event);
+  } finally {
+    popstateHandling = false;
   }
 });
 
@@ -14369,6 +14680,7 @@ appEl.addEventListener('click', async (e) => {
       authState.user = null;
       authView = 'login';
       await clearSessionLocalState();
+      clearInMemorySessionState();
       window.location.reload();
       break;
     }
@@ -14930,13 +15242,51 @@ document.addEventListener('click', (e) => {
   }
 });
 
-window.addEventListener('riffle:unauthorized', () => {
-  if (authView) return;
+function handleUnauthorized() {
+  stopSessionTimers();
   cacheAuthUser(null);
   authState.user = null;
+  authState.checked = true;
+  if (authView === 'login') {
+    syncBackgroundInert();
+    return;
+  }
   authError = 'Your session expired. Please sign in again.';
   renderAuthScreen('login');
   syncBackgroundInert();
+}
+
+window.addEventListener('riffle:unauthorized', handleUnauthorized);
+
+let authStorageSyncBusy = false;
+window.addEventListener('storage', (event) => {
+  if (authStorageSyncBusy) return;
+  if (event.key !== null && event.key !== LAST_USER_ID_KEY && event.key !== AUTH_USER_CACHE_KEY) {
+    return;
+  }
+  const currentId = String(authState.user?.id || '');
+  if (!currentId) return;
+  let nextId = '';
+  try {
+    nextId = readLastUserId() || String(readCachedAuthUser()?.id || '');
+  } catch {}
+  if (nextId === currentId) return;
+  authStorageSyncBusy = true;
+  try {
+    // Another tab logged out or switched accounts: drop live in-memory state
+    // without touching the shared localStorage the other tab may have re-keyed.
+    clearInMemorySessionState();
+    authState.user = null;
+    authState.checked = true;
+    authView = 'login';
+    authError = nextId
+      ? 'Account changed in another tab. Sign in again to continue.'
+      : 'Signed out in another tab.';
+    renderAuthScreen('login');
+    syncBackgroundInert();
+  } finally {
+    authStorageSyncBusy = false;
+  }
 });
 
 onboardingMount.addEventListener('submit', handleAuthSubmit);
@@ -15020,6 +15370,7 @@ if (
           if (installing.state === 'installed' && navigator.serviceWorker.controller) {
             showToast('New version available', {
               undoLabel: 'Reload',
+              sticky: true,
               onUndo: () => {
                 const waiting = registration.waiting;
                 if (waiting) waiting.postMessage({ type: 'SKIP_WAITING' });

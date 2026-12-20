@@ -8,7 +8,7 @@ Because Riffle is built **self-hosted first**, everything runs neatly out of **o
 1. **The Self-Hosted Feed & Sync Server (Single Container + SQLite):**
    Polite background workers fetch RSS/Atom/JSON feeds on a schedule, clean up broken HTML, extract readable text, normalized blocks, optional highlight trailers and safe hero images, and store your personal taste profile, saved snapshots, and reading history—giving you effortless **phone ↔ desktop sync** across your devices with zero third-party accounts. Curated seeds carry the current blogroll graph (automatic citation/blogroll crawling is future work).
 2. **The Offline-Ready PWA Client (Phone & Desktop Browser):**
-   Caches a lean rolling deck of cards, saved snapshots, and queued offline interactions (events, taste patches, highlights, notes) in localStorage so swiping is instantaneous even offline, then quietly syncs interactions back to your home server whenever you're online. Service-worker shell caching is bounded, network-first for app code/styles and requires a secure context.
+   Caches a lean rolling deck of cards, saved snapshots, and queued offline interactions (events, taste patches, highlights, notes) in localStorage so swiping is instantaneous even offline, then quietly syncs interactions back to your home server whenever you're online. Local data is scoped to the signed-in account and is cleared automatically on account switch or logout (with a cross-tab `storage` listener syncing sign-out/account changes); expired sessions stop background polling. Service-worker shell caching is bounded, protects precached app-shell assets from eviction, network-first for app code/styles and requires a secure context.
 
 ---
 
