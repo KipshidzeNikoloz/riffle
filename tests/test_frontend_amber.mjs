@@ -4,6 +4,8 @@ import fs from 'node:fs';
 const tokens = fs.readFileSync(new URL('../web/styles/tokens.css', import.meta.url), 'utf8');
 const css = fs.readFileSync(new URL('../web/styles/app.css', import.meta.url), 'utf8');
 const js = fs.readFileSync(new URL('../web/src/app.js', import.meta.url), 'utf8');
+const api = fs.readFileSync(new URL('../web/src/engine/api.js', import.meta.url), 'utf8');
+const sw = fs.readFileSync(new URL('../web/sw.js', import.meta.url), 'utf8');
 
 function section(source, start, end) {
   const startIdx = source.indexOf(start);
@@ -81,8 +83,61 @@ assert.ok(js.includes('${renderWhyPostNoteHtml(card)}'));
 assert.ok(js.includes('${renderStreamTopicsRowHtml(scopedBlog)}'));
 const topicsRow = section(js, 'function renderStreamTopicsRowHtml', 'function renderRiverPanel');
 assert.ok(topicsRow.includes('data-action="toggle-topic"'));
-assert.ok(topicsRow.includes('aria-pressed="true"'));
+assert.ok(topicsRow.includes('aria-pressed="${active ? \'true\' : \'false\'}"'));
+assert.ok(topicsRow.includes('topics\n        .map'), 'stream topics row should render all topics');
 assert.ok(js.includes('class="mobile-gesture-row" aria-hidden="true"'));
+assert.ok(js.includes('Tap to read'), 'gesture cue should describe center tap to read');
+assert.ok(!js.includes('> Read post<'), 'gesture cue should not say Read post');
+const focusContainers = section(js, 'const FOCUS_CONTAINER_SELECTORS', 'const FOCUS_ID_ATTRS');
+assert.ok(focusContainers.includes("'.stream-topics-row'"));
+const healthMarkup = section(js, 'function renderStreamHealthHtml', 'function renderRightRailHtml');
+assert.ok(!healthMarkup.includes('aria-live="polite"'), 'health card must not duplicate top sync live region');
+const topSyncPill = section(js, 'function renderSyncPillHtml', 'function renderSyncStatusCardHtml');
+assert.ok(topSyncPill.includes('aria-live="polite"'));
+// showCardMeta gates hero meta chips and reduceMotion applies a root attribute.
+const heroMeta = section(js, 'function renderHeroSlide', 'function renderSlideBlocks');
+assert.ok(heroMeta.includes('state.readerPrefs?.showCardMeta !== false'));
+assert.ok(heroMeta.includes('hero-meta-chips'));
+assert.ok(js.includes("html.setAttribute('data-reduce-motion'"));
+assert.ok(js.includes('if (state?.readerPrefs?.reduceMotion) return true;'));
+
+// Settings route, sections, profile/public profile routes and onboarding skip.
+for (const marker of [
+  "pushOrReplaceUiLayer('settings', '/settings'",
+  "'Settings · Riffle'",
+  "pushOrReplaceUiLayer('profile', '/profile'",
+  "pushOrReplaceUiLayer('public-profile'",
+  "data-action=\"set-settings-section\"",
+  "'Reading & Stream'",
+  "'Feeds & Blogs'",
+  "'Data & Privacy'",
+  "data-action=\"profile-bottom-nav\"",
+  "['feed', 'Feed', 'home']",
+  "['profile', 'Profile', 'user']",
+  "data-action=\"toggle-follow-reader\"",
+  "data-action=\"open-public-saved-article\"",
+  "data-action=\"share-profile\"",
+  "data-action=\"view-public-profile\"",
+  "data-action=\"open-profile-edit\"",
+  "id=\"profile-display-name\"",
+  "id=\"profile-bio\"",
+  "id=\"profile-website\"",
+  "'profile-public'",
+  "'profile-show-saved'",
+  "'profile-show-highlights'",
+  "This reader profile is private or doesn’t exist.",
+  "data-action=\"finish-onboarding\" data-skip=\"true\"",
+  "data-action=\"toggle-reduce-motion\"",
+  "data-action=\"toggle-show-card-meta\"",
+  "data-action=\"toggle-large-reader-text\"",
+  "Shared shelf",
+  "Continue & History"
+]) {
+  assert.ok(js.includes(marker), `app.js missing ${marker}`);
+}
+for (const exported of ['updateProfile', 'getReaderProfile', 'followReader', 'unfollowReader', 'listReaders']) {
+  assert.ok(api.includes(`export async function ${exported}`), `api.js missing ${exported}`);
+}
 
 // CSS primitives for the new surfaces and 44px hit areas.
 for (const marker of [
@@ -99,10 +154,26 @@ for (const marker of [
   'min-height: var(--size-topbar)',
   'min-height: var(--size-dock)',
   'min-height: var(--size-touch)',
-  'min-height: var(--size-chip-hit)'
+  'min-height: var(--size-chip-hit)',
+  '.hero-headline-btn',
+  '.settings-page-panel',
+  '.settings-layout',
+  '.settings-card',
+  '.settings-nav-btn',
+  '.settings-switch',
+  '.profile-page-panel',
+  '.profile-header',
+  '.profile-tab-btn',
+  '.mobile-bottom-tabs',
+  '.mobile-bottom-tab',
+  '.rhythm-chart',
+  '.following-avatar',
+  'html[data-reduce-motion="true"]',
+  '.stream-topics-row .stream-topic-chip[aria-pressed="false"]'
 ]) {
   assert.ok(css.includes(marker), `app.css missing ${marker}`);
 }
 assert.ok(!css.includes('.river-footer'));
+assert.ok(sw.includes("CACHE_NAME = 'riffle-web-v9'"), 'service worker cache version should bump to v9');
 
 console.log('frontend amber foundation tests passed');

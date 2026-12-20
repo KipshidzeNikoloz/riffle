@@ -237,4 +237,50 @@ for (const status of [401, 403, 429]) {
   );
 }
 
+// Profile and reader/social helpers keep JSON/error semantics identical to requestJson.
+{
+  resetStorage();
+  const calls = [];
+  globalThis.fetch = async (url, options = {}) => {
+    calls.push({
+      url: String(url),
+      method: options.method || 'GET',
+      body: options.body ? JSON.parse(options.body) : null,
+      headers: options.headers || {}
+    });
+    return jsonResponse(200, { ok: true });
+  };
+  await api.updateProfile({ displayName: 'Editorial Name', publicProfile: true });
+  assert.equal(calls[0].url, '/api/auth/profile');
+  assert.equal(calls[0].method, 'PATCH');
+  assert.deepEqual(calls[0].body, { displayName: 'Editorial Name', publicProfile: true });
+  assert.equal(calls[0].headers['Content-Type'], 'application/json');
+
+  await api.getReaderProfile('Ada Reader');
+  assert.equal(calls[1].url, '/api/readers/Ada%20Reader');
+  assert.equal(calls[1].method, 'GET');
+
+  await api.followReader('ada');
+  assert.equal(calls[2].url, '/api/readers/ada/follow');
+  assert.equal(calls[2].method, 'POST');
+  assert.deepEqual(calls[2].body, {});
+
+  await api.unfollowReader('ada');
+  assert.equal(calls[3].url, '/api/readers/ada/follow');
+  assert.equal(calls[3].method, 'DELETE');
+  assert.deepEqual(calls[3].body, {});
+
+  await api.listReaders();
+  assert.equal(calls[4].url, '/api/readers');
+  assert.equal(calls[4].method, 'GET');
+  assert.equal(calls[4].body, null);
+
+  globalThis.fetch = async () =>
+    jsonResponse(400, { error: 'website must be a valid public http(s) URL' });
+  await assert.rejects(
+    () => api.updateProfile({ website: 'not-a-url' }),
+    (err) => err.status === 400 && err.payload?.error.includes('website')
+  );
+}
+
 console.log('frontend queue tests passed');
