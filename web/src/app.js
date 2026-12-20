@@ -77,14 +77,31 @@ const readerMount = document.getElementById('overlay-reader');
 const sheetMount = document.getElementById('overlay-sheet');
 const srAnnouncer = document.getElementById('sr-announcer');
 
-document.querySelector('.skip-link')?.addEventListener('click', (e) => {
+function skipLinkTargetElement() {
+  if (isModalOpen()) {
+    const dialog =
+      sheetMount.querySelector('[role="dialog"]') || readerMount.querySelector('[role="dialog"]');
+    if (dialog instanceof HTMLElement) {
+      const main = dialog.querySelector('main');
+      if (main instanceof HTMLElement) return main;
+      const heading = dialog.querySelector('h1, h2, [role="heading"]');
+      if (heading instanceof HTMLElement) return heading;
+      return dialog;
+    }
+  }
   const activeRoot = onboardingMount.hidden ? streamMount : onboardingMount;
   const main = activeRoot.querySelector('main') || document.querySelector('main');
-  if (!(main instanceof HTMLElement)) return;
+  return main instanceof HTMLElement ? main : null;
+}
+
+document.querySelector('.skip-link')?.addEventListener('click', (e) => {
+  const target = skipLinkTargetElement();
+  if (!target) return;
   e.preventDefault();
-  main.setAttribute('tabindex', '-1');
-  main.focus({ preventScroll: true });
-  main.scrollIntoView({ block: 'start' });
+  e.stopPropagation();
+  target.setAttribute('tabindex', '-1');
+  target.focus({ preventScroll: true });
+  target.scrollIntoView({ block: 'start' });
 });
 
 const DEFAULT_TOPICS = [
@@ -319,6 +336,7 @@ let profileOpen = false;
 let profileTab = 'articles';
 let profileEditing = false;
 let profileShareBusy = false;
+let profileShareUrl = '';
 let publicProfileUsername = null;
 let publicProfileData = null;
 let publicProfileLoading = false;
@@ -438,6 +456,7 @@ let lastFocusedDescriptor = null;
 let pendingAnim = null;
 let ignoreNextHistoryPopstate = false;
 let suppressHistoryBackOnClose = false;
+let skipDirtyFieldRestoreOnce = false;
 
 function esc(str = '') {
   return String(str == null ? '' : str)
@@ -1256,6 +1275,31 @@ function currentHistoryLayer() {
   return st && typeof st.riffleLayer === 'string' ? st.riffleLayer : 'base';
 }
 
+function canonicalUrlForHistoryLayer(layer) {
+  if (layer === 'reader' && readerState?.articleId) {
+    return `/articles/${encodeURIComponent(readerState.articleId)}`;
+  }
+  if (layer === 'settings') return '/settings';
+  if (layer === 'profile') return '/profile';
+  if (layer === 'public-profile' && publicProfileUsername) {
+    return `/u/${encodeURIComponent(publicProfileUsername)}`;
+  }
+  if (layer === 'saved') return savedViewRoute(savedView);
+  if (layer === 'creator' && creatorFeedId) {
+    return `/feeds/${encodeURIComponent(creatorFeedId)}`;
+  }
+  if (layer === 'more-blog' && moreBlogId) {
+    return `/feeds/${encodeURIComponent(moreBlogId)}`;
+  }
+  if (layer === 'browse') return '/browse';
+  if (layer === 'pack' && packId) return `/browse/packs/${encodeURIComponent(packId)}`;
+  if (layer === 'deck') return '/browse/deck';
+  if (layer === 'blog' && scopedBlogId) {
+    return `/feeds/${encodeURIComponent(scopedBlogId)}?stream=1`;
+  }
+  return null;
+}
+
 function pushOrReplaceUiLayer(layer, url = null, { replace = false, from = null } = {}) {
   try {
     const cur = currentHistoryLayer();
@@ -1678,13 +1722,12 @@ async function initApp() {
     ingestBootstrapPayload(boot);
     renderOnboarding();
     if (state.onboardingComplete) {
-      await loadActiveDeck();
+      await Promise.all([installRouteRestoreAfterBoot(), loadActiveDeck()]);
     }
   } catch (err) {
     renderBootFailure(err);
     return;
   }
-  await installRouteRestoreAfterBoot();
 }
 
 /* ============================================================
@@ -2511,6 +2554,7 @@ function closeProfileState() {
   profileOpen = false;
   profileEditing = false;
   profileShareBusy = false;
+  profileShareUrl = '';
 }
 
 function closePublicProfileState() {
@@ -5389,7 +5433,10 @@ async function refreshLikedShelf() {
   const token = ++likedShelfToken;
   likedLoading = true;
   likedError = '';
-  if (profileOpen || (savedShelfOpen && savedView === 'liked')) renderSheet();
+  renderSheetForShelfRefresh({
+    profile: profileOpen,
+    saved: savedShelfOpen && savedView === 'liked'
+  });
   try {
     const data = await getLiked();
     if (token !== likedShelfToken) return;
@@ -5409,7 +5456,10 @@ async function refreshLikedShelf() {
     if (token === likedShelfToken) {
       likedLoading = false;
       if (profileOpen || (savedShelfOpen && savedView === 'liked')) {
-        renderSheet();
+        renderSheetForShelfRefresh({
+          profile: profileOpen,
+          saved: savedShelfOpen && savedView === 'liked'
+        });
         if (document.activeElement === document.body) focusInsideModal(sheetMount);
       }
     }
@@ -5421,7 +5471,10 @@ async function refreshContinueShelf() {
   const entries = continueEntriesRaw();
   const queue = entries.filter((entry) => !articleById.has(entry.articleId));
   continueLoading = queue.length > 0;
-  if (profileOpen || (savedShelfOpen && savedView === 'continue')) renderSheet();
+  renderSheetForShelfRefresh({
+    profile: profileOpen,
+    saved: savedShelfOpen && savedView === 'continue'
+  });
   if (queue.length > 0) {
     const worker = async () => {
       while (queue.length > 0 && token === continueShelfToken) {
@@ -5439,7 +5492,10 @@ async function refreshContinueShelf() {
   if (token !== continueShelfToken) return;
   continueLoading = false;
   if (profileOpen || (savedShelfOpen && savedView === 'continue')) {
-    renderSheet();
+    renderSheetForShelfRefresh({
+      profile: profileOpen,
+      saved: savedShelfOpen && savedView === 'continue'
+    });
     if (document.activeElement === document.body) focusInsideModal(sheetMount);
   }
 }
@@ -5605,7 +5661,10 @@ async function refreshHighlightsShelf() {
     if (token === highlightsShelfToken) {
       savedHighlightsLoading = false;
       if (profileOpen || (savedShelfOpen && savedView === 'highlights')) {
-        renderSheet();
+        renderSheetForShelfRefresh({
+          profile: profileOpen,
+          saved: savedShelfOpen && savedView === 'highlights'
+        });
         if (document.activeElement === document.body) focusInsideModal(sheetMount);
       }
     }
@@ -5672,7 +5731,10 @@ async function refreshHistoryShelf() {
   const token = ++historyShelfToken;
   historyLoading = true;
   historyError = '';
-  if (profileOpen || (savedShelfOpen && savedView === 'history')) renderSheet();
+  renderSheetForShelfRefresh({
+    profile: profileOpen,
+    saved: savedShelfOpen && savedView === 'history'
+  });
   try {
     const data = await getHistory(50, 0);
     if (token !== historyShelfToken) return;
@@ -5686,7 +5748,10 @@ async function refreshHistoryShelf() {
     if (token === historyShelfToken) {
       historyLoading = false;
       if (profileOpen || (savedShelfOpen && savedView === 'history')) {
-        renderSheet();
+        renderSheetForShelfRefresh({
+          profile: profileOpen,
+          saved: savedShelfOpen && savedView === 'history'
+        });
         if (document.activeElement === document.body) focusInsideModal(sheetMount);
       }
     }
@@ -5881,7 +5946,7 @@ async function refreshSavedShelf() {
   const token = ++savedShelfToken;
   savedLoading = true;
   savedError = '';
-  if (profileOpen || savedShelfOpen) renderSheet();
+  renderSheetForShelfRefresh({ profile: profileOpen, saved: savedShelfOpen });
   try {
     const data = await getSaved(savedFilter);
     if (token !== savedShelfToken) return;
@@ -5922,7 +5987,7 @@ async function refreshSavedShelf() {
     if (token === savedShelfToken) {
       savedLoading = false;
       if (profileOpen || savedShelfOpen) {
-        renderSheet();
+        renderSheetForShelfRefresh({ profile: profileOpen, saved: savedShelfOpen });
         if (document.activeElement === document.body) focusInsideModal(sheetMount);
       }
     }
@@ -8212,7 +8277,7 @@ function markArticleSavedLocally(articleId) {
     const art = articleById.get(articleId);
     if (art) {
       savedItemsList = [art, ...savedItemsList];
-      if (profileOpen) renderSheet();
+      if (profileOpen) renderSheetForShelfRefresh({ profile: true });
       else if (savedShelfOpen && savedView === 'articles') patchSavedResultsAndCount();
     }
   }
@@ -10330,7 +10395,7 @@ function renderAccountSheetHtml() {
             <strong dir="auto">${esc(displayName || username || 'Signed in')}</strong>
             <div class="list-row-sub">Signed in as ${esc(username)}${displayName ? ` · ${esc(displayName)}` : ''}</div>
             <div class="account-actions">
-              <button type="button" class="btn-primary" data-action="open-profile">Your profile</button>
+              <button type="button" class="btn-primary" data-action="open-profile">Profile</button>
               <button type="button" class="btn-secondary" data-action="logout">Log out</button>
               <button type="button" class="btn-secondary" data-action="logout-all">Log out everywhere</button>
               <a class="btn-secondary" href="/api/export" download="riffle-export.json">Download backup</a>
@@ -10491,7 +10556,9 @@ function renderProfilePreviewHtml(data = {}) {
         data.publicProfile
           ? `<span class="profile-preview-visibility">Shared shelf: ${
               data.showSaved ? 'On' : 'Off'
-            } · Highlights: ${data.showHighlights ? 'On' : 'Off'}</span>`
+            } · Highlights: ${data.showHighlights ? 'On' : 'Off'} · Following: ${
+              data.showFollowing !== false ? 'On' : 'Off'
+            }</span>`
           : ''
       }
     </div>
@@ -10550,6 +10617,12 @@ function renderProfileFormHtml({ surface = 'settings' } = {}) {
             'When public, include your highlighted passages and notes.',
             user.showHighlights !== false
           )}
+          ${renderToggleRowHtml(
+            'profile-show-following',
+            'Show followed blogs',
+            'When public, let other readers see the blogs you follow.',
+            user.showFollowing !== false
+          )}
         </div>
       </div>
       <div class="profile-form-preview" id="profile-edit-preview" aria-live="polite">
@@ -10558,7 +10631,7 @@ function renderProfileFormHtml({ surface = 'settings' } = {}) {
     </div>
     <p id="profile-form-status" class="list-row-sub" role="status"></p>
     <div class="profile-form-actions">
-      <button type="submit" class="btn-primary">Save profile</button>
+      <button type="submit" id="profile-save-btn" class="btn-primary">Save profile</button>
       ${
         surface === 'profile'
           ? `<button type="button" class="btn-secondary" data-action="cancel-profile-edit">Cancel</button>`
@@ -10587,7 +10660,8 @@ function profileFormPreviewValues() {
     website: val('profile-website').trim(),
     publicProfile: checked('profile-public'),
     showSaved: checked('profile-show-saved'),
-    showHighlights: checked('profile-show-highlights')
+    showHighlights: checked('profile-show-highlights'),
+    showFollowing: checked('profile-show-following')
   };
 }
 
@@ -10607,7 +10681,9 @@ async function handleProfileSave(form, submit) {
   const publicInput = field('profile-public');
   const savedInput = field('profile-show-saved');
   const highlightsInput = field('profile-show-highlights');
+  const followingInput = field('profile-show-following');
   const statusEl = field('profile-form-status');
+  const surface = form.getAttribute('data-profile-surface') === 'profile' ? 'profile' : 'settings';
   const setStatus = (message, kind = 'status') => {
     if (!statusEl) return;
     statusEl.textContent = message;
@@ -10651,7 +10727,8 @@ async function handleProfileSave(form, submit) {
     website,
     publicProfile: publicInput instanceof HTMLInputElement ? publicInput.checked : false,
     showSaved: savedInput instanceof HTMLInputElement ? savedInput.checked : true,
-    showHighlights: highlightsInput instanceof HTMLInputElement ? highlightsInput.checked : true
+    showHighlights: highlightsInput instanceof HTMLInputElement ? highlightsInput.checked : true,
+    showFollowing: followingInput instanceof HTMLInputElement ? followingInput.checked : true
   };
   if (submit instanceof HTMLButtonElement) submit.disabled = true;
   setStatus('Saving profile…');
@@ -10659,9 +10736,17 @@ async function handleProfileSave(form, submit) {
     const res = await updateProfile(payload);
     if (res?.user) applyAuthenticatedUser(res.user);
     profileEditing = false;
+    skipDirtyFieldRestoreOnce = true;
     renderSheet();
     renderStream();
     showToast('Profile updated');
+    requestAnimationFrame(() => {
+      const nextFocus =
+        surface === 'profile'
+          ? sheetMount.querySelector('[data-action="open-profile-edit"]')
+          : document.getElementById('profile-save-btn');
+      if (nextFocus instanceof HTMLElement) nextFocus.focus({ preventScroll: true });
+    });
   } catch (err) {
     if (submit instanceof HTMLButtonElement) submit.disabled = false;
     setStatus(err?.payload?.error || errorMessageForAction(err, 'Could not update profile. Try again.'), 'alert');
@@ -10704,7 +10789,7 @@ function renderSettingsTopbarHtml() {
         <span class="brand-orb" aria-hidden="true"></span>
         <span class="brand-name">Riffle</span>
       </span>
-      <button type="button" class="chrome-pill settings-back-btn" data-action="close-settings">
+      <button type="button" class="chrome-pill settings-back-btn" data-action="close-settings" aria-label="Back to stream">
         ${icon('back', { size: 15 })}
         <span>Back to stream</span>
       </button>
@@ -10844,7 +10929,7 @@ function renderAddFeedFormHtml() {
         ${topics
           .map(
             (t) => `<label class="tune-topic-check">
-              <input type="checkbox" name="add-feed-topic" value="${esc(t.id)}" />
+              <input type="checkbox" id="add-feed-topic-${esc(t.id)}" name="add-feed-topic" value="${esc(t.id)}" />
               <span>${esc(t.label)}</span>
             </label>`
           )
@@ -10866,7 +10951,6 @@ function renderSettingsReadingSectionHtml() {
   const selectedCount = state.selectedTopics.length;
   const showCardMeta = state.readerPrefs.showCardMeta !== false;
   const reduceMotion = Boolean(state.readerPrefs.reduceMotion);
-  const largeText = state.readerPrefs.fontSize === 'lg';
   return `<section class="settings-section" aria-labelledby="settings-reading-title">
     ${renderSettingsSectionHeadHtml(
       'Reading & Stream',
@@ -10928,16 +11012,24 @@ function renderSettingsReadingSectionHtml() {
           )
           .join('')}
       </div>
-      <button
-        type="button"
-        class="settings-switch"
-        data-action="toggle-large-reader-text"
-        role="switch"
-        aria-checked="${largeText ? 'true' : 'false'}"
-      >
-        <span class="settings-switch-dot" aria-hidden="true"></span>
-        <span>Larger reading text</span>
-      </button>
+      <span class="settings-field-label">Reader text size</span>
+      <div class="segmented-row" role="group" aria-label="Reader text size">
+        ${[
+          ['sm', 'Small'],
+          ['md', 'Medium'],
+          ['lg', 'Large']
+        ]
+          .map(
+            ([val, label]) => `<button
+              type="button"
+              class="seg-btn"
+              data-action="set-reader-size"
+              data-value="${val}"
+              aria-pressed="${state.readerPrefs.fontSize === val ? 'true' : 'false'}"
+            >${label}</button>`
+          )
+          .join('')}
+      </div>
       <div class="settings-reader-preview" aria-hidden="true">The quiet web reads best at your own pace.</div>
     </div>
     <div class="settings-card">
@@ -11134,6 +11226,7 @@ function renderSettingsDataSectionHtml() {
         <li>Profile: <strong>${user.publicProfile ? 'Public' : 'Private'}</strong></li>
         <li>Shared shelf: <strong>${user.showSaved !== false ? 'On' : 'Off'}</strong></li>
         <li>Highlights &amp; notes: <strong>${user.showHighlights !== false ? 'On' : 'Off'}</strong></li>
+        <li>Following list: <strong>${user.showFollowing !== false ? 'On' : 'Off'}</strong></li>
       </ul>
       <div class="settings-inline-actions">
         <button type="button" class="btn-secondary" data-action="set-settings-section" data-section="account">Edit privacy settings</button>
@@ -11159,7 +11252,7 @@ function renderSettingsDataSectionHtml() {
                   <span>Password</span>
                   <input id="new-user-password" type="password" autocomplete="new-password" minlength="8" maxlength="128" />
                 </label>
-                <button type="submit" class="btn-secondary">Create account</button>
+                <button type="submit" id="create-user-submit-btn" class="btn-secondary">Create account</button>
                 <p id="auth-admin-status" class="list-row-sub" role="${accountAdminMessageKind}">${esc(accountAdminMessage)}</p>
               </form>
             </details>
@@ -11337,7 +11430,7 @@ async function hydrateReaderBlogs() {
     feeds.forEach((feed) => {
       if (feed && feed.id) registerBlog(feed);
     });
-    if (profileOpen) renderSheet();
+    if (profileOpen && !isProfileFormEditing()) renderSheet();
   } catch {}
 }
 
@@ -11358,6 +11451,7 @@ function openProfilePage({ replaceHistory = false } = {}) {
   profileEditing = false;
   profileTab = 'articles';
   profileShareBusy = false;
+  profileShareUrl = '';
   savedQuery = '';
   savedFilter = 'all';
   renderSheet();
@@ -11562,7 +11656,7 @@ function renderMobileBottomTabsHtml(active = 'profile') {
     ['saved', 'Saved', 'bookmark'],
     ['profile', 'Profile', 'user']
   ];
-  return `<nav class="mobile-bottom-tabs" aria-label="Main navigation">
+  return `<nav class="mobile-bottom-tabs" aria-label="Hub navigation">
     ${tabs
       .map(
         ([id, label, iconName]) => `<button
@@ -11642,17 +11736,38 @@ function renderProfilePageHtml() {
                 }
               </div>
               <div class="profile-actions">
-                <button type="button" class="btn-primary" data-action="open-profile-edit">Edit profile</button>
+                <button type="button" id="profile-edit-btn" class="btn-primary" data-action="open-profile-edit">Edit profile</button>
                 <button type="button" class="btn-secondary" data-action="share-profile" ${
                   profileShareBusy ? 'disabled' : ''
                 }>${profileShareBusy ? 'Sharing…' : 'Share profile'}</button>
-                <button type="button" class="btn-secondary" data-action="view-public-profile">View public profile</button>
+                ${
+                  user.publicProfile
+                    ? `<button type="button" class="btn-secondary" data-action="view-public-profile">View public profile</button>`
+                    : ''
+                }
               </div>
               <p class="profile-visibility-note">${
                 user.publicProfile
                   ? `Public page active at /u/${esc(username)}`
                   : 'Private by default. Turn on Public profile in Edit profile to share.'
               }</p>
+              ${
+                profileShareUrl
+                  ? `<div class="profile-share-fallback" role="group" aria-label="Shareable profile link">
+                      <label class="auth-field">
+                        <span>Shareable profile link</span>
+                        <input
+                          id="profile-share-url"
+                          type="text"
+                          readonly
+                          value="${esc(profileShareUrl)}"
+                          aria-label="Shareable profile link"
+                        />
+                      </label>
+                      <button type="button" class="btn-secondary" data-action="copy-profile-share-url">Copy link</button>
+                    </div>`
+                  : ''
+              }
             </div>
           </header>
           ${
@@ -11847,8 +11962,21 @@ async function handleShareProfile() {
   let enabledNow = false;
   try {
     if (!user.publicProfile) {
-      const res = await updateProfile({ publicProfile: true });
-      applyAuthenticatedUser(res?.user || { publicProfile: true });
+      // Sharing the profile card only; shelves and following stay private until toggled.
+      const res = await updateProfile({
+        publicProfile: true,
+        showSaved: false,
+        showHighlights: false,
+        showFollowing: false
+      });
+      applyAuthenticatedUser(
+        res?.user || {
+          publicProfile: true,
+          showSaved: false,
+          showHighlights: false,
+          showFollowing: false
+        }
+      );
       enabledNow = true;
     }
   } catch (err) {
@@ -11860,14 +11988,20 @@ async function handleShareProfile() {
   profileShareBusy = false;
   const url = `${location.origin}/u/${encodeURIComponent(username)}`;
   const ok = await copyTextToClipboard(url);
+  profileShareUrl = ok ? '' : url;
   renderSheet();
   renderStream();
+  const privacyNote = enabledNow
+    ? ' Shelves and following stay private until you enable them in Edit profile.'
+    : '';
   showToast(
     ok
       ? enabledNow
-        ? 'Public profile enabled · Link copied'
+        ? `Public profile enabled · Link copied.${privacyNote}`
         : 'Profile link copied'
-      : `Share link: ${url}`
+      : enabledNow
+      ? `Public profile enabled.${privacyNote} Use the share link shown on your profile.`
+      : 'Copy failed — use the share link shown on your profile.'
   );
 }
 
@@ -11886,7 +12020,9 @@ async function openPublicSavedArticle(articleId) {
     } catch {}
   }
   if ((!article || !article.readerHtml) && shared) {
-    if (!shared.readerHtml && !Array.isArray(shared.blocks)) {
+    const sharedBlocks = Array.isArray(shared.blocks) ? shared.blocks : [];
+    const localBlocks = Array.isArray(article?.blocks) ? article.blocks : [];
+    if (!shared.readerHtml && sharedBlocks.length === 0 && localBlocks.length === 0) {
       showToast('This shared article is no longer available');
       return;
     }
@@ -11894,9 +12030,9 @@ async function openPublicSavedArticle(articleId) {
       ...shared,
       id: shared.id || articleId,
       feedId: shared.feedId || shared.blog?.id || '',
-      hookExcerpt: shared.hookExcerpt || '',
+      hookExcerpt: shared.hookExcerpt || article?.hookExcerpt || '',
       readerHtml: shared.readerHtml || '',
-      blocks: Array.isArray(shared.blocks) ? shared.blocks : [],
+      blocks: sharedBlocks.length > 0 ? sharedBlocks : localBlocks,
       slides: Array.isArray(shared.slides) ? shared.slides : [],
       feedTitle: shared.feedTitle || shared.blog?.title || '',
       feedDomain: shared.feedDomain || shared.blog?.domain || '',
@@ -11948,13 +12084,22 @@ function renderPublicProfileBodyHtml(data) {
   const savedCount = Number(stats.sharedSavedCount ?? sharedSaved.length) || 0;
   const highlightCount = Number(stats.sharedHighlightsCount ?? sharedHighlights.length) || 0;
   const followingCount = Number(stats.followingBlogCount ?? followedBlogs.length) || 0;
+  const followingVisible = profile.isSelf
+    ? authState.user?.showFollowing !== false
+    : followingCount > 0 || followedBlogs.length > 0;
+  const availableTabs = [
+    ['saved', 'Shared shelf', savedCount],
+    ['highlights', 'Highlights', highlightCount],
+    ...(followingVisible ? [['following', 'Following', followingCount]] : [])
+  ];
+  const activeTab = availableTabs.some(([id]) => id === publicProfileTab) ? publicProfileTab : 'saved';
 
   let tabHtml = '';
-  if (publicProfileTab === 'highlights') {
+  if (activeTab === 'highlights') {
     tabHtml = sharedHighlights.length
       ? `<div class="saved-grid">${sharedHighlights.map(renderPublicHighlightCardHtml).join('')}</div>`
       : `<p class="saved-empty">No shared highlights yet.</p>`;
-  } else if (publicProfileTab === 'following') {
+  } else if (activeTab === 'following') {
     tabHtml = followedBlogs.length
       ? `<div class="browse-list">${followedBlogs
           .map((blog) => {
@@ -12018,7 +12163,10 @@ function renderPublicProfileBodyHtml(data) {
         (displayName.trim()[0] || '?').toUpperCase()
       )}</span>
       <div class="profile-meta">
-        <span class="profile-kicker">Reader profile</span>
+        <div class="profile-kicker-row">
+          <span class="profile-kicker">Reader profile</span>
+          ${profile.isSelf ? '<span class="profile-owner-badge">Owner preview</span>' : ''}
+        </div>
         <h1 id="public-profile-title" class="profile-name" dir="auto">${esc(displayName)}</h1>
         <p class="profile-handle">@${esc(username)}${joined ? ` · Joined ${esc(joined)}` : ''}</p>
         ${
@@ -12057,26 +12205,31 @@ function renderPublicProfileBodyHtml(data) {
                 </button>`
           }
         </div>
+        ${
+          profile.isSelf
+            ? `<p class="profile-visibility-note">Owner preview includes your private shelves and details. Other readers only see what you enable in Edit profile.</p>`
+            : ''
+        }
         <div class="profile-stats" aria-label="Reader stats">
           <div class="profile-stat"><strong>${savedCount}</strong><span>shared saved</span></div>
           <div class="profile-stat"><strong>${highlightCount}</strong><span>highlights</span></div>
-          <div class="profile-stat"><strong>${followingCount}</strong><span>blogs followed</span></div>
+          ${
+            followingVisible
+              ? `<div class="profile-stat"><strong>${followingCount}</strong><span>blogs followed</span></div>`
+              : ''
+          }
         </div>
       </div>
     </header>
     <div class="profile-tabs" role="group" aria-label="Reader shelves">
-      ${[
-        ['saved', 'Shared shelf', savedCount],
-        ['highlights', 'Highlights', highlightCount],
-        ['following', 'Following', followingCount]
-      ]
+      ${availableTabs
         .map(
           ([id, label, count]) => `<button
             type="button"
             class="profile-tab-btn"
             data-action="set-public-profile-tab"
             data-value="${id}"
-            aria-pressed="${publicProfileTab === id ? 'true' : 'false'}"
+            aria-pressed="${activeTab === id ? 'true' : 'false'}"
           >
             <span>${esc(label)}</span>
             <span class="profile-tab-count">${count}</span>
@@ -12101,7 +12254,7 @@ function renderPublicProfilePageHtml() {
           : 'Check your connection and try again.'
       }</p>
       ${
-        publicProfileErrorStatus && publicProfileErrorStatus !== 404
+        publicProfileErrorStatus !== 404
           ? `<button type="button" class="btn-secondary" data-action="retry-public-profile" data-username="${esc(
               username
             )}">Try again</button>`
@@ -12159,12 +12312,80 @@ function bindExplorationSlider() {
   });
 }
 
+function captureDirtySheetFields() {
+  const fields = [];
+  sheetMount.querySelectorAll('input[id], textarea[id]').forEach((el) => {
+    if (el instanceof HTMLInputElement) {
+      if (el.type === 'checkbox' || el.type === 'radio') {
+        if (el.checked !== el.defaultChecked) fields.push({ id: el.id, checked: el.checked });
+      } else if (el.type !== 'file' && el.value !== el.defaultValue) {
+        fields.push({ id: el.id, value: el.value });
+      }
+    } else if (el instanceof HTMLTextAreaElement) {
+      if (el.value !== el.defaultValue) fields.push({ id: el.id, value: el.value });
+    }
+  });
+  return fields;
+}
+
+function restoreDirtySheetFields(fields) {
+  if (!Array.isArray(fields) || fields.length === 0) return false;
+  let restored = false;
+  for (const entry of fields) {
+    const el = document.getElementById(entry.id);
+    if (el instanceof HTMLInputElement) {
+      if ('checked' in entry) el.checked = Boolean(entry.checked);
+      else if (!el.disabled) el.value = entry.value;
+      restored = true;
+    } else if (el instanceof HTMLTextAreaElement) {
+      el.value = entry.value;
+      restored = true;
+    }
+  }
+  return restored;
+}
+
+function isProfileFormEditing() {
+  return Boolean(
+    profileOpen && profileEditing && sheetMount.querySelector('form[data-account-form="profile"]')
+  );
+}
+
+function patchProfileResultsAndCounts() {
+  patchProfileResults();
+  const counts = profileTabCounts();
+  sheetMount.querySelectorAll('.profile-tab-btn[data-action="set-profile-tab"]').forEach((btn) => {
+    const id = btn.getAttribute('data-value');
+    const countEl = btn.querySelector('.profile-tab-count');
+    if (countEl && id in counts) countEl.textContent = String(counts[id] || 0);
+  });
+}
+
+function renderSheetForShelfRefresh({ profile = false, saved = false } = {}) {
+  if (profile) {
+    if (isProfileFormEditing()) {
+      patchProfileResultsAndCounts();
+      return;
+    }
+    if (profileOpen) {
+      renderSheet();
+      return;
+    }
+  }
+  if (saved && savedShelfOpen) renderSheet();
+}
+
 function renderSheet() {
   syncDocumentTitle();
   const focusDesc = captureFocusDescriptor();
   const tuneUiState = isTuneSurfaceOpen() ? captureTuneUiState() : null;
+  const dirtyFields = skipDirtyFieldRestoreOnce ? [] : captureDirtySheetFields();
+  skipDirtyFieldRestoreOnce = false;
   renderSheetInner();
   bindExplorationSlider();
+  if (dirtyFields.length > 0 && restoreDirtySheetFields(dirtyFields)) {
+    updateProfileEditPreview();
+  }
   if (tuneUiState) {
     restoreTuneUiState(tuneUiState);
     patchBackfillStatuses();
@@ -12445,6 +12666,7 @@ function renderSheetInner() {
               ${renderSavedResultsHtml()}
             </div>
           </div>
+          ${renderMobileBottomTabsHtml('saved')}
         </section>
       </div>
     `;
@@ -12549,7 +12771,8 @@ window.addEventListener('popstate', async (event) => {
       const remainingLayer = layerForOpenModal();
       if (remainingLayer) {
         try {
-          history.pushState({ riffleLayer: remainingLayer }, '', location.href);
+          const nextUrl = canonicalUrlForHistoryLayer(remainingLayer) || location.href;
+          history.pushState({ riffleLayer: remainingLayer }, '', nextUrl);
         } catch {}
       }
     }
@@ -12779,9 +13002,21 @@ async function handleCreateUser(trigger) {
     if (passwordInput instanceof HTMLInputElement) passwordInput.value = '';
     setAccountAdminMessage(`Created account ${res?.user?.username || username}.`, 'status');
     await refreshTuneUsers();
+    requestAnimationFrame(() => {
+      const nextFocus =
+        document.getElementById('create-user-submit-btn') ||
+        document.getElementById('auth-admin-status');
+      if (nextFocus instanceof HTMLElement) {
+        if (!nextFocus.hasAttribute('tabindex') && nextFocus.id === 'auth-admin-status') {
+          nextFocus.setAttribute('tabindex', '-1');
+        }
+        nextFocus.focus({ preventScroll: true });
+      }
+    });
   } catch (err) {
     setAccountAdminMessage(err?.payload?.error || 'Could not create account.', 'alert');
     if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
+    if (trigger instanceof HTMLElement) trigger.focus({ preventScroll: true });
   }
 }
 
@@ -12893,7 +13128,8 @@ appEl.addEventListener('click', async (e) => {
       persistTastePatch({ onboardingComplete: true });
       heroEnteredAt = performance.now();
       renderOnboarding();
-      await loadActiveDeck();
+      await installRouteRestoreAfterBoot();
+      if (!scopedBlogId) await loadActiveDeck();
       break;
     }
     case 'finish-following-setup': {
@@ -13554,7 +13790,7 @@ appEl.addEventListener('click', async (e) => {
         if (readerNoteEditingId === highlightId) readerNoteEditingId = null;
         savedHighlights = savedHighlights.filter((item) => item.id !== highlightId);
         readerHighlights = readerHighlights.filter((item) => item.id !== highlightId);
-        if (profileOpen) renderSheet();
+        if (profileOpen) renderSheetForShelfRefresh({ profile: true });
         else if (savedShelfOpen) patchSavedResultsAndCount();
         if (readerState) {
           patchReaderHighlights();
@@ -13668,14 +13904,6 @@ appEl.addEventListener('click', async (e) => {
       renderStream();
       break;
     }
-    case 'toggle-large-reader-text': {
-      const next = state.readerPrefs.fontSize === 'lg' ? 'md' : 'lg';
-      persistTastePatch({ readerPrefs: { ...state.readerPrefs, fontSize: next } });
-      if (aaPopoverOpen) patchAaPopoverInPlace();
-      if (isTuneSurfaceOpen()) renderSheet();
-      renderStream();
-      break;
-    }
     case 'toggle-reduce-motion': {
       const next = !state.readerPrefs.reduceMotion;
       persistTastePatch({ readerPrefs: { ...state.readerPrefs, reduceMotion: next } });
@@ -13703,6 +13931,27 @@ appEl.addEventListener('click', async (e) => {
     case 'share-profile':
       await handleShareProfile();
       break;
+    case 'copy-profile-share-url': {
+      const user = authState.user || {};
+      const url =
+        profileShareUrl || `${location.origin}/u/${encodeURIComponent(String(user.username || ''))}`;
+      const ok = await copyTextToClipboard(url);
+      if (ok) {
+        profileShareUrl = '';
+        renderSheet();
+        const shareBtn = sheetMount.querySelector('[data-action="share-profile"]');
+        if (shareBtn instanceof HTMLElement) shareBtn.focus({ preventScroll: true });
+        showToast('Profile link copied');
+      } else {
+        const input = document.getElementById('profile-share-url');
+        if (input instanceof HTMLInputElement) {
+          input.focus({ preventScroll: true });
+          input.select();
+        }
+        showToast('Could not copy — select the link to copy');
+      }
+      break;
+    }
     case 'view-public-profile': {
       const user = authState.user || {};
       if (!user.username) break;
@@ -13742,15 +13991,15 @@ appEl.addEventListener('click', async (e) => {
           leaveDiscoverySubroute();
           break;
         }
-        if (profileOpen) {
-          closeProfileState();
-          openBrowseHub({ replaceHistory: true });
-          break;
-        }
-        openBrowseHub();
+        openBrowseHub({ replaceHistory: profileOpen || savedShelfOpen });
         break;
       }
       if (target === 'saved') {
+        if (savedShelfOpen && savedView === 'articles') {
+          const body = sheetMount.querySelector('.saved-page-body');
+          if (body) body.scrollTo({ top: 0, behavior: scrollBehavior() });
+          break;
+        }
         openSavedPage('articles');
         break;
       }
@@ -14000,6 +14249,13 @@ appEl.addEventListener('click', async (e) => {
         discoverCandidates = [];
         discoverCandidateIndex = 0;
         discoverSiteUrl = '';
+        if (urlInput instanceof HTMLInputElement) urlInput.value = '';
+        if (titleInput instanceof HTMLInputElement) titleInput.value = '';
+        sheetMount
+          .querySelectorAll('input[name="add-feed-topic"]')
+          .forEach((input) => {
+            if (input instanceof HTMLInputElement) input.checked = false;
+          });
         patchDiscoverCandidates();
         showToast(`Added ${res?.feed?.title || 'feed'}`);
         await refreshTuneFeeds();
@@ -14107,6 +14363,12 @@ toastRegion.addEventListener('click', (e) => {
   }
 });
 
+sheetMount.addEventListener('focusin', (e) => {
+  if (e.target instanceof HTMLInputElement && e.target.id === 'profile-share-url') {
+    e.target.select();
+  }
+});
+
 sheetMount.addEventListener('input', (e) => {
   const target = e.target;
   if (!(target instanceof HTMLInputElement) && !(target instanceof HTMLTextAreaElement)) return;
@@ -14145,11 +14407,21 @@ sheetMount.addEventListener('input', (e) => {
 
 sheetMount.addEventListener('change', (e) => {
   if (e.target instanceof HTMLSelectElement && e.target.id === 'tune-admin-backfill-feed') {
+    const feedId = e.target.value;
     patchBackfillStatuses();
+    if (feedId) {
+      backfillTrackedFeedIds.add(feedId);
+      refreshBackfillRuns([feedId]).catch(() => {});
+    }
   }
   if (
     e.target instanceof HTMLInputElement &&
-    ['profile-public', 'profile-show-saved', 'profile-show-highlights'].includes(e.target.id)
+    [
+      'profile-public',
+      'profile-show-saved',
+      'profile-show-highlights',
+      'profile-show-following'
+    ].includes(e.target.id)
   ) {
     updateProfileEditPreview();
   }

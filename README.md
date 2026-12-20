@@ -28,9 +28,9 @@ Traditional RSS readers treat blogs like email: folders on the left, bold unread
 - **114 curated independent feeds across 12 topics** in `backend/seed_feeds.json`, with a curated blogroll graph and a **Browse all blogs** directory with topic filters, search, and inline Follow/Read latest actions.
 - **Hero Card + Carousel + Full Reader** reading loop in the Amber Tide glass-card design, with reserved cover-image space when an article has one, a visible Read action, responsive deep-dive highlight trailers, and per-device pagination.
 - **Publication-style blog profiles** with cover masthead, bio/topics, Follow/Read latest/Visit site/Mute actions, latest posts, related blogs, and clickable blog identity across cards, scoped headers, and reader bylines.
-- **Reader profiles & social layer:** editable display name/bio/website, opt-in public reader profiles (`/u/:username`), shared saved shelf/highlights with privacy toggles, followed-blog lists (visible feeds only), and reader-to-reader follow actions without follower counts.
-- **Discovery hub, curated packs & daily deck:** static `backend/seed_packs.json` packs with pack-follow/OPML, an algorithmic daily story/pick of day, and a deterministic per-user daily discovery deck with topic filters and private undoable dismissals.
-- **Tune drawer & Settings:** Familiar ↔ Surprise me exploration dial, article length, topic selection, followed/muted blogs, theme (Archival Paper / Espresso), reader preferences (font, size, card metadata, reduced motion), feed health/status, imported feeds with pause/remove/backfill progress, OPML import/export, and account settings (profile fields, public-profile toggles, password, admin account creation/management, export).
+- **Reader profiles & social layer:** editable display name/bio/website, opt-in public reader profiles (`/u/:username`), shared saved shelf/highlights, followed-blog lists (visible feeds only) with privacy toggles, one-click Share profile that shares only the profile card until shelves are enabled, owner-preview labeling, persistent share-link fallback, and reader-to-reader follow actions without follower counts.
+- **Discovery hub, curated packs & daily deck:** static `backend/seed_packs.json` packs with pack-follow/OPML, an algorithmic daily story/pick of day, and a deterministic per-user daily discovery deck with topic filters and private undoable dismissals; mobile Hub navigation tabs are shared across Profile, Browse (including packs/deck), and Saved.
+- **Tune drawer & Settings:** Familiar ↔ Surprise me exploration dial, article length, topic selection, followed/muted blogs, theme (Archival Paper / Espresso), reader preferences (font, Small/Medium/Large text size, card metadata, reduced motion), feed health/status, imported feeds with pause/remove/backfill progress, admin catalog backfill status, OPML import/export, and account settings (profile fields, public-profile/shared-shelf/highlights/following toggles, password, admin account creation/management, export).
 - **Saved shelf + private History:** Saved, Highlights, Liked, Continue (device-local reading positions), and History tabs with search, removal Undo for highlights/saves, and clear-history.
 - **Search (Ctrl/⌘K)** across cached articles and blogs with article/blog pagination, result deduplication, offline fallback, and restoration after closing a reader; plus **Like, Save, Follow, Mute, Less like this** actions with Undo.
 - **Header Account menu & accounts/sessions:** first-run admin setup (optional `RIFFLE_SETUP_TOKEN`, with setup-token field in the setup screen), admin account management, per-user change-password, HttpOnly session cookies, and layered login/password rate limits.
@@ -97,7 +97,7 @@ docker compose exec -T -u riffle riffle python -c "import sqlite3; src=sqlite3.c
 
 The example compose file uses a host bind mount (`./data:/data`), so the backup file appears at `./data/riffle-backup.db` on the host and survives `docker compose down` (do not use `-v` unless you intend to remove it). Startup chowns the data directory for UID/GID 1000, which can take a moment on large data directories. To restore: stop the service, replace `data/riffle.db` with the backup, delete stale `data/riffle.db-wal` and `data/riffle.db-shm` files, then start the service again.
 
-Per-user data (profile, taste, saved rows/snapshots, highlights, reading history, and imported feed metadata) can be downloaded as JSON from the **Account menu → Export my data** (or **Tune → Account → Export my data**) or `GET /api/export` while signed in.
+Per-user data (profile, taste, saved rows/snapshots, highlights, reading history, and imported feed metadata) can be downloaded as JSON from the **Account menu → Download backup** (or **Settings → Data & Privacy → Download backup**) or `GET /api/export` while signed in.
 
 ### Opt-in Sitemap Backfill
 
@@ -112,6 +112,7 @@ find web -name "*.js" -print0 | xargs -0 -n1 node --check
 node tests/test_frontend_queue.mjs
 node tests/test_frontend_paginator.mjs
 node tests/test_frontend_pwa.mjs
+node tests/test_frontend_amber.mjs
 ```
 
 ---

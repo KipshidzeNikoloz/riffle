@@ -281,6 +281,48 @@ When a writer hooks you, you shouldn't have to leave the app and hunt through th
 
 ---
 
+---
+
+## Amber Tide Surfaces (Settings, Profile, Social, Discovery & Reader Prefs)
+
+### Settings (`/settings`)
+Full-screen settings page with a section nav (`Account`, `Reading & Stream`, `Feeds & Blogs`, `Appearance`, `Data & Privacy`, `About`) and a context rail:
+- **Account:** shared profile form (`displayName`, `bio`, `website`, `publicProfile`, `showSaved`, `showHighlights`, `showFollowing`) plus live preview, session/password controls, and admin account management.
+- **Reading & Stream:** Familiar ↔ Surprise me exploration dial, article length preference, reader font, **Small / Medium / Large** reader text size, card metadata and reduce-motion switches, active topic chips.
+- **Feeds & Blogs:** add feed by URL / find feed, imported feed health with pause, remove and backfill progress, followed/muted blogs, admin catalog backfill (selecting a catalog feed loads its latest run and disables the button while queued/running).
+- **Appearance:** Archival Paper / Espresso theme cards with preview.
+- **Data & Privacy:** OPML/JSON export, public-profile privacy summary, backup controls.
+- Background feed/user/status refreshes must not wipe unsaved inputs: dirty fields are captured/restored across re-renders while preserving keyboard focus.
+- On mobile, the Back to stream button keeps an accessible name even when its visual label collapses to an icon.
+
+### Profile, Public Profile & Social (`/profile`, `/u/:username`)
+- `/profile` shows the owner's profile header, Edit profile panel, shelf tabs (Articles, Highlights, Liked, Continue & History), profile search/filter, and a rail with continue reading, taste/rhythm, and followed blogs.
+- **Share profile** from `/profile` is one-click: enabling visibility shares only the profile card (`publicProfile: true` with saved shelf, highlights, and following off until explicitly enabled in Edit profile). The toast explains that shelves/following remain private. If clipboard copy fails (e.g. insecure HTTP), a persistent selectable share URL with a Copy link button stays visible until copied or the profile closes.
+- **Edit profile** exposes explicit toggles for Public profile, Show saved shelf, Show highlights & notes, and Show followed blogs; the live preview mirrors all four visibility choices.
+- **View public profile** is hidden while the profile is private. Opening your own `/u/:username` shows an **Owner preview** badge and note because the self API includes private shelves/details.
+- Public profiles show the Shared shelf, Highlights, and (only when allowed and non-empty) Following tab with no follower counts. Missing/private profiles return 404 with no retry; offline or server failures show Try again.
+- Background shelf refreshes patch result containers/counts instead of wiping an open Edit profile form.
+
+### Discovery Hub, Packs & Daily Deck (`/browse`, `/browse/packs/:id`, `/browse/deck`)
+- **Discover hub:** searchable blog directory with topic chips, curated pack cards, an algorithmic daily story card, Pick of the day, starter library, and Readers on this server. No follower counts.
+- **Pack detail:** pack theme, feed list with Follow pack (union follows / clears mutes) and OPML export.
+- **Discovery deck:** one blog suggestion at a time with progress, topic/new/independent controls (persisted locally), Follow and Dismiss with Undo, keyboard shortcuts (`F` follow, `N` dismiss, `Enter` open blog), and a queue preview. Dismissals are private and undoable.
+- Profile, Browse (including pack/deck subroutes), and Saved surfaces share mobile **Hub navigation** bottom tabs (Feed, Browse, Saved, Profile) with an accurate "Hub navigation" label; the Account menu also exposes Profile on mobile.
+
+### Stream Health & Why This Post
+- The For You rail's **Stream Health** card reads live `/api/status` plus the local deck count (never the server's stale cached article count) and offers Refresh now.
+- Each stream card shows a compact **why this post** note (`reasonLabel`, e.g. topic/follow/exploration reason) and topic chips on mobile; no article-format/category badges are shown.
+
+### Reader preferences
+`readerPrefs` persist locally and server-side via `PUT /api/taste` and apply to both card pagination and the Full Reader:
+- `fontFamily`: `serif` | `sans` | `mono`
+- `fontSize`: `sm` | `md` | `lg` (Small / Medium / Large; same three-way control in Settings and the reader Aa popover)
+- `showCardMeta`: boolean (hero meta chips)
+- `reduceMotion`: boolean (root `data-reduce-motion`, respects OS preference)
+- Reader Aa popover and More menu/lightbox stay above the reader layer; browser Back closes the top reader submodal and restores the canonical `/articles/:id` layer.
+
+---
+
 ## Visual System, Color & Accessibility
 
 ### Color Palette (Calm, High-Contrast, Zero Pure `#000`)
