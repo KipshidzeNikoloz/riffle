@@ -236,6 +236,9 @@ export interface ReaderProfile {
 
 // user_follows (follower_id, followed_id, created_at): simple reader-to-reader
 // follow graph with no follower counts/badges exposed by the API.
+// GET /api/readers/following returns the signed-in user's followed readers as
+// {username, displayName, bio, createdAt}. Followed readers stay listed with
+// those minimal fields even if their profile is later made private.
 // discovery_dismissals (user_id, feed_id, dismissed_at): private, undoable
 // daily discovery deck exclusions.
 // Curated packs are static data in backend/seed_packs.json (id, title,
@@ -334,9 +337,9 @@ Because there is no multi-tenant commercial bloat, the server API stays tiny and
 | `PUT /api/taste` | Update Tune Drawer dials, topics, followed/muted feeds, and reader prefs (`fontFamily`, `fontSize`, `showCardMeta`, `reduceMotion`); current taste is returned by `/api/bootstrap`. |
 | `GET /api/saved`, `GET /api/liked`, `GET/POST/PATCH/DELETE /api/highlights` | Saved shelf rows/snapshots (fallback includes feed/body data), liked shelf, and highlights with notes/block anchors. |
 | `PATCH /api/auth/profile` | Update the signed-in reader's `displayName`, `bio`, `website`, `publicProfile`, `showSaved`, `showHighlights`, and `showFollowing`; returns `{user}` without credential fields. |
-| `GET /api/readers`, `GET /api/readers/:username`, `POST/DELETE /api/readers/:username/follow` | Public reader directory, opt-in public profile (shared saved shelf with snapshot fallback, shared highlights, followed visible blogs; self can always view own profile), and reader-to-reader follow toggle. Private profiles return 404 to others. |
-| `GET /api/packs`, `GET /api/packs/:id`, `POST /api/packs/:id/follow`, `GET /api/packs/:id/opml` | Static curated pack listing/detail (visible feeds only), atomic pack-follow taste update (union follows, clear mutes), and portable OPML export for a pack. |
-| `GET /api/discovery`, `GET /api/discovery/deck`, `POST /api/discovery/deck/dismiss`, `DELETE /api/discovery/deck/dismiss/:feedId` | Algorithmic discovery hub (daily pack story from selected-topic overlap, pick of day, pack summaries), deterministic per-user daily discovery deck (`includeNew`, `boostIndependent`, `topicsOnly`; excludes followed/muted/dismissed feeds; no `readerHtml`, no follower counts), and private undoable dismissals. |
+| `GET /api/readers`, `GET /api/readers/following`, `GET /api/readers/:username`, `POST/DELETE /api/readers/:username/follow` | Public reader directory, authenticated list of readers the current user follows (minimal `username`/`displayName`/`bio`/`createdAt`; no counts; followed private readers stay listed with only those fields), opt-in public profile (shared saved shelf with snapshot fallback, shared highlights, followed visible blogs; self can always view own profile), and reader-to-reader follow toggle. Private profiles return 404 to others. |
+| `GET /api/packs`, `GET /api/packs/:id`, `POST /api/packs/:id/follow`, `GET /api/packs/:id/opml` | Static curated pack listing/detail (visible feeds only; each detail article summary includes its `feedId` in pack feed order so readers can map articles to feeds without per-feed requests), atomic pack-follow taste update (union follows, clear mutes), and portable OPML export for a pack. |
+| `GET /api/discovery`, `GET /api/discovery/deck`, `POST /api/discovery/deck/dismiss`, `DELETE /api/discovery/deck/dismiss/:feedId` | Algorithmic discovery hub (daily pack story from selected-topic overlap, pick of day, pack summaries), deterministic per-user daily discovery deck (`includeNew`, `boostIndependent`, `topicsOnly`; excludes followed/muted/dismissed feeds; no `readerHtml`, no follower counts), and private undoable dismissals. `boostIndependent=1` boosts only feeds in the `small-web-selfhost` curated pack, and `0` disables the boost; feeds without topic metadata are treated as neutral ranking candidates rather than wildcards. |
 | `GET/DELETE /api/history` | Recent per-user viewing/opening history and clear (also resets seen-for-recommendations state). |
 | `GET /api/export` | Per-user JSON data export (taste, saved, highlights, reading history, imported feeds). |
 | `POST /api/opml/import` & `GET /api/opml/export` | Import/export OPML subscriptions and blogrolls. |
@@ -344,6 +347,6 @@ Because there is no multi-tenant commercial bloat, the server API stays tiny and
 | `GET /api/image` | SSRF-safe image proxy with magic-byte validation (including AVIF `mif1`/`msf1`), HTTPS→HTTP redirect downgrade blocking, wall-clock fetch deadlines, bounded concurrency, and private cache. |
 | `/api/auth/*`, `GET/POST/DELETE /api/users*` | Login/setup/logout/password rotation, profile updates (`PATCH /api/auth/profile`), and admin account management; `/api/auth/status` reports `needsSetup` and `setupTokenRequired`. Setup attempts are IP rate-limited, passwords over 128 characters are rejected before `scrypt`, and session cookies get `Secure` when HTTPS is detected (including trusted `X-Forwarded-Proto`). |
 
-API JSON responses are served with `Cache-Control: no-store` and `X-Frame-Options: DENY`; proxied media/icons opt into `private, max-age=86400` caching instead.
+API JSON responses are served with `Cache-Control: no-store` and `X-Frame-Options: DENY`; proxied media/icons opt into `private, max-age=86400` caching instead. Blocking SQLite work in request handlers runs in worker threads; WAL mode is initialized once per `Database` instance (connection-scoped `busy_timeout`, `synchronous=NORMAL`, and `foreign_keys=ON` are applied per connection). `sync_runs` history is bounded by `RIFFLE_SYNC_RUN_RETENTION` (default `200`). Optional `RIFFLE_ARTICLE_RETENTION_DAYS` pruning is disabled by default (`0`) and never deletes articles referenced by saved items, highlights, reading history, liked ids, or legacy saved snapshots.
 
 SPA deep links `/articles/:id`, `/feeds/:id`, `/saved/*`, `/profile`, `/settings`, `/browse`, `/browse/packs/:id`, `/browse/deck`, and `/u/:username` all serve `index.html`; new social/pack/discovery API routes inherit the session-cookie authentication and same-origin/JSON CSRF guards under `/api/*`.

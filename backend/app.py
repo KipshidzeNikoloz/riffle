@@ -129,12 +129,6 @@ def _normalize_origin(raw: str) -> str | None:
     return f"{parsed.scheme.lower()}://{parsed.netloc.lower()}"
 
 
-def _first_header_value(raw: str | None) -> str:
-    if not raw:
-        return ""
-    return raw.split(",", 1)[0].strip()
-
-
 def _last_header_value(raw: str | None) -> str:
     if not raw:
         return ""
@@ -702,6 +696,7 @@ async def _periodic_sync_loop(app: Starlette, interval_seconds: int = 1800) -> N
             if database is not None:
                 database.cleanup_expired_sessions()
                 database.cleanup_auth_attempts()
+                await asyncio.to_thread(database.prune_old_articles)
         except Exception:
             logger.exception("Periodic cleanup failed")
         try:
@@ -721,6 +716,10 @@ async def lifespan(app: Starlette):
     database.recover_interrupted_backfill_runs()
     database.cleanup_expired_sessions()
     database.cleanup_auth_attempts()
+    try:
+        await asyncio.to_thread(database.prune_old_articles)
+    except Exception:
+        logger.exception("Article retention cleanup failed")
     sync_mgr = worker.SyncManager(database)
     app.state.db = database
     app.state.sync_manager = sync_mgr
@@ -1062,45 +1061,46 @@ async def api_auth_profile(request: Request) -> JSONResponse:
 
 async def api_bootstrap(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
-    sync_mgr: worker.SyncManager = request.app.state.sync_manager
     user_id = int(request.state.user["id"])
-    taste = _merged_taste(database, user_id)
-    feeds = database.get_feeds(user_id=user_id)
-    taste = _sanitize_taste_feed_ids(taste, feeds)
-    article_count = database.count_articles(user_id=user_id)
-    article_feed_ids = database.get_feed_ids_with_articles(user_id=user_id)
-    ordered_feeds = sorted(feeds, key=lambda f: f["id"] not in article_feed_ids)
-    selected_topics = {
-        t for t in (taste.get("selectedTopics") or []) if isinstance(t, str) and t
-    }
-    muted_ids = {
-        fid for fid in (taste.get("mutedFeedIds") or []) if isinstance(fid, str) and fid
-    }
-    eligible_feeds = [f for f in ordered_feeds if f["id"] not in muted_ids]
-    feed_order = {f["id"]: idx for idx, f in enumerate(ordered_feeds)}
-    starter_feeds = sorted(
-        eligible_feeds,
-        key=lambda f: (
-            -len(set(f.get("topics") or []) & selected_topics),
-            -float(f.get("qualityScore") or 0),
-            feed_order.get(f["id"], 9999),
-        ),
-    )[:8]
-    starter_blogs = [
-        {
-            "id": f["id"],
-            "title": f["title"],
-            "domain": f["domain"],
-            "bio": f.get("bio", ""),
-            "topics": f.get("topics", []),
-            "accentLight": f.get("accentLight", "#A33E1E"),
-            "accentDark": f.get("accentDark", "#E2835F"),
+    topics = request.app.state.topics
+
+    def _load() -> dict[str, Any]:
+        taste = _merged_taste(database, user_id)
+        feeds = database.get_feeds(user_id=user_id)
+        taste = _sanitize_taste_feed_ids(taste, feeds)
+        article_count = database.count_articles(user_id=user_id)
+        article_feed_ids = database.get_feed_ids_with_articles(user_id=user_id)
+        ordered_feeds = sorted(feeds, key=lambda f: f["id"] not in article_feed_ids)
+        selected_topics = {
+            t for t in (taste.get("selectedTopics") or []) if isinstance(t, str) and t
         }
-        for f in starter_feeds
-    ]
-    return JSONResponse(
-        {
-            "topics": request.app.state.topics,
+        muted_ids = {
+            fid for fid in (taste.get("mutedFeedIds") or []) if isinstance(fid, str) and fid
+        }
+        eligible_feeds = [f for f in ordered_feeds if f["id"] not in muted_ids]
+        feed_order = {f["id"]: idx for idx, f in enumerate(ordered_feeds)}
+        starter_feeds = sorted(
+            eligible_feeds,
+            key=lambda f: (
+                -len(set(f.get("topics") or []) & selected_topics),
+                -float(f.get("qualityScore") or 0),
+                feed_order.get(f["id"], 9999),
+            ),
+        )[:8]
+        starter_blogs = [
+            {
+                "id": f["id"],
+                "title": f["title"],
+                "domain": f["domain"],
+                "bio": f.get("bio", ""),
+                "topics": f.get("topics", []),
+                "accentLight": f.get("accentLight", "#A33E1E"),
+                "accentDark": f.get("accentDark", "#E2835F"),
+            }
+            for f in starter_feeds
+        ]
+        return {
+            "topics": topics,
             "taste": taste,
             "syncStatus": _scoped_sync_status(request),
             "stats": {
@@ -1110,79 +1110,92 @@ async def api_bootstrap(request: Request) -> JSONResponse:
             },
             "starterBlogs": starter_blogs,
         }
-    )
 
+    payload = await asyncio.to_thread(_load)
+    return JSONResponse(payload)
 
 async def api_deck(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
-    sync_mgr: worker.SyncManager = request.app.state.sync_manager
     mode = request.query_params.get("mode", "for-you")
     blog_id = request.query_params.get("blogId") or None
     try:
         limit = max(1, min(60, int(request.query_params.get("limit", "24"))))
     except ValueError:
         limit = 24
-
     user_id = int(request.state.user["id"])
-    taste = _merged_taste(database, user_id)
-    feeds = database.get_feeds(user_id=user_id)
-    taste = _sanitize_taste_feed_ids(taste, feeds)
+
+    cursor: tuple[str, str] | None = None
     if mode == "blog":
         try:
             cursor = _decode_archive_cursor(request.query_params.get("cursor"))
         except ValueError:
             return JSONResponse({"error": "Invalid cursor"}, status_code=400)
-        if blog_id:
-            rows = database.get_articles_by_feed_page(
-                blog_id,
-                limit=limit + 1,
-                before_published_at=cursor[0] if cursor else None,
-                before_id=cursor[1] if cursor else None,
-                user_id=user_id,
+
+    def _load() -> dict[str, Any]:
+        taste = _merged_taste(database, user_id)
+        feeds = database.get_feeds(user_id=user_id)
+        taste = _sanitize_taste_feed_ids(taste, feeds)
+        if mode == "blog":
+            if blog_id:
+                rows = database.get_articles_by_feed_page(
+                    blog_id,
+                    limit=limit + 1,
+                    before_published_at=cursor[0] if cursor else None,
+                    before_id=cursor[1] if cursor else None,
+                    user_id=user_id,
+                    include_reader_html=False,
+                )
+            else:
+                rows = []
+            has_more = len(rows) > limit
+            page = rows[:limit]
+            result = ranking.compose_deck("blog", taste, page, feeds, blog_id=blog_id, limit=limit)
+            result["nextCursor"] = _encode_archive_cursor(page[-1]) if has_more and page else None
+            result["syncStatus"] = _scoped_sync_status(request)
+            return result
+        if mode == "following":
+            visible_feed_ids = {f["id"] for f in feeds}
+            followed_ids = [
+                fid for fid in (taste.get("followedFeedIds") or [])
+                if isinstance(fid, str) and fid and fid in visible_feed_ids
+            ]
+            articles = (
+                database.get_articles_by_feeds(
+                    followed_ids, 400, user_id=user_id, include_reader_html=False
+                )
+                if followed_ids
+                else database.get_articles(
+                    limit=400, user_id=user_id, include_reader_html=False
+                )
             )
         else:
-            rows = []
-        has_more = len(rows) > limit
-        page = rows[:limit]
-        result = ranking.compose_deck("blog", taste, page, feeds, blog_id=blog_id, limit=limit)
-        result["nextCursor"] = _encode_archive_cursor(page[-1]) if has_more and page else None
+            muted_ids = [
+                fid for fid in (taste.get("mutedFeedIds") or [])
+                if isinstance(fid, str) and fid
+            ]
+            seen_ids: list[str] = []
+            for entry in taste.get("seenArticleIds") or []:
+                if isinstance(entry, str) and entry:
+                    seen_ids.append(entry)
+                elif isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"]:
+                    seen_ids.append(entry["id"])
+            articles = database.get_for_you_candidates(
+                muted_feed_ids=muted_ids,
+                seen_article_ids=seen_ids,
+                limit=400,
+                user_id=user_id,
+            )
+            if not articles:
+                # Graceful fallback so an exhausted unseen pool still recycles seen cards.
+                articles = database.get_articles(
+                    limit=400, user_id=user_id, include_reader_html=False
+                )
+        result = ranking.compose_deck(mode, taste, articles, feeds, blog_id=blog_id, limit=limit)
         result["syncStatus"] = _scoped_sync_status(request)
-        return JSONResponse(_decorate_deck_items(result))
-    if mode == "following":
-        visible_feed_ids = {f["id"] for f in feeds}
-        followed_ids = [
-            fid for fid in (taste.get("followedFeedIds") or [])
-            if isinstance(fid, str) and fid and fid in visible_feed_ids
-        ]
-        articles = (
-            database.get_articles_by_feeds(followed_ids, 400, user_id=user_id)
-            if followed_ids
-            else database.get_articles(limit=400, user_id=user_id)
-        )
-    else:
-        muted_ids = [
-            fid for fid in (taste.get("mutedFeedIds") or [])
-            if isinstance(fid, str) and fid
-        ]
-        seen_ids: list[str] = []
-        for entry in taste.get("seenArticleIds") or []:
-            if isinstance(entry, str) and entry:
-                seen_ids.append(entry)
-            elif isinstance(entry, dict) and isinstance(entry.get("id"), str) and entry["id"]:
-                seen_ids.append(entry["id"])
-        articles = database.get_for_you_candidates(
-            muted_feed_ids=muted_ids,
-            seen_article_ids=seen_ids,
-            limit=400,
-            user_id=user_id,
-        )
-        if not articles:
-            # Graceful fallback so an exhausted unseen pool still recycles seen cards.
-            articles = database.get_articles(limit=400, user_id=user_id)
-    result = ranking.compose_deck(mode, taste, articles, feeds, blog_id=blog_id, limit=limit)
-    result["syncStatus"] = _scoped_sync_status(request)
-    return JSONResponse(_decorate_deck_items(result))
+        return result
 
+    result = await asyncio.to_thread(_load)
+    return JSONResponse(_decorate_deck_items(result))
 
 async def api_search(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
@@ -1196,41 +1209,42 @@ async def api_search(request: Request) -> JSONResponse:
         offset = max(0, min(500, int(request.query_params.get("offset", "0"))))
     except ValueError:
         offset = 0
-    fetched = database.search_articles(q, limit=limit + 1, offset=offset, user_id=user_id)
-    has_more = len(fetched) > limit
-    articles = fetched[:limit]
-    feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)} if articles else {}
-    summary_fields = (
-        "id",
-        "feedId",
-        "title",
-        "author",
-        "canonicalUrl",
-        "publishedAt",
-        "estimatedReadMinutes",
-        "isEvergreen",
-        "topics",
-        "heroArchetype",
-        "hookExcerpt",
-        "carouselMode",
-    )
-    results = []
-    for article in articles:
-        item = {field: article.get(field) for field in summary_fields}
-        if "heroImage" in article:
-            item["heroImage"] = article["heroImage"]
-        item["blog"] = feeds_by_id.get(article["feedId"])
-        results.append(_with_proxied_media(item))
-    return JSONResponse(
-        {
+
+    def _load() -> dict[str, Any]:
+        fetched = database.search_articles(q, limit=limit + 1, offset=offset, user_id=user_id)
+        has_more = len(fetched) > limit
+        articles = fetched[:limit]
+        feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)} if articles else {}
+        summary_fields = (
+            "id",
+            "feedId",
+            "title",
+            "author",
+            "canonicalUrl",
+            "publishedAt",
+            "estimatedReadMinutes",
+            "isEvergreen",
+            "topics",
+            "heroArchetype",
+            "hookExcerpt",
+            "carouselMode",
+        )
+        results = []
+        for article in articles:
+            item = {field: article.get(field) for field in summary_fields}
+            if "heroImage" in article:
+                item["heroImage"] = article["heroImage"]
+            item["blog"] = feeds_by_id.get(article["feedId"])
+            results.append(_with_proxied_media(item))
+        return {
             "query": q,
             "results": results,
             "limit": limit,
             "offset": offset,
             "hasMore": has_more,
         }
-    )
 
+    return JSONResponse(await asyncio.to_thread(_load))
 
 async def api_feeds(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
@@ -1244,14 +1258,13 @@ async def api_feeds(request: Request) -> JSONResponse:
         offset = max(0, int(request.query_params.get("offset", "0")))
     except ValueError:
         offset = 0
-    rows = database.search_feeds(
-        q, limit=limit + 1, user_id=user_id, offset=offset
+    rows = await asyncio.to_thread(
+        database.search_feeds, q, limit=limit + 1, user_id=user_id, offset=offset
     )
     has_more = len(rows) > limit
     return JSONResponse(
         {"query": q, "feeds": rows[:limit], "hasMore": has_more}
     )
-
 
 def _consume_rate_limit(
     app: Starlette, user_id: int, bucket: str, limit: int, window_seconds: float
@@ -1363,7 +1376,6 @@ async def api_feed_create(request: Request) -> JSONResponse:
 
     database.mutate_taste(user_id, add_imported)
     _start_sync_task(request.app)
-    sync_mgr: worker.SyncManager = request.app.state.sync_manager
     return JSONResponse({"feed": feed, "syncStatus": _scoped_sync_status(request)}, status_code=201)
 
 
@@ -1515,31 +1527,34 @@ async def api_feed_detail(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
     user_id = int(request.state.user["id"])
     feed_id = request.path_params.get("feed_id", "")
-    feed = database.get_feed(feed_id)
-    if not _feed_visible_to_user(feed, user_id):
-        return JSONResponse({"error": "Feed not found"}, status_code=404)
-    visible_feeds = database.get_feeds(user_id=user_id)
-    by_id = {f["id"]: f for f in visible_feeds}
-    related: list[dict[str, Any]] = []
-    seen = {feed["id"]}
-    for peer_id in feed.get("blogrollIds") or []:
-        if peer_id in by_id and peer_id not in seen:
-            seen.add(peer_id)
-            related.append(by_id[peer_id])
-    for other in visible_feeds:
-        if feed["id"] in (other.get("blogrollIds") or []) and other["id"] not in seen:
-            seen.add(other["id"])
-            related.append(other)
-    return JSONResponse({"feed": feed, "relatedBlogs": related[:6]})
 
+    def _load() -> dict[str, Any] | None:
+        feed = database.get_feed(feed_id)
+        if not _feed_visible_to_user(feed, user_id):
+            return None
+        visible_feeds = database.get_feeds(user_id=user_id)
+        by_id = {f["id"]: f for f in visible_feeds}
+        related: list[dict[str, Any]] = []
+        seen = {feed["id"]}
+        for peer_id in feed.get("blogrollIds") or []:
+            if peer_id in by_id and peer_id not in seen:
+                seen.add(peer_id)
+                related.append(by_id[peer_id])
+        for other in visible_feeds:
+            if feed["id"] in (other.get("blogrollIds") or []) and other["id"] not in seen:
+                seen.add(other["id"])
+                related.append(other)
+        return {"feed": feed, "relatedBlogs": related[:6]}
+
+    payload = await asyncio.to_thread(_load)
+    if payload is None:
+        return JSONResponse({"error": "Feed not found"}, status_code=404)
+    return JSONResponse(payload)
 
 async def api_feed_articles(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
     user_id = int(request.state.user["id"])
     feed_id = request.path_params.get("feed_id", "")
-    feed = database.get_feed(feed_id)
-    if not _feed_visible_to_user(feed, user_id):
-        return JSONResponse({"error": "Feed not found"}, status_code=404)
     try:
         limit = max(1, min(60, int(request.query_params.get("limit", "24"))))
     except ValueError:
@@ -1548,45 +1563,61 @@ async def api_feed_articles(request: Request) -> JSONResponse:
         cursor = _decode_archive_cursor(request.query_params.get("cursor"))
     except ValueError:
         return JSONResponse({"error": "Invalid cursor"}, status_code=400)
-    rows = database.get_articles_by_feed_page(
-        feed["id"],
-        limit=limit + 1,
-        before_published_at=cursor[0] if cursor else None,
-        before_id=cursor[1] if cursor else None,
-        user_id=user_id,
-    )
-    has_more = len(rows) > limit
-    page = rows[:limit]
-    items = [
-        _without_reader_html(
-            _with_proxied_media(
-                {
-                    **article,
-                    "blog": feed,
-                    "reasonLabel": f"Evergreen · {feed['title']}"
-                    if article.get("isEvergreen")
-                    else f"From {feed['title']}",
-                }
-            )
-        )
-        for article in page
-    ]
-    next_cursor = _encode_archive_cursor(page[-1]) if has_more and page else None
-    return JSONResponse({"items": items, "nextCursor": next_cursor})
 
+    def _load() -> dict[str, Any] | None:
+        feed = database.get_feed(feed_id)
+        if not _feed_visible_to_user(feed, user_id):
+            return None
+        rows = database.get_articles_by_feed_page(
+            feed["id"],
+            limit=limit + 1,
+            before_published_at=cursor[0] if cursor else None,
+            before_id=cursor[1] if cursor else None,
+            user_id=user_id,
+            include_reader_html=False,
+        )
+        has_more = len(rows) > limit
+        page = rows[:limit]
+        items = [
+            _without_reader_html(
+                _with_proxied_media(
+                    {
+                        **article,
+                        "blog": feed,
+                        "reasonLabel": f"Evergreen · {feed['title']}"
+                        if article.get("isEvergreen")
+                        else f"From {feed['title']}",
+                    }
+                )
+            )
+            for article in page
+        ]
+        next_cursor = _encode_archive_cursor(page[-1]) if has_more and page else None
+        return {"items": items, "nextCursor": next_cursor}
+
+    payload = await asyncio.to_thread(_load)
+    if payload is None:
+        return JSONResponse({"error": "Feed not found"}, status_code=404)
+    return JSONResponse(payload)
 
 async def api_article_detail(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
     user_id = int(request.state.user["id"])
     article_id = request.path_params["article_id"]
-    article = database.get_article(article_id)
-    if not article:
-        return JSONResponse({"error": "Article not found"}, status_code=404)
-    feed = database.get_feed(article["feedId"])
-    if not _feed_visible_to_user(feed, user_id):
-        return JSONResponse({"error": "Article not found"}, status_code=404)
-    return JSONResponse(_with_proxied_media({**article, "blog": feed}))
 
+    def _load() -> dict[str, Any] | None:
+        article = database.get_article(article_id)
+        if not article:
+            return None
+        feed = database.get_feed(article["feedId"])
+        if not _feed_visible_to_user(feed, user_id):
+            return None
+        return _with_proxied_media({**article, "blog": feed})
+
+    payload = await asyncio.to_thread(_load)
+    if payload is None:
+        return JSONResponse({"error": "Article not found"}, status_code=404)
+    return JSONResponse(payload)
 
 def _event_timestamp(raw: Any, fallback: str) -> str:
     if not isinstance(raw, str) or not raw.strip():
@@ -1818,15 +1849,18 @@ async def api_history(request: Request) -> JSONResponse:
         offset = max(0, min(1000, int(request.query_params.get("offset", "0"))))
     except ValueError:
         offset = 0
-    feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)}
-    items = []
-    for item in database.list_history(user_id, limit=limit, offset=offset):
-        blog = feeds_by_id.get(item.get("feedId"))
-        if blog is None:
-            continue
-        items.append(_with_proxied_media({**item, "blog": blog}))
-    return JSONResponse({"items": items, "limit": limit, "offset": offset})
 
+    def _load() -> dict[str, Any]:
+        feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)}
+        items = []
+        for item in database.list_history(user_id, limit=limit, offset=offset):
+            blog = feeds_by_id.get(item.get("feedId"))
+            if blog is None:
+                continue
+            items.append(_with_proxied_media({**item, "blog": blog}))
+        return {"items": items, "limit": limit, "offset": offset}
+
+    return JSONResponse(await asyncio.to_thread(_load))
 
 async def api_history_clear(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
@@ -1849,57 +1883,63 @@ async def api_history_clear(request: Request) -> JSONResponse:
 async def api_export(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
     user_id = int(request.state.user["id"])
-    user = database.get_user(user_id)
-    taste = _merged_taste(database, user_id)
-    feeds = database.get_feeds(user_id=user_id)
-    imported_feeds = [
-        feed
-        for feed in feeds
-        if feed.get("sourceTier") == "imported"
-        and feed.get("ownerUserId") is not None
-        and int(feed["ownerUserId"]) == user_id
-        and feed.get("status") != "removed"
-    ]
-    payload = {
-        "schemaVersion": db_mod.SCHEMA_VERSION,
-        "exportedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
-        "user": user,
-        "taste": taste,
-        "saved": database.get_saved_rows(user_id),
-        "highlights": database.list_highlights(user_id),
-        "history": database.list_history(user_id, limit=1000),
-        "importedFeeds": imported_feeds,
-    }
+
+    def _load() -> dict[str, Any]:
+        user = database.get_user(user_id)
+        taste = _merged_taste(database, user_id)
+        feeds = database.get_feeds(user_id=user_id)
+        imported_feeds = [
+            feed
+            for feed in feeds
+            if feed.get("sourceTier") == "imported"
+            and feed.get("ownerUserId") is not None
+            and int(feed["ownerUserId"]) == user_id
+            and feed.get("status") != "removed"
+        ]
+        return {
+            "schemaVersion": db_mod.SCHEMA_VERSION,
+            "exportedAt": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "user": user,
+            "taste": taste,
+            "saved": database.get_saved_rows(user_id),
+            "highlights": database.list_highlights(user_id),
+            "history": database.list_history(user_id, limit=1000),
+            "importedFeeds": imported_feeds,
+        }
+
+    payload = await asyncio.to_thread(_load)
     return JSONResponse(
         payload,
         headers={"Content-Disposition": 'attachment; filename="riffle-export.json"'},
     )
 
-
 async def api_liked(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
     user_id = int(request.state.user["id"])
-    taste = _merged_taste(database, user_id)
-    liked_ids = [
-        aid for aid in (taste.get("likedIds") or []) if isinstance(aid, str) and aid
-    ]
-    feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)}
-    articles_by_id = {
-        article["id"]: article
-        for article in (
-            database.get_articles_by_ids(liked_ids, user_id=user_id) if liked_ids else []
-        )
-    }
-    items = []
-    for aid in liked_ids:
-        article = articles_by_id.get(aid)
-        if not article or article.get("feedId") not in feeds_by_id:
-            continue
-        items.append(
-            _with_proxied_media({**article, "blog": feeds_by_id.get(article["feedId"])})
-        )
-    return JSONResponse({"items": items})
 
+    def _load() -> list[dict[str, Any]]:
+        taste = _merged_taste(database, user_id)
+        liked_ids = [
+            aid for aid in (taste.get("likedIds") or []) if isinstance(aid, str) and aid
+        ]
+        feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)}
+        articles_by_id = {
+            article["id"]: article
+            for article in (
+                database.get_articles_by_ids(liked_ids, user_id=user_id) if liked_ids else []
+            )
+        }
+        items = []
+        for aid in liked_ids:
+            article = articles_by_id.get(aid)
+            if not article or article.get("feedId") not in feeds_by_id:
+                continue
+            items.append(
+                _with_proxied_media({**article, "blog": feeds_by_id.get(article["feedId"])})
+            )
+        return items
+
+    return JSONResponse({"items": await asyncio.to_thread(_load)})
 
 def _saved_items_for_user(database: db_mod.Database, user_id: int) -> list[dict[str, Any]]:
     feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)}
@@ -1950,17 +1990,22 @@ async def api_saved(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
     user_id = int(request.state.user["id"])
     flt = request.query_params.get("filter", "all")
-    items = _saved_items_for_user(database, user_id)
+    items = await asyncio.to_thread(_saved_items_for_user, database, user_id)
     if flt == "quick":
         items = [item for item in items if item.get("estimatedReadMinutes", 3) < 5]
     elif flt == "deep":
         items = [item for item in items if item.get("estimatedReadMinutes", 3) >= 5]
     return JSONResponse({"items": items})
 
-
 async def api_readers_list(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
     return JSONResponse({"readers": database.list_public_readers()})
+
+
+async def api_readers_following(request: Request) -> JSONResponse:
+    database: db_mod.Database = request.app.state.db
+    user_id = int(request.state.user["id"])
+    return JSONResponse({"readers": database.list_following_readers(user_id)})
 
 
 async def api_reader_profile(request: Request) -> JSONResponse:
@@ -1968,71 +2013,72 @@ async def api_reader_profile(request: Request) -> JSONResponse:
     current = request.state.user
     viewer_id = int(current["id"])
     username = request.path_params.get("username", "")
-    target = database.get_user_by_username(username)
-    if target is None:
-        return JSONResponse({"error": "Reader not found"}, status_code=404)
-    is_self = int(target["id"]) == viewer_id
-    if not target.get("publicProfile") and not is_self:
-        return JSONResponse({"error": "Reader not found"}, status_code=404)
-    target_id = int(target["id"])
 
-    feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=viewer_id)}
+    def _load() -> tuple[int, dict[str, Any]]:
+        target = database.get_user_by_username(username)
+        if target is None:
+            return 404, {"error": "Reader not found"}
+        is_self = int(target["id"]) == viewer_id
+        if not target.get("publicProfile") and not is_self:
+            return 404, {"error": "Reader not found"}
+        target_id = int(target["id"])
 
-    shared_saved: list[dict[str, Any]] = []
-    if is_self or target.get("showSaved"):
-        for item in _saved_items_for_user(database, target_id):
+        feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=viewer_id)}
+
+        shared_saved: list[dict[str, Any]] = []
+        if is_self or target.get("showSaved"):
+            for item in _saved_items_for_user(database, target_id):
+                if not is_self:
+                    if item.get("feedId") not in feeds_by_id:
+                        continue
+                    item = {
+                        **item,
+                        "blog": _safe_blog_summary(item.get("blog") or {}),
+                    }
+                    snapshot_only = bool(item.get("snapshotOnly"))
+                    item.pop("readerHtml", None)
+                    item.pop("slides", None)
+                    if not snapshot_only:
+                        item.pop("blocks", None)
+                shared_saved.append(item)
+
+        shared_highlights: list[dict[str, Any]] = []
+        if is_self or target.get("showHighlights"):
+            highlights = database.list_highlights(target_id)
             if not is_self:
-                if item.get("feedId") not in feeds_by_id:
-                    continue
-                item = {
-                    **item,
-                    "blog": _safe_blog_summary(item.get("blog") or {}),
-                }
-                snapshot_only = bool(item.get("snapshotOnly"))
-                item.pop("readerHtml", None)
-                item.pop("slides", None)
-                if not snapshot_only:
-                    item.pop("blocks", None)
-            shared_saved.append(item)
+                if highlights:
+                    visible_articles = {
+                        a["id"]
+                        for a in database.get_articles_by_ids(
+                            [h.get("articleId") for h in highlights if h.get("articleId")],
+                            user_id=viewer_id,
+                        )
+                    }
+                    highlights = [h for h in highlights if h.get("articleId") in visible_articles]
+                allowed_highlight_keys = (
+                    "id",
+                    "articleId",
+                    "quote",
+                    "note",
+                    "articleTitle",
+                    "feedTitle",
+                    "feedDomain",
+                    "createdAt",
+                )
+                highlights = [
+                    {key: h[key] for key in allowed_highlight_keys if key in h}
+                    for h in highlights
+                ]
+            shared_highlights = highlights
 
-    shared_highlights: list[dict[str, Any]] = []
-    if is_self or target.get("showHighlights"):
-        highlights = database.list_highlights(target_id)
-        if not is_self:
-            if highlights:
-                visible_articles = {
-                    a["id"]
-                    for a in database.get_articles_by_ids(
-                        [h.get("articleId") for h in highlights if h.get("articleId")],
-                        user_id=viewer_id,
-                    )
-                }
-                highlights = [h for h in highlights if h.get("articleId") in visible_articles]
-            allowed_highlight_keys = (
-                "id",
-                "articleId",
-                "quote",
-                "note",
-                "articleTitle",
-                "feedTitle",
-                "feedDomain",
-                "createdAt",
-            )
-            highlights = [
-                {key: h[key] for key in allowed_highlight_keys if key in h}
-                for h in highlights
-            ]
-        shared_highlights = highlights
+        target_taste = _merged_taste(database, target_id)
+        followed_blogs: list[dict[str, Any]] = []
+        if is_self or target.get("showFollowing"):
+            for fid in target_taste.get("followedFeedIds") or []:
+                if isinstance(fid, str) and fid in feeds_by_id:
+                    followed_blogs.append(_safe_blog_summary(feeds_by_id[fid]))
 
-    target_taste = _merged_taste(database, target_id)
-    followed_blogs: list[dict[str, Any]] = []
-    if is_self or target.get("showFollowing"):
-        for fid in target_taste.get("followedFeedIds") or []:
-            if isinstance(fid, str) and fid in feeds_by_id:
-                followed_blogs.append(_safe_blog_summary(feeds_by_id[fid]))
-
-    return JSONResponse(
-        {
+        return 200, {
             "profile": {
                 "id": target["id"],
                 "username": target["username"],
@@ -2053,8 +2099,9 @@ async def api_reader_profile(request: Request) -> JSONResponse:
             "sharedHighlights": shared_highlights,
             "followedBlogs": followed_blogs,
         }
-    )
 
+    status_code, payload = await asyncio.to_thread(_load)
+    return JSONResponse(payload, status_code=status_code)
 
 async def api_reader_follow(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
@@ -2089,8 +2136,8 @@ async def api_highlights(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
     user_id = int(request.state.user["id"])
     article_id = (request.query_params.get("articleId") or "").strip() or None
-    return JSONResponse({"items": database.list_highlights(user_id, article_id)})
-
+    items = await asyncio.to_thread(database.list_highlights, user_id, article_id)
+    return JSONResponse({"items": items})
 
 async def api_highlight_create(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
@@ -2172,7 +2219,6 @@ async def api_highlight_delete(request: Request) -> JSONResponse:
 
 async def api_opml_import(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
-    sync_mgr: worker.SyncManager = request.app.state.sync_manager
     rate_user_id = int(request.state.user["id"])
     if not _consume_rate_limit(request.app, rate_user_id, "opml-import", 5, 60):
         return JSONResponse(_RATE_LIMIT_ERROR, status_code=429)
@@ -2407,6 +2453,13 @@ def _find_pack(pack_id: str) -> dict[str, Any] | None:
         if pack["id"] == pack_id:
             return pack
     return None
+
+
+def _small_web_feed_ids() -> set[str]:
+    for pack in packs_mod.load_packs():
+        if pack.get("id") == "small-web-selfhost":
+            return {fid for fid in (pack.get("feedIds") or []) if isinstance(fid, str) and fid}
+    return set()
 
 
 def _choose_story_pack(
@@ -2673,20 +2726,22 @@ async def api_packs_list(request: Request) -> JSONResponse:
 async def api_pack_detail(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
     user_id = int(request.state.user["id"])
-    pack = _find_pack(request.path_params.get("pack_id", ""))
-    if pack is None:
-        return JSONResponse({"error": "Pack not found"}, status_code=404)
-    feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)}
-    pack_feeds = _visible_pack_feeds(pack, feeds_by_id)
-    visible_feed_ids = [feed["id"] for feed in pack_feeds]
-    latest_map = database.get_latest_article_summaries(visible_feed_ids, user_id=user_id)
-    articles = [
-        _with_proxied_media(latest_map[fid])
-        for fid in visible_feed_ids
-        if fid in latest_map
-    ]
-    return JSONResponse(
-        {
+    pack_id = request.path_params.get("pack_id", "")
+
+    def _load() -> dict[str, Any] | None:
+        pack = _find_pack(pack_id)
+        if pack is None:
+            return None
+        feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)}
+        pack_feeds = _visible_pack_feeds(pack, feeds_by_id)
+        visible_feed_ids = [feed["id"] for feed in pack_feeds]
+        latest_map = database.get_latest_article_summaries(visible_feed_ids, user_id=user_id)
+        articles = [
+            _with_proxied_media(latest_map[fid])
+            for fid in visible_feed_ids
+            if fid in latest_map
+        ]
+        return {
             "pack": {
                 "id": pack["id"],
                 "title": pack["title"],
@@ -2697,49 +2752,67 @@ async def api_pack_detail(request: Request) -> JSONResponse:
                 "articles": articles,
             }
         }
-    )
 
+    payload = await asyncio.to_thread(_load)
+    if payload is None:
+        return JSONResponse({"error": "Pack not found"}, status_code=404)
+    return JSONResponse(payload)
 
 async def api_pack_follow(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
     user_id = int(request.state.user["id"])
-    pack = _find_pack(request.path_params.get("pack_id", ""))
-    if pack is None:
+    pack_id = request.path_params.get("pack_id", "")
+
+    def _apply() -> dict[str, Any] | None:
+        pack = _find_pack(pack_id)
+        if pack is None:
+            return None
+        feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)}
+        pack_feed_ids = [feed["id"] for feed in _visible_pack_feeds(pack, feeds_by_id)]
+        pack_set = set(pack_feed_ids)
+
+        def apply_pack(conn: sqlite3.Connection, stored: dict[str, Any]) -> dict[str, Any]:
+            taste = _taste_in_conn(conn, user_id, stored)
+            followed = list(taste.get("followedFeedIds") or [])
+            for fid in pack_feed_ids:
+                if fid not in followed:
+                    followed.append(fid)
+            taste["followedFeedIds"] = followed
+            taste["mutedFeedIds"] = [
+                fid
+                for fid in (taste.get("mutedFeedIds") or [])
+                if fid not in pack_set
+            ]
+            return ranking._merge_taste(taste)
+
+        return database.mutate_taste(user_id, apply_pack)
+
+    taste = await asyncio.to_thread(_apply)
+    if taste is None:
         return JSONResponse({"error": "Pack not found"}, status_code=404)
-    feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)}
-    pack_feed_ids = [feed["id"] for feed in _visible_pack_feeds(pack, feeds_by_id)]
-    pack_set = set(pack_feed_ids)
-
-    def apply_pack(conn: sqlite3.Connection, stored: dict[str, Any]) -> dict[str, Any]:
-        taste = _taste_in_conn(conn, user_id, stored)
-        followed = list(taste.get("followedFeedIds") or [])
-        for fid in pack_feed_ids:
-            if fid not in followed:
-                followed.append(fid)
-        taste["followedFeedIds"] = followed
-        taste["mutedFeedIds"] = [
-            fid
-            for fid in (taste.get("mutedFeedIds") or [])
-            if fid not in pack_set
-        ]
-        return ranking._merge_taste(taste)
-
-    taste = database.mutate_taste(user_id, apply_pack)
     return JSONResponse({"ok": True, "taste": taste})
-
 
 async def api_pack_opml(request: Request) -> Response:
     database: db_mod.Database = request.app.state.db
     user_id = int(request.state.user["id"])
-    pack = _find_pack(request.path_params.get("pack_id", ""))
-    if pack is None:
+    pack_id = request.path_params.get("pack_id", "")
+
+    def _load() -> tuple[str, str] | None:
+        pack = _find_pack(pack_id)
+        if pack is None:
+            return None
+        feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)}
+        pack_feeds = _visible_pack_feeds(pack, feeds_by_id)
+        xml_out = ranking.export_opml(pack_feeds, [], [])
+        safe_id = "".join(
+            ch for ch in pack["id"] if ch.isalnum() or ch in ("-", "_", ".")
+        ) or "pack"
+        return xml_out, safe_id
+
+    payload = await asyncio.to_thread(_load)
+    if payload is None:
         return JSONResponse({"error": "Pack not found"}, status_code=404)
-    feeds_by_id = {f["id"]: f for f in database.get_feeds(user_id=user_id)}
-    pack_feeds = _visible_pack_feeds(pack, feeds_by_id)
-    xml_out = ranking.export_opml(pack_feeds, [], [])
-    safe_id = "".join(
-        ch for ch in pack["id"] if ch.isalnum() or ch in ("-", "_", ".")
-    ) or "pack"
+    xml_out, safe_id = payload
     return Response(
         content=xml_out,
         media_type="application/xml",
@@ -2748,37 +2821,37 @@ async def api_pack_opml(request: Request) -> Response:
         },
     )
 
-
 async def api_discovery(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
     user_id = int(request.state.user["id"])
     date_str = _utc_today()
-    taste = _merged_taste(database, user_id)
-    feeds = database.get_feeds(user_id=user_id)
-    feeds_by_id = {f["id"]: f for f in feeds}
-    selected_topics = [
-        topic for topic in (taste.get("selectedTopics") or [])
-        if isinstance(topic, str) and topic
-    ]
-    selected_set = set(selected_topics)
     labels = _topic_labels(request)
-    packs = packs_mod.load_packs()
-    pack = _choose_story_pack(packs, selected_set, date_str, set(feeds_by_id))
-    if pack is None:
-        pack = _synthetic_story_pack(selected_topics, feeds, labels)
-    story = _build_hub_story(database, pack, feeds_by_id, user_id, date_str, labels)
-    pick = _pick_of_day(
-        database, feeds, feeds_by_id, taste, selected_topics, labels, user_id, date_str
-    )
-    return JSONResponse(
-        {
+
+    def _load() -> dict[str, Any]:
+        taste = _merged_taste(database, user_id)
+        feeds = database.get_feeds(user_id=user_id)
+        feeds_by_id = {f["id"]: f for f in feeds}
+        selected_topics = [
+            topic for topic in (taste.get("selectedTopics") or [])
+            if isinstance(topic, str) and topic
+        ]
+        selected_set = set(selected_topics)
+        packs = packs_mod.load_packs()
+        pack = _choose_story_pack(packs, selected_set, date_str, set(feeds_by_id))
+        if pack is None:
+            pack = _synthetic_story_pack(selected_topics, feeds, labels)
+        story = _build_hub_story(database, pack, feeds_by_id, user_id, date_str, labels)
+        pick = _pick_of_day(
+            database, feeds, feeds_by_id, taste, selected_topics, labels, user_id, date_str
+        )
+        return {
             "date": date_str,
             "story": story,
             "pickOfDay": pick,
             "packs": _pack_summaries(packs),
         }
-    )
 
+    return JSONResponse(await asyncio.to_thread(_load))
 
 async def api_discovery_deck(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
@@ -2789,87 +2862,89 @@ async def api_discovery_deck(request: Request) -> JSONResponse:
         request.query_params.get("boostIndependent"), True
     )
     topics_only = _parse_bool_param(request.query_params.get("topicsOnly"), False)
-    taste = _merged_taste(database, user_id)
-    feeds = database.get_feeds(user_id=user_id)
-    feeds_by_id = {f["id"]: f for f in feeds}
-    followed_ids = [
-        fid for fid in (taste.get("followedFeedIds") or [])
-        if isinstance(fid, str) and fid
-    ]
-    followed_visible = [fid for fid in followed_ids if fid in feeds_by_id]
-    muted = {
-        fid for fid in (taste.get("mutedFeedIds") or []) if isinstance(fid, str) and fid
-    }
-    dismissed = set(database.list_dismissed_feed_ids(user_id))
-    excluded = set(followed_ids) | muted | dismissed
-    selected_topics = [
-        topic for topic in (taste.get("selectedTopics") or [])
-        if isinstance(topic, str) and topic
-    ]
-    selected_set = set(selected_topics)
     labels = _topic_labels(request)
     day_ts = _day_timestamp(date_str)
-    article_feed_ids = (
-        database.get_feed_ids_with_articles(user_id=user_id) if not include_new else set()
-    )
-    latest_map = _latest_articles_for_all_feeds(database, feeds, user_id)
 
-    scored: list[dict[str, Any]] = []
-    for feed in feeds:
-        fid = feed["id"]
-        if feed.get("status") != "active":
-            continue
-        if fid in excluded:
-            continue
-        feed_topics = set(feed.get("topics") or [])
-        if topics_only and not (feed_topics & selected_set):
-            continue
-        if not include_new and fid not in article_feed_ids:
-            continue
-        latest = latest_map.get(fid)
-        neighbor_title = _blogroll_neighbor_title(feed, feeds_by_id, followed_visible)
-        matching_topic = _matching_selected_topic(feed, selected_topics)
-        overlap = len(feed_topics & selected_set)
-        topic_score = (
-            min(1.0, overlap / max(1, len(selected_set))) if selected_set else 0.0
-        )
-        quality = max(0.0, min(1.0, float(feed.get("qualityScore") or 0.85)))
-        freshness = (
-            _freshness_score(latest.get("publishedAt"), day_ts) if latest else 0.0
-        )
-        curated_bonus = (
-            0.12 if boost_independent and feed.get("ownerUserId") is None else 0.0
-        )
-        score = (
-            0.34 * topic_score
-            + 0.20 * quality
-            + 0.22 * (1.0 if neighbor_title else 0.0)
-            + 0.14 * freshness
-            + curated_bonus
-            + _daily_jitter(user_id, date_str, fid)
-        )
-        scored.append(
-            {
-                "feed": feed,
-                "score": score,
-                "latest": latest,
-                "reasonLabel": _discovery_reason_label(
-                    feed, neighbor_title, matching_topic, labels
-                ),
-            }
-        )
-
-    scored.sort(key=lambda entry: (-entry["score"], entry["feed"]["id"]))
-    items = [
-        {
-            **_safe_blog_summary(entry["feed"]),
-            "reasonLabel": entry["reasonLabel"],
-            "latestArticle": _latest_summary_with_media(entry["latest"]),
+    def _load() -> dict[str, Any]:
+        taste = _merged_taste(database, user_id)
+        feeds = database.get_feeds(user_id=user_id)
+        feeds_by_id = {f["id"]: f for f in feeds}
+        followed_ids = [
+            fid for fid in (taste.get("followedFeedIds") or [])
+            if isinstance(fid, str) and fid
+        ]
+        followed_visible = [fid for fid in followed_ids if fid in feeds_by_id]
+        muted = {
+            fid for fid in (taste.get("mutedFeedIds") or []) if isinstance(fid, str) and fid
         }
-        for entry in scored[:12]
-    ]
-    return JSONResponse({"date": date_str, "items": items})
+        dismissed = set(database.list_dismissed_feed_ids(user_id))
+        excluded = set(followed_ids) | muted | dismissed
+        selected_topics = [
+            topic for topic in (taste.get("selectedTopics") or [])
+            if isinstance(topic, str) and topic
+        ]
+        selected_set = set(selected_topics)
+        article_feed_ids = (
+            database.get_feed_ids_with_articles(user_id=user_id) if not include_new else set()
+        )
+        latest_map = _latest_articles_for_all_feeds(database, feeds, user_id)
+        independent_ids = _small_web_feed_ids() if boost_independent else set()
 
+        scored: list[dict[str, Any]] = []
+        for feed in feeds:
+            fid = feed["id"]
+            if feed.get("status") != "active":
+                continue
+            if fid in excluded:
+                continue
+            feed_topics = set(feed.get("topics") or [])
+            if topics_only and not (feed_topics & selected_set):
+                continue
+            if not include_new and fid not in article_feed_ids:
+                continue
+            latest = latest_map.get(fid)
+            neighbor_title = _blogroll_neighbor_title(feed, feeds_by_id, followed_visible)
+            matching_topic = _matching_selected_topic(feed, selected_topics)
+            overlap = len(feed_topics & selected_set)
+            topic_score = (
+                min(1.0, overlap / max(1, len(selected_set))) if selected_set else 0.0
+            )
+            quality = max(0.0, min(1.0, float(feed.get("qualityScore") or 0.85)))
+            freshness = (
+                _freshness_score(latest.get("publishedAt"), day_ts) if latest else 0.0
+            )
+            independent_bonus = 0.12 if fid in independent_ids else 0.0
+            score = (
+                0.34 * topic_score
+                + 0.20 * quality
+                + 0.22 * (1.0 if neighbor_title else 0.0)
+                + 0.14 * freshness
+                + independent_bonus
+                + _daily_jitter(user_id, date_str, fid)
+            )
+            scored.append(
+                {
+                    "feed": feed,
+                    "score": score,
+                    "latest": latest,
+                    "reasonLabel": _discovery_reason_label(
+                        feed, neighbor_title, matching_topic, labels
+                    ),
+                }
+            )
+
+        scored.sort(key=lambda entry: (-entry["score"], entry["feed"]["id"]))
+        items = [
+            {
+                **_safe_blog_summary(entry["feed"]),
+                "reasonLabel": entry["reasonLabel"],
+                "latestArticle": _latest_summary_with_media(entry["latest"]),
+            }
+            for entry in scored[:12]
+        ]
+        return {"date": date_str, "items": items}
+
+    return JSONResponse(await asyncio.to_thread(_load))
 
 async def api_discovery_dismiss(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
@@ -3099,6 +3174,7 @@ routes = [
     Route("/api/saved", api_saved, methods=["GET"]),
     Route("/api/liked", api_liked, methods=["GET"]),
     Route("/api/readers", api_readers_list, methods=["GET"]),
+    Route("/api/readers/following", api_readers_following, methods=["GET"]),
     Route("/api/readers/{username}", api_reader_profile, methods=["GET"]),
     Route("/api/readers/{username}/follow", api_reader_follow, methods=["POST"]),
     Route("/api/readers/{username}/follow", api_reader_unfollow, methods=["DELETE"]),

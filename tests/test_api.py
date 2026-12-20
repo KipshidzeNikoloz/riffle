@@ -626,3 +626,33 @@ def test_following_ignores_stale_followed_feed_ids(tmp_path, monkeypatch):
         assert len(following["starterBlogs"]) > 0
         boot = client.get("/api/bootstrap").json()
         assert boot["stats"]["followedCount"] == 0
+
+
+def test_deck_omits_reader_html_and_queries_lean_candidates(tmp_path, monkeypatch):
+    with _make_client(tmp_path, monkeypatch) as client:
+        database = app_mod.app.state.db
+        feed = database.get_feeds()[0]
+        _seed_article(
+            database,
+            feed["id"],
+            "art-lean-deck",
+            published_at="2026-12-19T10:00:00Z",
+            topics=feed["topics"],
+        )
+        secret = "SECRET_READER_BODY_" + ("x" * 20000)
+        with database._connect() as conn:
+            conn.execute(
+                "UPDATE articles SET reader_html = ? WHERE id = ?",
+                (f"<p>{secret}</p>", "art-lean-deck"),
+            )
+        candidates = database.get_for_you_candidates(limit=10, user_id=1)
+        lean = next(item for item in candidates if item["id"] == "art-lean-deck")
+        assert "readerHtml" not in lean
+        assert lean["blocks"] == []
+        lean_list = database.get_articles(limit=10, user_id=1, include_reader_html=False)
+        assert all("readerHtml" not in item for item in lean_list)
+        deck_res = client.get("/api/deck?mode=for-you&limit=24")
+        assert deck_res.status_code == 200
+        assert "SECRET_READER_BODY_" not in deck_res.text
+        assert all("readerHtml" not in item for item in deck_res.json()["items"])
+        assert "SECRET_READER_BODY_" in database.get_article("art-lean-deck")["readerHtml"]

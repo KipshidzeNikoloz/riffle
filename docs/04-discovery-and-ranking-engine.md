@@ -86,6 +86,7 @@ Score(article) =
 Ranking alone creates boring streaks, so the current composer splits candidates into core and wildcard pools and spends exploration credit per card from the *Familiar ↔ Surprise me* ratio (default 25%):
 
 - **Per-feed cap:** at most 2 cards per feed per 24-card deck.
+- **Empty-topic imported/owned feeds:** articles without topic metadata are treated as neutral core candidates (not wildcards), so imported feeds are not trapped in the limited exploration pool or permanently starved by topic-matched decks.
 - **Feed cooldown:** avoid a feed seen in the last 3 selected cards when alternatives exist.
 - **Archetype variety:** avoid more than two consecutive identical hero archetypes when possible.
 - **Blogroll lift:** +0.14 score for blogs linked by followed/read blogs.
@@ -99,7 +100,7 @@ The 10-card chapter template, novelty bonus, stronger prolific damper, and gentl
 
 - **Curated packs** are static JSON categorizations of existing feeds (`backend/seed_packs.json`: `{id, title, description, topics, feedIds}`). Pack detail only exposes visible, non-removed feeds as safe blog summaries; following a pack atomically unions its feeds into `followedFeedIds`, removes them from `mutedFeedIds`, and OPML export stays portable. Missing or malformed pack files degrade to an empty pack list.
 - **Discovery hub** (`GET /api/discovery`): the daily story is generated algorithmically from a pack chosen deterministically by UTC date and the reader's `selectedTopics` overlap; its title/dek come from pack metadata plus the lead feed/article, never an admin editorial queue. Pick of day is scored from active visible feeds that are not followed, muted, or privately dismissed.
-- **Daily discovery deck** (`GET /api/discovery/deck`): a deterministic per-user daily queue (max 12) excludes followed, muted, and privately dismissed feeds. Scores combine selected-topic overlap, feed quality, blogroll-neighbor signals from followed blogs, latest-article freshness, optional curated-feed boost (`boostIndependent`), and a stable hash of `(user_id, date, feed_id)` for daily ordering. `topicsOnly` filters to selected-topic overlap; `includeNew=0` excludes feeds with no stored articles. Items expose only safe blog summaries, a `reasonLabel`, and a lean `latestArticle` summary (never `readerHtml`, never follower counts). Dismissals are private per-user rows and undoable.
+- **Daily discovery deck** (`GET /api/discovery/deck`): a deterministic per-user daily queue (max 12) excludes followed, muted, and privately dismissed feeds. Scores combine selected-topic overlap, feed quality, blogroll-neighbor signals from followed blogs, latest-article freshness, an optional small-web boost (`boostIndependent`, default on), and a stable hash of `(user_id, date, feed_id)` for daily ordering. `boostIndependent=1` boosts only feeds in the curated `small-web-selfhost` pack; `boostIndependent=0` disables the boost. `topicsOnly` filters to selected-topic overlap; `includeNew=0` excludes feeds with no stored articles. Items expose only safe blog summaries, a `reasonLabel`, and a lean `latestArticle` summary (never `readerHtml`, never follower counts). Dismissals are private per-user rows and undoable.
 
 ## The Secret Weapon: The Blogroll Discovery Graph
 

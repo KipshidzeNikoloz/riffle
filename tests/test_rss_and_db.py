@@ -840,3 +840,148 @@ def test_ssrf_transport_uses_pinned_backend_and_requirements_are_pinned():
         if line.strip() and not line.strip().startswith(("#", "-r"))
     ]
     assert dev_lines and all("==" in line for line in dev_lines), dev_lines
+
+
+def test_sync_runs_retention_bounds_history(tmp_path, monkeypatch):
+    database = _fresh_db(tmp_path)
+    monkeypatch.setenv("RIFFLE_SYNC_RUN_RETENTION", "3")
+    for i in range(6):
+        database.record_sync_run(
+            status="completed",
+            started_at=f"2026-12-1{i}T00:00:00Z",
+            completed_at=f"2026-12-1{i}T00:01:00Z",
+            feeds_total=1,
+            feeds_succeeded=1,
+        )
+    with database._connect() as conn:
+        ids = [int(r["id"]) for r in conn.execute("SELECT id FROM sync_runs ORDER BY id DESC")]
+    assert ids == [6, 5, 4]
+    assert database.get_last_sync()["id"] == 6
+    monkeypatch.setenv("RIFFLE_SYNC_RUN_RETENTION", "not-a-number")
+    newer = database.record_sync_run(status="completed")
+    with database._connect() as conn:
+        count = int(conn.execute("SELECT COUNT(*) FROM sync_runs").fetchone()[0])
+    assert count == 4
+    assert newer["id"] == 7
+
+
+def test_article_retention_disabled_default_and_preserves_references(tmp_path, monkeypatch):
+    database = _fresh_db(tmp_path)
+    feed_id = _add_feed(database, "feed-retention")
+    user = database.create_user("retention", "hash", is_admin=False)
+    monkeypatch.delenv("RIFFLE_ARTICLE_RETENTION_DAYS", raising=False)
+
+    def add_article(aid, ingested_at):
+        database.upsert_article(
+            {
+                "id": aid,
+                "feedId": feed_id,
+                "externalId": aid,
+                "canonicalUrl": f"https://example.org/{aid}",
+                "title": aid,
+                "publishedAt": ingested_at,
+                "ingestedAt": ingested_at,
+                "wordCount": 200,
+                "estimatedReadMinutes": 2,
+                "isEvergreen": True,
+                "topics": ["indie-tech"],
+                "readerHtml": "<p>Body text.</p>",
+            }
+        )
+
+    from datetime import datetime, timezone
+
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    for aid in (
+        "art-ret-plain",
+        "art-ret-saved",
+        "art-ret-hl",
+        "art-ret-history",
+        "art-ret-liked",
+    ):
+        add_article(aid, "2020-01-01T00:00:00Z")
+    add_article("art-ret-fresh", now_iso)
+    with database._connect() as conn:
+        database._save_article_in_conn(conn, user["id"], "art-ret-saved", now_iso)
+        database._record_history_in_conn(
+            conn, user["id"], "art-ret-history", feed_id, "2020-01-01T00:00:00Z"
+        )
+
+    def like(conn, stored):
+        return {**stored, "likedIds": ["art-ret-liked"]}
+
+    database.mutate_taste(user["id"], like)
+    database.create_highlight(user["id"], "art-ret-hl", "Quoted passage")
+
+    assert database.prune_old_articles() == 0
+    assert database.get_article("art-ret-plain") is not None
+
+    monkeypatch.setenv("RIFFLE_ARTICLE_RETENTION_DAYS", "30")
+    assert database.prune_old_articles() == 1
+    assert database.get_article("art-ret-plain") is None
+    for kept in (
+        "art-ret-saved",
+        "art-ret-hl",
+        "art-ret-history",
+        "art-ret-liked",
+        "art-ret-fresh",
+    ):
+        assert database.get_article(kept) is not None, kept
+
+
+def test_sqlite_wal_enabled_and_concurrent_api_db_work_does_not_lock(tmp_path):
+    database = _fresh_db(tmp_path)
+    feed_id = _add_feed(database, "feed-concurrent")
+    user = database.create_user("concurrent-user", "hash", is_admin=False)
+    with database._connect() as conn:
+        assert str(conn.execute("PRAGMA journal_mode").fetchone()[0]).lower() == "wal"
+        assert int(conn.execute("PRAGMA busy_timeout").fetchone()[0]) == 5000
+        assert int(conn.execute("PRAGMA foreign_keys").fetchone()[0]) == 1
+    assert database._wal_initialized is True
+
+    def writer(worker_id):
+        for i in range(10):
+            database.upsert_article(
+                {
+                    "id": f"art-conc-{worker_id}-{i}",
+                    "feedId": feed_id,
+                    "externalId": f"conc-{worker_id}-{i}",
+                    "canonicalUrl": f"https://example.org/conc-{worker_id}-{i}",
+                    "title": f"Concurrent {worker_id}-{i}",
+                    "publishedAt": f"2026-12-{10 + i:02d}T10:00:00Z",
+                    "ingestedAt": "2026-12-20T00:00:00Z",
+                    "wordCount": 200,
+                    "estimatedReadMinutes": 2,
+                    "isEvergreen": True,
+                    "topics": ["indie-tech"],
+                    "hookExcerpt": "Concurrent hook.",
+                    "readerHtml": "<p>Concurrent body.</p>",
+                }
+            )
+
+    def taste_writer():
+        def bump(conn, stored):
+            return {**stored, "counter": int(stored.get("counter", 0)) + 1}
+
+        for _ in range(10):
+            database.mutate_taste(user["id"], bump)
+
+    def reader():
+        for _ in range(20):
+            assert database.get_feeds()
+            database.get_articles(limit=20, user_id=None)
+            database.get_for_you_candidates(limit=20)
+            database.get_latest_article_summaries([feed_id])
+            database.search_articles("Concurrent")
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futures = [
+            *(pool.submit(writer, w) for w in range(4)),
+            pool.submit(taste_writer),
+            *(pool.submit(reader) for _ in range(3)),
+        ]
+        for future in futures:
+            future.result()
+
+    assert database.get_taste(user["id"])["counter"] == 10
+    assert database.count_articles() == 40

@@ -379,7 +379,13 @@ def _compose_for_you(
         time_score = _compute_time_score(article, now_ts)
         length_fit = _compute_length_fit(article, length_pref)
         is_blogroll_hit = feed_id in blogroll_sources
-        is_wildcard = not any(t in selected_topics for t in (article.get("topics") or []))
+        # Missing topic metadata (common for imported/owned feeds) is neutral, not an off-topic wildcard.
+        article_topics = [t for t in (article.get("topics") or []) if isinstance(t, str) and t]
+        is_wildcard = (
+            bool(selected_topics)
+            and bool(article_topics)
+            and not any(t in selected_topics for t in article_topics)
+        )
         prolific_penalty = (
             0.08 if _safe_float(blog.get("postsPerWeekAvg"), 1.0) > 4.0 else 0.0
         )

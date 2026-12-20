@@ -6,9 +6,11 @@ import hashlib
 import html
 import json
 import logging
+import os
 import re
 import secrets
 import sqlite3
+import threading
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -18,6 +20,26 @@ from . import config
 from .ranking import _merge_taste, default_taste
 
 logger = logging.getLogger(__name__)
+
+_SYNC_RUN_RETENTION_ENV = "RIFFLE_SYNC_RUN_RETENTION"
+_DEFAULT_SYNC_RUN_RETENTION = 200
+_ARTICLE_RETENTION_ENV = "RIFFLE_ARTICLE_RETENTION_DAYS"
+
+_ARTICLE_COLUMNS = """
+    a.id, a.feed_id, a.external_id, a.canonical_url, a.title, a.author,
+    a.published_at, a.ingested_at, a.word_count, a.estimated_read_minutes,
+    a.is_evergreen, a.language, a.topics_json, a.hero_archetype,
+    a.hero_image_json, a.code_preview_json, a.hook_excerpt, a.carousel_mode,
+    a.quality_score, a.blocks_json, a.slides_json, a.reader_html,
+    a.outbound_urls_json
+"""
+_ARTICLE_COLUMNS_NO_READER = """
+    a.id, a.feed_id, a.external_id, a.canonical_url, a.title, a.author,
+    a.published_at, a.ingested_at, a.word_count, a.estimated_read_minutes,
+    a.is_evergreen, a.language, a.topics_json, a.hero_archetype,
+    a.hero_image_json, a.code_preview_json, a.hook_excerpt, a.carousel_mode,
+    a.quality_score, a.blocks_json, a.slides_json, a.outbound_urls_json
+"""
 
 RETIRED_FEED_IDS: tuple[str, ...] = (
     "solar-circuit",
@@ -528,22 +550,49 @@ def _stable_id(prefix: str, key: str) -> str:
     return f"{prefix}-{digest}"
 
 
+def _sync_run_retention() -> int:
+    raw = os.environ.get(_SYNC_RUN_RETENTION_ENV, "").strip()
+    if not raw:
+        return _DEFAULT_SYNC_RUN_RETENTION
+    try:
+        return max(1, int(raw))
+    except ValueError:
+        return _DEFAULT_SYNC_RUN_RETENTION
+
+
+def _article_retention_days() -> int:
+    raw = os.environ.get(_ARTICLE_RETENTION_ENV, "").strip()
+    if not raw:
+        return 0
+    try:
+        return max(0, int(raw))
+    except ValueError:
+        return 0
+
+
 class Database:
     """Thread-safe SQLite WAL repository for feeds, articles, taste, saves, and sync runs."""
 
     def __init__(self, db_path: str | Path | None = None) -> None:
         self.db_path = Path(db_path) if db_path is not None else config.DB_PATH
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._wal_lock = threading.Lock()
+        self._wal_initialized = False
 
     @contextmanager
     def _connect(self) -> Iterator[sqlite3.Connection]:
         conn = sqlite3.connect(str(self.db_path), timeout=5.0)
         conn.row_factory = sqlite3.Row
         try:
-            conn.execute("PRAGMA journal_mode = WAL;")
-            conn.execute("PRAGMA synchronous = NORMAL;")
+            # busy_timeout/synchronous/foreign_keys are connection-scoped; WAL is persistent.
             conn.execute("PRAGMA busy_timeout = 5000;")
+            conn.execute("PRAGMA synchronous = NORMAL;")
             conn.execute("PRAGMA foreign_keys = ON;")
+            if not self._wal_initialized:
+                with self._wal_lock:
+                    if not self._wal_initialized:
+                        conn.execute("PRAGMA journal_mode = WAL;")
+                        self._wal_initialized = True
             yield conn
             conn.commit()
         except Exception:
@@ -765,7 +814,6 @@ COMMIT;
         feed_columns = {str(col[1]) for col in conn.execute("PRAGMA table_info(feeds)").fetchall()}
         has_icon_columns = "icon_url" in feed_columns
         icon_columns = ", icon_url, icon_fetched_at" if has_icon_columns else ""
-        icon_placeholders = ", ?, ?" if has_icon_columns else ""
         icon_updates = (
             ",\n                icon_url = CASE WHEN excluded.icon_url != '' THEN excluded.icon_url "
             "ELSE feeds.icon_url END,\n                icon_fetched_at = COALESCE(excluded.icon_fetched_at, "
@@ -1072,6 +1120,29 @@ COMMIT;
                 WHERE public_profile = 1
                 ORDER BY username COLLATE NOCASE ASC, id ASC
                 """
+            ).fetchall()
+            return [
+                {
+                    "username": row["username"],
+                    "displayName": row["display_name"] or row["username"],
+                    "bio": row["bio"] or "",
+                    "createdAt": row["created_at"],
+                }
+                for row in rows
+            ]
+
+    def list_following_readers(self, user_id: int) -> list[dict[str, Any]]:
+        """Return readers the user follows with public-card-safe fields only."""
+        with self._connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT u.username, u.display_name, u.bio, u.created_at
+                FROM user_follows f
+                JOIN users u ON u.id = f.followed_id
+                WHERE f.follower_id = ?
+                ORDER BY f.created_at DESC, u.username COLLATE NOCASE ASC, u.id ASC
+                """,
+                (int(user_id),),
             ).fetchall()
             return [
                 {
@@ -1720,7 +1791,9 @@ COMMIT;
             ).fetchall()
             return self._row_to_feed(row, [r["to_feed_id"] for r in edge_rows])
 
-    def _row_to_article(self, row: sqlite3.Row) -> dict[str, Any]:
+    def _row_to_article(
+        self, row: sqlite3.Row, *, include_reader_html: bool = True
+    ) -> dict[str, Any]:
         result: dict[str, Any] = {
             "id": row["id"],
             "feedId": row["feed_id"],
@@ -1741,9 +1814,10 @@ COMMIT;
             "qualityScore": row["quality_score"],
             "blocks": _json_loads(row["blocks_json"], []),
             "slides": _json_loads(row["slides_json"], []),
-            "readerHtml": row["reader_html"],
             "outboundBlogUrls": _json_loads(row["outbound_urls_json"], []),
         }
+        if include_reader_html:
+            result["readerHtml"] = row["reader_html"]
         hero_img = _json_loads(row["hero_image_json"], None)
         if hero_img is not None:
             result["heroImage"] = hero_img
@@ -1775,6 +1849,7 @@ COMMIT;
     def _row_to_latest_article_summary(self, row: sqlite3.Row) -> dict[str, Any]:
         item: dict[str, Any] = {
             "id": row["id"],
+            "feedId": row["feed_id"],
             "title": row["title"],
             "hookExcerpt": row["hook_excerpt"],
             "estimatedReadMinutes": row["estimated_read_minutes"],
@@ -2028,12 +2103,19 @@ COMMIT;
         except sqlite3.OperationalError:
             return self._search_articles_like(tokens[:8], limit_val, offset_val, user_id)
 
-    def get_articles(self, limit: int = 200, user_id: int | None = None) -> list[dict[str, Any]]:
+    def get_articles(
+        self,
+        limit: int = 200,
+        user_id: int | None = None,
+        *,
+        include_reader_html: bool = True,
+    ) -> list[dict[str, Any]]:
         """Return articles ordered newest-first up to limit, scoped if user_id is set."""
+        columns = _ARTICLE_COLUMNS if include_reader_html else _ARTICLE_COLUMNS_NO_READER
         with self._connect() as conn:
             rows = conn.execute(
-                """
-                SELECT a.* FROM articles a
+                f"""
+                SELECT {columns} FROM articles a
                 JOIN feeds f ON f.id = a.feed_id
                 WHERE f.status != 'removed'
                   AND (? IS NULL OR f.owner_user_id IS NULL OR f.owner_user_id = ?)
@@ -2042,7 +2124,10 @@ COMMIT;
                 """,
                 (user_id, user_id, max(1, int(limit))),
             ).fetchall()
-            return [self._row_to_article(r) for r in rows]
+            return [
+                self._row_to_article(r, include_reader_html=include_reader_html)
+                for r in rows
+            ]
 
     def get_all_selected_topics(self) -> list[str]:
         """Return union of selected topics across users (with legacy fallback)."""
@@ -2068,9 +2153,11 @@ COMMIT;
         limit: int = 400,
         min_words: int = 80,
         user_id: int | None = None,
+        include_reader_html: bool = False,
     ) -> list[dict[str, Any]]:
         """Return unseen, non-muted, non-stub articles newest-first for deck ranking."""
         limit_val = max(1, int(limit))
+        columns = _ARTICLE_COLUMNS if include_reader_html else _ARTICLE_COLUMNS_NO_READER
         muted = [
             fid for fid in (muted_feed_ids or [])
             if isinstance(fid, str) and fid
@@ -2081,8 +2168,8 @@ COMMIT;
         ][-1000:]
         muted_json = json.dumps(muted)
         seen_json = json.dumps(seen)
-        sql = """
-            SELECT a.* FROM articles a
+        sql = f"""
+            SELECT {columns} FROM articles a
             JOIN feeds f ON f.id = a.feed_id
             WHERE f.status != 'removed'
               AND (? IS NULL OR f.owner_user_id IS NULL OR f.owner_user_id = ?)
@@ -2097,13 +2184,16 @@ COMMIT;
                 rows = conn.execute(
                     sql, (user_id, user_id, muted_json, seen_json, int(min_words), limit_val)
                 ).fetchall()
-                return [self._row_to_article(r) for r in rows]
+                return [
+                    self._row_to_article(r, include_reader_html=include_reader_html)
+                    for r in rows
+                ]
         except sqlite3.OperationalError:
             # Fallback for SQLite builds without JSON1.
             with self._connect() as conn:
                 rows = conn.execute(
-                    """
-                    SELECT a.* FROM articles a
+                    f"""
+                    SELECT {columns} FROM articles a
                     JOIN feeds f ON f.id = a.feed_id
                     WHERE f.status != 'removed'
                       AND (? IS NULL OR f.owner_user_id IS NULL OR f.owner_user_id = ?)
@@ -2112,7 +2202,10 @@ COMMIT;
                     """,
                     (user_id, user_id, int(min_words)),
                 ).fetchall()
-                articles = [self._row_to_article(r) for r in rows]
+                articles = [
+                    self._row_to_article(r, include_reader_html=include_reader_html)
+                    for r in rows
+                ]
             muted_set = set(muted)
             seen_set = set(seen)
             eligible = [
@@ -2193,6 +2286,54 @@ COMMIT;
                 "DELETE FROM reading_history WHERE user_id = ?", (int(user_id),)
             )
             return int(cur.rowcount or 0)
+
+    def prune_old_articles(self, retention_days: int | None = None) -> int:
+        """Delete old unreferenced articles; disabled unless retention_days/env is positive."""
+        days = _article_retention_days() if retention_days is None else max(0, int(retention_days))
+        if days <= 0:
+            return 0
+        cutoff = (datetime.now(timezone.utc) - timedelta(days=days)).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
+        with self._connect() as conn:
+            old_ids = [
+                str(row["id"])
+                for row in conn.execute(
+                    "SELECT id FROM articles WHERE ingested_at < ?", (cutoff,)
+                ).fetchall()
+            ]
+            if not old_ids:
+                return 0
+            referenced = {
+                str(row[0])
+                for table, col in (
+                    ("user_saved_items", "article_id"),
+                    ("highlights", "article_id"),
+                    ("reading_history", "article_id"),
+                    ("saved_items", "article_id"),
+                )
+                for row in conn.execute(f"SELECT {col} FROM {table}").fetchall()
+                if row[0]
+            }
+            for row in conn.execute(
+                "SELECT state_json FROM user_taste_state UNION ALL SELECT state_json FROM taste_state"
+            ).fetchall():
+                state = _json_loads(row["state_json"], {})
+                if isinstance(state, dict):
+                    for key in ("likedIds", "savedIds"):
+                        for aid in state.get(key) or []:
+                            if isinstance(aid, str) and aid:
+                                referenced.add(aid)
+            removable = [aid for aid in old_ids if aid not in referenced]
+            removed = 0
+            for start in range(0, len(removable), 500):
+                chunk = removable[start:start + 500]
+                placeholders = ", ".join(["?"] * len(chunk))
+                cur = conn.execute(
+                    f"DELETE FROM articles WHERE id IN ({placeholders})", chunk
+                )
+                removed += int(cur.rowcount or 0)
+            return removed
 
     def get_articles_by_ids(
         self, ids: list[str], user_id: int | None = None
@@ -2310,11 +2451,13 @@ COMMIT;
         before_published_at: str | None = None,
         before_id: str | None = None,
         user_id: int | None = None,
+        include_reader_html: bool = True,
     ) -> list[dict[str, Any]]:
         """Return chronological feed archive rows with a (published_at, id) cursor."""
         if not feed_id:
             return []
         limit_val = max(1, min(100, int(limit)))
+        columns = _ARTICLE_COLUMNS if include_reader_html else _ARTICLE_COLUMNS_NO_READER
         with self._connect() as conn:
             if user_id is not None:
                 owner_row = conn.execute(
@@ -2326,29 +2469,37 @@ COMMIT;
                     return []
             if before_published_at is not None and before_id is not None:
                 rows = conn.execute(
-                    """
-                    SELECT * FROM articles
-                    WHERE feed_id = ?
-                      AND (published_at < ? OR (published_at = ? AND id < ?))
-                    ORDER BY published_at DESC, id DESC
+                    f"""
+                    SELECT {columns} FROM articles a
+                    WHERE a.feed_id = ?
+                      AND (a.published_at < ? OR (a.published_at = ? AND a.id < ?))
+                    ORDER BY a.published_at DESC, a.id DESC
                     LIMIT ?
                     """,
                     (feed_id, before_published_at, before_published_at, before_id, limit_val),
                 ).fetchall()
             else:
                 rows = conn.execute(
-                    """
-                    SELECT * FROM articles
-                    WHERE feed_id = ?
-                    ORDER BY published_at DESC, id DESC
+                    f"""
+                    SELECT {columns} FROM articles a
+                    WHERE a.feed_id = ?
+                    ORDER BY a.published_at DESC, a.id DESC
                     LIMIT ?
                     """,
                     (feed_id, limit_val),
                 ).fetchall()
-            return [self._row_to_article(r) for r in rows]
+            return [
+                self._row_to_article(r, include_reader_html=include_reader_html)
+                for r in rows
+            ]
 
     def get_articles_by_feeds(
-        self, feed_ids: list[str], limit: int = 200, user_id: int | None = None
+        self,
+        feed_ids: list[str],
+        limit: int = 200,
+        user_id: int | None = None,
+        *,
+        include_reader_html: bool = True,
     ) -> list[dict[str, Any]]:
         """Return articles scoped to the given visible feed IDs, ordered newest-first."""
         clean: list[str] = []
@@ -2360,6 +2511,7 @@ COMMIT;
         if not clean:
             return []
         limit_val = max(1, int(limit))
+        columns = _ARTICLE_COLUMNS if include_reader_html else _ARTICLE_COLUMNS_NO_READER
         with self._connect() as conn:
             if user_id is not None:
                 visible_ids = {
@@ -2383,12 +2535,20 @@ COMMIT;
                 placeholders = ", ".join(["?"] * len(chunk))
                 rows.extend(
                     conn.execute(
-                        f"SELECT * FROM articles WHERE feed_id IN ({placeholders}) ORDER BY published_at DESC LIMIT ?",
+                        f"""
+                        SELECT {columns} FROM articles a
+                        WHERE a.feed_id IN ({placeholders})
+                        ORDER BY a.published_at DESC
+                        LIMIT ?
+                        """,
                         (*chunk, limit_val),
                     ).fetchall()
                 )
             rows.sort(key=lambda r: r["published_at"] or "", reverse=True)
-            return [self._row_to_article(r) for r in rows[:limit_val]]
+            return [
+                self._row_to_article(r, include_reader_html=include_reader_html)
+                for r in rows[:limit_val]
+            ]
 
     def get_article(self, article_id: str) -> dict[str, Any] | None:
         """Return a single article by ID, or None if not found."""
@@ -2776,6 +2936,13 @@ COMMIT;
                 target_id = cur.lastrowid
 
             row = conn.execute("SELECT * FROM sync_runs WHERE id = ?", (target_id,)).fetchone()
+            conn.execute(
+                """
+                DELETE FROM sync_runs
+                WHERE id NOT IN (SELECT id FROM sync_runs ORDER BY id DESC LIMIT ?)
+                """,
+                (_sync_run_retention(),),
+            )
             return self._row_to_sync_run(row)
 
     def get_last_sync(self) -> dict[str, Any] | None:

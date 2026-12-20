@@ -66,39 +66,6 @@ def _is_full_body_html(html: str) -> bool:
 
 
 def _safe_http_url(raw: Any) -> str | None:
-    if not isinstance(raw, str):
-        return None
-    trimmed = raw.strip()
-    if not trimmed or any(ord(ch) < 32 for ch in trimmed):
-        return None
-    try:
-        parsed = urlparse(trimmed)
-    except ValueError:
-        return None
-    if parsed.scheme.lower() not in ("http", "https") or not parsed.netloc:
-        return None
-    if "@" in parsed.netloc or parsed.username or parsed.password:
-        return None
-    try:
-        hostname = parsed.hostname
-    except ValueError:
-        return None
-    if not hostname or "%" in hostname:
-        return None
-    return trimmed
-
-
-def _safe_urljoin(base: str, ref: Any) -> str | None:
-    if not isinstance(ref, str) or not ref.strip():
-        return None
-    try:
-        joined = urljoin(base, ref.strip())
-    except ValueError:
-        return None
-    return _safe_http_url(joined)
-
-
-def _safe_http_url(raw: Any) -> str | None:
     return config.clean_public_http_url(raw)
 
 
@@ -456,6 +423,7 @@ async def _run_sync(
                 manager.completedCount += 1
 
     run_error: Exception | None = None
+    cancelled = False
     try:
         async with httpx.AsyncClient(
             headers={"User-Agent": USER_AGENT},
@@ -467,6 +435,9 @@ async def _run_sync(
 
         manager.degradedFeedCount = max(degraded_in_run, int(db.count_degraded_feeds()))
         manager.cachedArticleCount = int(db.count_articles())
+    except asyncio.CancelledError:
+        cancelled = True
+        raise
     except Exception as exc:
         run_error = exc
         logger.exception("Sync run failed")
@@ -476,14 +447,22 @@ async def _run_sync(
         try:
             db.record_sync_run(
                 kind="deck-refresh",
-                status="failed" if run_error is not None else "completed",
+                status=(
+                    "cancelled"
+                    if cancelled
+                    else ("failed" if run_error is not None else "completed")
+                ),
                 started_at=manager.startedAt,
                 completed_at=manager.lastCompletedAt,
                 feeds_total=manager.totalCount,
                 feeds_succeeded=feeds_succeeded,
                 feeds_failed=feeds_failed,
                 articles_added=articles_upserted,
-                notes=str(run_error)[:500] if run_error is not None else None,
+                notes=(
+                    "Cancelled"
+                    if cancelled
+                    else (str(run_error)[:500] if run_error is not None else None)
+                ),
             )
         except Exception:
             logger.exception("Could not record sync run")

@@ -453,6 +453,15 @@ def test_packs_endpoints_with_temp_pack_json_follow_and_opml(tmp_path, monkeypat
             hook_excerpt="Pack hook.",
             reader_html="<p>Hidden from summaries.</p>",
         )
+        _seed_article(
+            database,
+            f1["id"],
+            "art-pack-1",
+            title="Second Pack Feature",
+            topics=f1["topics"],
+            hook_excerpt="Second hook.",
+            published_at="2026-12-15T10:00:00Z",
+        )
 
         # Missing pack file degrades to an empty list.
         assert client.get("/api/packs").json() == {"packs": []}
@@ -497,11 +506,14 @@ def test_packs_endpoints_with_temp_pack_json_follow_and_opml(tmp_path, monkeypat
                 "accentLight",
                 "accentDark",
             }
-        assert len(detail["articles"]) == 1
+        assert len(detail["articles"]) == 2
+        assert [a["feedId"] for a in detail["articles"]] == [f0["id"], f1["id"]]
         article = detail["articles"][0]
         assert article["id"] == "art-pack-0"
+        assert article["feedId"] == f0["id"]
         assert article["title"] == "Pack Feature"
         assert article["hookExcerpt"] == "Pack hook."
+        assert detail["articles"][1]["feedId"] == f1["id"]
         assert "readerHtml" not in article
         assert "readerHtml" not in json.dumps(article)
         assert client.get("/api/packs/missing").status_code == 404
@@ -725,6 +737,7 @@ def test_discovery_deck_exclusions_dismiss_undo_determinism_topics_and_latest_ar
             if latest is not None:
                 assert set(latest.keys()) <= {
                     "id",
+                    "feedId",
                     "title",
                     "hookExcerpt",
                     "estimatedReadMinutes",
@@ -733,6 +746,7 @@ def test_discovery_deck_exclusions_dismiss_undo_determinism_topics_and_latest_ar
                     "isEvergreen",
                     "topics",
                 }
+                assert latest["feedId"] == item["id"]
                 for required in ("id", "title", "hookExcerpt", "estimatedReadMinutes", "publishedAt", "isEvergreen", "topics"):
                     assert required in latest
                 assert "readerHtml" not in json.dumps(latest)
@@ -869,3 +883,97 @@ def test_reader_can_unfollow_private_reader_without_enumeration(tmp_path, monkey
         assert client.delete(
             "/api/readers/private-reader/follow", headers=HEADERS
         ).status_code == 404
+
+
+def test_readers_following_lists_minimal_safe_profiles_even_if_later_private(tmp_path, monkeypatch):
+    with _client(tmp_path, monkeypatch) as client:
+        assert client.get("/api/readers/following").status_code == 401
+        _setup_admin(client)
+        _create_user(client, "alice", "alice-password-123", display_name="Alice")
+        _logout(client)
+        _login(client, "alice", "alice-password-123")
+        assert client.patch(
+            "/api/auth/profile",
+            json={"publicProfile": True, "bio": "Writes about streets."},
+            headers=HEADERS,
+        ).status_code == 200
+        _logout(client)
+        _login(client, "admin")
+        assert client.get("/api/readers/following").json() == {"readers": []}
+        assert client.post(
+            "/api/readers/alice/follow", json={}, headers=HEADERS
+        ).status_code == 200
+        following = client.get("/api/readers/following")
+        assert following.status_code == 200
+        readers = following.json()["readers"]
+        assert len(readers) == 1
+        assert set(readers[0].keys()) == {"username", "displayName", "bio", "createdAt"}
+        assert readers[0]["username"] == "alice"
+        assert readers[0]["displayName"] == "Alice"
+        assert readers[0]["bio"] == "Writes about streets."
+        assert "follower" not in following.text.lower()
+
+        # A followed reader who later makes their profile private stays reachable
+        # with only these minimal display fields (no follower counts/private data).
+        _logout(client)
+        _login(client, "alice", "alice-password-123")
+        assert client.patch(
+            "/api/auth/profile", json={"publicProfile": False}, headers=HEADERS
+        ).status_code == 200
+        _logout(client)
+        _login(client, "admin")
+        readers_private = client.get("/api/readers/following").json()["readers"]
+        assert [r["username"] for r in readers_private] == ["alice"]
+        assert set(readers_private[0].keys()) == {"username", "displayName", "bio", "createdAt"}
+
+        assert client.delete("/api/readers/alice/follow", headers=HEADERS).status_code == 200
+        assert client.get("/api/readers/following").json() == {"readers": []}
+
+
+def test_discovery_deck_boost_independent_uses_small_web_pack_subset(tmp_path, monkeypatch):
+    with _client(tmp_path, monkeypatch) as client:
+        _setup_admin(client)
+        database = app_mod.app.state.db
+        existing_ids = [feed["id"] for feed in database.get_feeds(user_id=1)]
+        for feed_id, quality in (("feed-boost-a", 1.0), ("feed-boost-b", 0.7)):
+            database.upsert_feed(
+                {
+                    "id": feed_id,
+                    "title": feed_id,
+                    "domain": f"{feed_id}.example",
+                    "feedUrl": f"https://{feed_id}.example/feed.xml",
+                    "siteUrl": f"https://{feed_id}.example",
+                    "ownerUserId": 1,
+                    "sourceTier": "imported",
+                    "topics": ["indie-tech"],
+                    "qualityScore": quality,
+                    "status": "active",
+                }
+            )
+        packs_path = _write_packs(
+            tmp_path / "boost-packs.json",
+            [
+                {
+                    "id": "small-web-selfhost",
+                    "title": "Small Web & Self-hosting",
+                    "description": "Small web blogs.",
+                    "topics": ["indie-tech"],
+                    "feedIds": ["feed-boost-b"],
+                }
+            ],
+        )
+        monkeypatch.setattr(app_mod.config, "SEED_PACKS_PATH", packs_path)
+        assert client.put(
+            "/api/taste",
+            json={"mutedFeedIds": existing_ids, "followedFeedIds": []},
+            headers=HEADERS,
+        ).status_code == 200
+
+        baseline = client.get("/api/discovery/deck?boostIndependent=0").json()["items"]
+        assert [item["id"] for item in baseline] == ["feed-boost-a", "feed-boost-b"]
+        boosted = client.get("/api/discovery/deck?boostIndependent=1").json()["items"]
+        assert [item["id"] for item in boosted] == ["feed-boost-b", "feed-boost-a"]
+        default = client.get("/api/discovery/deck").json()["items"]
+        assert [item["id"] for item in default] == [item["id"] for item in boosted]
+        repeat = client.get("/api/discovery/deck?boostIndependent=1").json()["items"]
+        assert [item["id"] for item in repeat] == [item["id"] for item in boosted]
