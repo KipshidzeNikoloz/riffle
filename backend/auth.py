@@ -15,7 +15,8 @@ SESSION_TTL_SECONDS = SESSION_TTL_DAYS * 24 * 60 * 60
 MIN_PASSWORD_LENGTH = 8
 MAX_PASSWORD_LENGTH = 128
 _USERNAME_RE = re.compile(r"^[A-Za-z0-9_.-]{2,32}$")
-_SCRYPT_N = 2**14
+_SCRYPT_N = 2**15
+_SCRYPT_MAXMEM = 64 * 1024 * 1024
 _SCRYPT_R = 8
 _SCRYPT_P = 1
 _DKLEN = 32
@@ -67,6 +68,7 @@ def hash_password(password: str) -> str:
         n=_SCRYPT_N,
         r=_SCRYPT_R,
         p=_SCRYPT_P,
+        maxmem=_SCRYPT_MAXMEM,
         dklen=_DKLEN,
     )
     return f"scrypt${_SCRYPT_N}${_SCRYPT_R}${_SCRYPT_P}${_b64encode(salt)}${_b64encode(digest)}"
@@ -94,6 +96,7 @@ def verify_password(password: object, stored_hash: object) -> bool:
             n=n,
             r=r,
             p=p,
+            maxmem=_SCRYPT_MAXMEM,
             dklen=len(expected),
         )
         return hmac.compare_digest(actual, expected)

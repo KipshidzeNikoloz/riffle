@@ -22,4 +22,8 @@ services:
     # Optional: only if ./data is already owned by UID/GID 1000:1000 and
     # you want to skip the root entrypoint chown entirely.
     # user: "1000:1000"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
     restart: unless-stopped
