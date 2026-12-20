@@ -2311,10 +2311,18 @@ function closeTuneDrawerState() {
   backfillTrackedFeedIds = new Set();
   clearTimeout(backfillPollTimer);
   backfillPollTimer = null;
+  const stillRefreshing = refreshInProgress || pollObservedSyncing || isStatusSyncing(syncStatus);
   stopStatusPolling();
-  if (refreshInProgress || pollObservedSyncing || isStatusSyncing(syncStatus)) {
+  if (stillRefreshing) {
+    // Keep polling so the stream health card and deck stay live after closing Tune.
     pendingRefreshDeckReload = true;
+    pollObservedSyncing = pollObservedSyncing || isStatusSyncing(syncStatus);
+    if (isAuthenticatedStreamActive()) {
+      statusPollTimer = setTimeout(pollStatusLoop, 600);
+    }
+    return;
   }
+  pendingRefreshDeckReload = false;
   refreshInProgress = false;
   refreshStartedAt = 0;
   pollObservedSyncing = false;
@@ -4126,6 +4134,7 @@ function formatSyncSummary() {
 
 function patchSyncStatusBox() {
   patchTopSyncPill();
+  patchStreamHealthCard();
   const box = document.getElementById('sync-status-box');
   if (!box) return;
   const dot = box.querySelector('.status-dot');
@@ -4149,13 +4158,12 @@ function patchSyncStatusBox() {
 
 async function pollStatusLoop() {
   stopStatusPolling();
-  if (!tuneDrawerOpen) return;
   if (!refreshInProgress && !isStatusSyncing(syncStatus) && !pendingRefreshDeckReload) return;
   const token = statusPollToken;
 
   try {
     const data = await getStatus();
-    if (token !== statusPollToken || !tuneDrawerOpen) return;
+    if (token !== statusPollToken) return;
     if (data && typeof data === 'object') {
       syncStatus = { ...syncStatus, ...data };
       isOffline = Boolean(data.offline || data.status === 'offline');
@@ -4201,7 +4209,7 @@ async function pollStatusLoop() {
       if (tuneDrawerOpen) renderSheet();
     }
   } catch {
-    if (token !== statusPollToken || !tuneDrawerOpen) return;
+    if (token !== statusPollToken) return;
     if (refreshInProgress) {
       refreshInProgress = false;
       refreshStartedAt = 0;
@@ -4220,14 +4228,6 @@ async function startManualRefresh() {
 
   try {
     const res = await triggerRefresh();
-    if (!tuneDrawerOpen) {
-      // Closed mid-request: reset local state; reopening Tune will resume from server status.
-      refreshInProgress = false;
-      refreshStartedAt = 0;
-      pendingRefreshDeckReload = true;
-      patchSyncStatusBox();
-      return;
-    }
     const nextStatus = extractStatusObject(res);
     if (nextStatus) {
       syncStatus = { ...syncStatus, ...nextStatus };
@@ -5325,8 +5325,8 @@ function heroExcerptFor(card) {
   return result;
 }
 
-function renderHeroExcerptHtml(card) {
-  const paragraphs = heroExcerptFor(card);
+function renderHeroExcerptHtml(card, maxParagraphs = 2) {
+  const paragraphs = heroExcerptFor(card).slice(0, Math.max(1, maxParagraphs));
   if (paragraphs.length === 0) return '';
   return `
     <div class="hero-excerpt">
@@ -5335,8 +5335,34 @@ function renderHeroExcerptHtml(card) {
   `;
 }
 
-function heroCodePreviewFor(card) {
-  if (!(card?.heroArchetype === 'code-card') || !card.codePreviewSnippet?.code) return '';
+function heroArchetypeFor(card) {
+  const raw = card?.heroArchetype;
+  if (['photo-hero', 'photo-essay', 'code-card', 'typographic-poster'].includes(raw)) return raw;
+  if (card?.codePreviewSnippet?.code && !card?.heroImage) return 'code-card';
+  if (card?.heroImage) return 'photo-hero';
+  return 'typographic-poster';
+}
+
+function cardImageBlocks(card) {
+  const blocks = Array.isArray(card?.blocks) ? card.blocks : [];
+  return blocks.filter(
+    (block) => block && block.type === 'image' && proxiedMediaUrl(block.proxiedUrl || block.url)
+  );
+}
+
+function heroCoverImageUrl(card, archetype) {
+  if (!card || failedImageIds.has(card.id)) return '';
+  const heroUrl = proxiedMediaUrl(card.heroImage?.proxiedUrl || card.heroImage?.url);
+  if (heroUrl) return heroUrl;
+  if (archetype === 'photo-essay') {
+    const firstImage = cardImageBlocks(card)[0];
+    if (firstImage) return proxiedMediaUrl(firstImage.proxiedUrl || firstImage.url);
+  }
+  return '';
+}
+
+function heroCodePreviewFor(card, archetype = card?.heroArchetype) {
+  if (!(archetype === 'code-card') || !card.codePreviewSnippet?.code) return '';
   const vw = typeof window !== 'undefined' ? window.innerWidth || 420 : 420;
   const vh = typeof window !== 'undefined' ? window.innerHeight || 800 : 800;
   const contentWidth = Math.max(240, Math.min(vw - (vw < 600 ? 36 : vw < 1100 ? 48 : 56), 704));
@@ -5356,41 +5382,96 @@ function heroCodePreviewFor(card) {
 }
 
 function renderHeroSlide(card, blog) {
+  const archetype = heroArchetypeFor(card);
+  const isPoster = archetype === 'typographic-poster';
+  const isCode = archetype === 'code-card';
+  const isPhotoEssay = archetype === 'photo-essay';
   const accent = safeAccentHex(state.theme === 'dark' ? blog.accentDark : blog.accentLight);
   const isTech = blog.typographyStyle === 'technical';
-  const heroImgUrl = failedImageIds.has(card.id)
-    ? ''
-    : proxiedMediaUrl(card.heroImage?.proxiedUrl || card.heroImage?.url);
+  const blocks = Array.isArray(card.blocks) ? card.blocks : [];
+  const imageBlocks = cardImageBlocks(card);
+  const heroImgUrl = heroCoverImageUrl(card, archetype);
+  const heroAlt =
+    card.heroImage?.alt || imageBlocks[0]?.caption || imageBlocks[0]?.alt || card.title;
   const author = String(card.author || blog.author || '').trim();
-  const kickerText = heroKickerText(card, blog);
+  const topicText = topicLabelFor(card, blog);
+  const mins = Number(card.estimatedReadMinutes) || 1;
+  const kickerText = topicText || 'Independent blog';
+
+  const galleryHtml =
+    isPhotoEssay && heroImgUrl
+      ? `
+        <div class="hero-gallery-bar">
+          <span class="hero-gallery-count">${esc(
+            imageBlocks.length > 0 ? countLabel(imageBlocks.length, 'frame') : 'Gallery'
+          )}</span>
+          <span class="hero-gallery-cue">Swipe for gallery <span aria-hidden="true">→</span></span>
+        </div>
+      `
+      : '';
 
   const coverHtml = heroImgUrl
     ? `
       <div class="hero-cover-frame is-loading" data-hero-loading="true" aria-busy="true">
         <img
           src="${esc(heroImgUrl)}"
-          alt="${esc(card.heroImage?.alt || card.title)}"
+          alt="${esc(heroAlt)}"
           data-hero-card-id="${esc(card.id)}"
           loading="eager"
           decoding="async"
           referrerpolicy="no-referrer"
         />
+        ${galleryHtml}
       </div>
     `
     : '';
 
-  const codeSnippet = heroCodePreviewFor(card);
+  const posterQuoteBlock = isPoster
+    ? blocks.find(
+        (block) =>
+          block?.type === 'blockquote' && String(block.text || '').trim().length >= 20
+      )
+    : null;
+  const posterQuote = posterQuoteBlock ? trimHeroExcerpt(posterQuoteBlock.text, 200) : '';
+
+  const codeSnippet = isCode ? heroCodePreviewFor(card, archetype) : '';
+  const rawCodeLines = String(card.codePreviewSnippet?.code || '')
+    .split('\n')
+    .filter((line) => line.length > 0);
   const codeHtml = codeSnippet
     ? `
-        <div class="code-preview-box">
-          <div class="code-preview-lang">${esc(card.codePreviewSnippet?.language || 'code')}</div>
+        <div class="code-preview-box hero-code-frame">
+          <div class="code-preview-head">
+            <span class="code-preview-lang">${esc(card.codePreviewSnippet?.language || 'code')}</span>
+            <span class="code-preview-meta">${esc(
+              countLabel(Math.max(1, rawCodeLines.length), 'line')
+            )}</span>
+          </div>
           <pre>${esc(codeSnippet)}</pre>
         </div>
       `
     : '';
 
+  const metaLabels = [];
+  if (author) metaLabels.push(author);
+  metaLabels.push(`${mins} min read`);
+  if (card.publishedAt) metaLabels.push(formatAge(card.publishedAt));
+  if (card.isEvergreen) metaLabels.push('Evergreen');
+  const metaHtml = metaLabels.length
+    ? `
+        <div class="hero-meta-chips">
+          ${metaLabels.map((label) => `<span class="hero-meta-chip">${esc(label)}</span>`).join('')}
+        </div>
+      `
+    : '';
+
   return `
-    <div class="hero-layout is-f-card">
+    <div class="hero-layout is-f-card is-archetype-${archetype}" data-archetype="${archetype}">
+      ${
+        isPoster
+          ? `<div class="hero-poster-ornament" aria-hidden="true"><span class="hero-poster-mark">“</span><span class="hero-poster-rule"></span></div>`
+          : ''
+      }
       <div class="hero-body">
         ${coverHtml}
         <div class="hero-text-stack">
@@ -5400,10 +5481,15 @@ function renderHeroSlide(card, blog) {
               ${esc(card.title)}
             </button>
           </h1>
-          ${author ? `<div class="hero-author">${esc(author)}</div>` : ''}
           <div class="hero-accent-rule" style="background: ${accent};" aria-hidden="true"></div>
-          ${renderHeroExcerptHtml(card)}
-          ${codeHtml}
+          ${
+            isPoster && posterQuote
+              ? `<blockquote class="hero-poster-quote" dir="auto">${esc(posterQuote)}</blockquote>`
+              : ''
+          }
+          ${isCode ? codeHtml : ''}
+          ${renderHeroExcerptHtml(card, isCode ? 1 : 2)}
+          ${metaHtml}
         </div>
       </div>
     </div>
@@ -5472,7 +5558,7 @@ function renderCarouselSlide(card, blog, slide, slideNum) {
 
   if (slide.kind === 'reader-handoff') {
     return `
-      <div class="carousel-slide">
+      <div class="carousel-slide is-handoff-slide">
         <div class="carousel-content">
           <div class="carousel-inner">
             <div class="handoff-box">
@@ -5517,7 +5603,7 @@ function renderCarouselSlide(card, blog, slide, slideNum) {
     const nextBlog = nextCard ? resolveBlogForArticle(nextCard) : null;
     const mins = Number(card.estimatedReadMinutes) || 1;
     return `
-      <div class="carousel-slide">
+      <div class="carousel-slide is-outtro-slide">
         <div class="carousel-content">
           <div class="carousel-inner">
             <div class="outtro-box">
@@ -5552,12 +5638,22 @@ function renderCarouselSlide(card, blog, slide, slideNum) {
   }
 
   const isPageOne = slideNum === 1 && !isTechnical;
+  const slideBlocks = Array.isArray(slide.blocks) ? slide.blocks : [];
+  const isQuoteSlide =
+    slideBlocks.length > 0 && slideBlocks.every((block) => block && block.type === 'blockquote');
+  const isCodeSlide =
+    slideBlocks.length > 0 && slideBlocks.every((block) => block && block.type === 'code');
+  const slideKind = isQuoteSlide ? 'quote' : isCodeSlide ? 'code' : 'content';
 
   return `
-    <div class="carousel-slide ${isPageOne ? 'is-page-one' : ''}" data-page="${slideNum}">
+    <div
+      class="carousel-slide ${isPageOne ? 'is-page-one' : ''} ${isQuoteSlide ? 'is-quote-slide' : ''} ${isCodeSlide ? 'is-code-slide' : ''}"
+      data-page="${slideNum}"
+      data-slide-kind="${slideKind}"
+    >
       <div class="carousel-content">
         <div class="carousel-inner">
-          ${renderSlideBlocks(slide.blocks || [], isTechnical)}
+          ${renderSlideBlocks(slideBlocks, isTechnical)}
         </div>
       </div>
     </div>
@@ -5752,6 +5848,18 @@ function searchShortcutLabel() {
   return /Mac|iPhone|iPad|iPod/i.test(platform) ? '⌘K' : 'Ctrl K';
 }
 
+function accountMonogramLetter() {
+  const user = authState?.user || {};
+  const name = String(user.displayName || user.username || '').trim();
+  return (name[0] || '?').toUpperCase();
+}
+
+function followingTopicPillText() {
+  const count = Array.isArray(state.followedFeedIds) ? state.followedFeedIds.length : 0;
+  if (count <= 0) return '';
+  return `Following · ${countLabel(count, 'blog')}`;
+}
+
 function renderTopChromeHtml(scopedBlog) {
   if (scopedBlog) {
     const isFollowing = state.followedFeedIds.includes(scopedBlog.id);
@@ -5820,6 +5928,12 @@ function renderTopChromeHtml(scopedBlog) {
   const isFollowingActive = streamMode === 'following';
   const syncing = refreshInProgress || isStatusSyncing(syncStatus);
   const offline = Boolean(syncStatus?.offline || syncStatus?.status === 'offline' || isOffline);
+  const followingPill = followingTopicPillText();
+  const topicPillLabel = streamMode === 'following' && followingPill ? followingPill : activeTopicsLabel();
+  const topicPillAria =
+    streamMode === 'following' && followingPill
+      ? `Following: ${countLabel(state.followedFeedIds.length, 'blog')}. Open topics`
+      : `Topics: ${activeTopicsLabel()}`;
 
   return `
     <header class="top-chrome">
@@ -5847,6 +5961,10 @@ function renderTopChromeHtml(scopedBlog) {
           Following
         </button>
       </nav>
+      <button type="button" class="chrome-pill browse-pill" data-action="open-browse" aria-label="Browse all blogs">
+        ${icon('compass', { size: 15 })}
+        <span class="pill-label">Browse</span>
+      </button>
       <div class="top-sync-pill" role="status" aria-live="polite">
         <span class="status-dot ${syncing ? 'is-syncing' : offline ? 'is-offline' : ''}"></span>
         <span data-top-sync-text>${esc(formatTopSyncText())}</span>
@@ -5856,9 +5974,9 @@ function renderTopChromeHtml(scopedBlog) {
         class="chrome-pill topic-pill"
         data-action="open-topics"
         aria-haspopup="dialog"
-        aria-label="Topics: ${esc(activeTopicsLabel())}"
+        aria-label="${esc(topicPillAria)}"
       >
-        <span>${esc(activeTopicsLabel())}</span>
+        <span>${esc(topicPillLabel)}</span>
         <span class="topic-caret" aria-hidden="true">▾</span>
       </button>
       <button type="button" class="chrome-pill search-trigger" data-action="open-search">
@@ -5868,10 +5986,6 @@ function renderTopChromeHtml(scopedBlog) {
         <span class="sr-only">Search articles, blogs, and topics</span>
       </button>
       <div class="top-chrome-actions">
-        <button type="button" class="chrome-pill browse-pill" data-action="open-browse" aria-label="Browse all blogs">
-          ${icon('compass', { size: 15 })}
-          <span class="pill-label">Browse</span>
-        </button>
         <button type="button" class="chrome-pill saved-pill" data-action="open-saved" aria-label="Saved shelf">
           ${icon('bookmark', { size: 15 })}
           <span class="pill-label">Saved</span>
@@ -5882,11 +5996,36 @@ function renderTopChromeHtml(scopedBlog) {
           <span class="tune-dot" aria-hidden="true"></span>
         </button>
         <button type="button" class="chrome-pill account-pill" data-action="open-account" aria-label="Account menu">
-          ${icon('user', { size: 15 })}
+          <span class="account-monogram" aria-hidden="true">${esc(accountMonogramLetter())}</span>
           <span class="pill-label">Account</span>
         </button>
       </div>
     </header>
+  `;
+}
+
+function renderStreamTopicsRowHtml(scopedBlog) {
+  if (scopedBlog || !state.onboardingComplete || isStarterFollowVisible()) return '';
+  const selected = (topics || []).filter((topic) => state.selectedTopics.includes(topic.id));
+  if (selected.length === 0) return '';
+  return `
+    <nav class="stream-topics-row" aria-label="Your topics" data-no-drag="true">
+      ${selected
+        .map(
+          (topic) => `
+        <button
+          type="button"
+          class="topic-chip stream-topic-chip"
+          data-action="toggle-topic"
+          data-topic-id="${esc(topic.id)}"
+          aria-pressed="true"
+        >
+          ${icon(topic.id, { size: 14 })}
+          <span>${esc(topic.label)}</span>
+        </button>`
+        )
+        .join('')}
+    </nav>
   `;
 }
 
@@ -5978,12 +6117,183 @@ function renderRiverPanel() {
       <div class="river-timeline">
         ${items.join('')}
       </div>
-      <div class="river-footer">${
-        typeof window !== 'undefined' && window.isSecureContext && 'serviceWorker' in navigator
-          ? `${countLabel(deck.length, 'post')} cached offline`
-          : `${countLabel(deck.length, 'post')} in this deck`
-      }</div>
     </aside>
+  `;
+}
+
+function healthCachedCountLabel(count) {
+  const noun = countLabel(count, 'post');
+  const offlineSupported =
+    typeof window !== 'undefined' && window.isSecureContext && 'serviceWorker' in navigator;
+  return offlineSupported ? `${noun} cached offline` : `${noun} in this stream`;
+}
+
+function streamHealthPresentation() {
+  const syncing = Boolean(refreshInProgress || isStatusSyncing(syncStatus));
+  const offline = Boolean(syncStatus?.offline || syncStatus?.status === 'offline' || isOffline);
+  const active = syncStatus?.activeJob || null;
+  const rawCompleted = Number(active?.completedCount ?? syncStatus?.completedCount);
+  const rawTotal = Number(active?.totalCount ?? syncStatus?.totalCount);
+  const total = Number.isFinite(rawTotal) && rawTotal > 0 ? Math.floor(rawTotal) : 0;
+  const completed =
+    total > 0
+      ? Math.max(0, Math.min(total, Number.isFinite(rawCompleted) ? Math.floor(rawCompleted) : 0))
+      : 0;
+  const lastAt = syncStatus?.lastCompletedAt || syncStatus?.lastRefreshedAt || null;
+  const degraded = Math.max(0, Number(syncStatus?.degradedFeedCount || 0) || 0);
+  const cachedPosts = Array.isArray(deck) ? deck.length : 0;
+
+  let state = 'idle';
+  let title = 'Synced';
+  let status = lastAt ? `Last sync ${formatRelativeTime(lastAt)}` : 'Ready to read';
+  if (syncing) {
+    state = 'syncing';
+    title = 'Refreshing feeds';
+    status = total > 0 ? `${completed} of ${total} feeds checked` : 'Checking your feeds…';
+  } else if (offline) {
+    state = 'offline';
+    title = 'Offline';
+    status = cachedPosts > 0 ? 'Showing your cached stream.' : 'No cached stream available yet.';
+  }
+
+  const degradedNote =
+    !syncing && degraded > 0
+      ? `${degraded} ${degraded === 1 ? 'feed needs' : 'feeds need'} attention`
+      : '';
+
+  return {
+    state,
+    syncing,
+    offline,
+    title,
+    status,
+    total,
+    completed,
+    progressPct: total > 0 ? Math.max(0, Math.min(100, Math.round((completed / total) * 100))) : 0,
+    degradedNote,
+    cachedPosts,
+    buttonLabel: syncing ? 'Syncing…' : 'Refresh now'
+  };
+}
+
+function renderStreamHealthHtml() {
+  if (!deck.length) return '';
+  const health = streamHealthPresentation();
+  const dotClass = health.syncing ? 'is-syncing' : health.offline ? 'is-offline' : '';
+  const progressAttrs =
+    health.total > 0
+      ? `aria-valuemin="0" aria-valuemax="${health.total}" aria-valuenow="${health.completed}"`
+      : '';
+  return `
+    <aside class="stream-health-card is-${health.state}" data-stream-health aria-label="Stream health">
+      <div class="stream-health-head">
+        <span class="status-dot ${dotClass}" data-health-dot></span>
+        <span class="stream-health-title" data-health-title>${esc(health.title)}</span>
+      </div>
+      <p class="stream-health-status" role="status" aria-live="polite" data-health-status>${esc(health.status)}</p>
+      <div
+        class="stream-health-progress ${health.total > 0 ? '' : 'is-indeterminate'}"
+        data-health-progress
+        role="progressbar"
+        aria-label="Feed refresh progress"
+        ${progressAttrs}
+        ${health.syncing ? '' : 'hidden'}
+      >
+        <span
+          class="stream-health-progress-fill"
+          data-health-progress-fill
+          style="${health.syncing && health.total > 0 ? `width: ${health.progressPct}%` : ''}"
+        ></span>
+      </div>
+      <p class="stream-health-note" data-health-note ${health.degradedNote ? '' : 'hidden'}>${esc(health.degradedNote)}</p>
+      <div class="stream-health-footer">
+        <span class="stream-health-cached" data-health-cached>${esc(healthCachedCountLabel(health.cachedPosts))}</span>
+        <button
+          type="button"
+          class="btn-secondary stream-health-refresh"
+          data-action="refresh-feeds"
+          data-health-refresh
+          ${health.syncing ? 'disabled' : ''}
+        >${esc(health.buttonLabel)}</button>
+      </div>
+    </aside>
+  `;
+}
+
+function renderRightRailHtml() {
+  if (!deck.length) return '';
+  return `
+    <div class="desktop-rail-stack">
+      ${renderRiverPanel()}
+      ${renderStreamHealthHtml()}
+    </div>
+  `;
+}
+
+function patchStreamHealthCard() {
+  const cardEl = document.querySelector('[data-stream-health]');
+  if (!cardEl) return;
+  const health = streamHealthPresentation();
+  cardEl.classList.toggle('is-syncing', health.state === 'syncing');
+  cardEl.classList.toggle('is-offline', health.state === 'offline');
+  cardEl.classList.toggle('is-idle', health.state === 'idle');
+  const dot = cardEl.querySelector('[data-health-dot]');
+  if (dot) {
+    dot.classList.toggle('is-syncing', health.syncing);
+    dot.classList.toggle('is-offline', !health.syncing && health.offline);
+  }
+  const title = cardEl.querySelector('[data-health-title]');
+  if (title) title.textContent = health.title;
+  const status = cardEl.querySelector('[data-health-status]');
+  if (status) status.textContent = health.status;
+  const progress = cardEl.querySelector('[data-health-progress]');
+  if (progress) {
+    progress.hidden = !health.syncing;
+    progress.classList.toggle('is-indeterminate', health.total <= 0);
+    if (health.total > 0) {
+      progress.setAttribute('aria-valuemin', '0');
+      progress.setAttribute('aria-valuemax', String(health.total));
+      progress.setAttribute('aria-valuenow', String(health.completed));
+    } else {
+      progress.removeAttribute('aria-valuemin');
+      progress.removeAttribute('aria-valuemax');
+      progress.removeAttribute('aria-valuenow');
+    }
+  }
+  const fill = cardEl.querySelector('[data-health-progress-fill]');
+  if (fill) fill.style.width = health.total > 0 ? `${health.progressPct}%` : '';
+  const note = cardEl.querySelector('[data-health-note]');
+  if (note) {
+    note.textContent = health.degradedNote;
+    note.hidden = !health.degradedNote;
+  }
+  const cached = cardEl.querySelector('[data-health-cached]');
+  if (cached) cached.textContent = healthCachedCountLabel(health.cachedPosts);
+  const btn = cardEl.querySelector('[data-health-refresh]');
+  if (btn) {
+    btn.disabled = health.syncing;
+    btn.textContent = health.buttonLabel;
+  }
+}
+
+function renderWhyPostNoteHtml(card) {
+  const label = String(card?.reasonLabel || '').trim();
+  if (!label) return '';
+  return `
+    <p class="why-post-note" aria-label="Why this post">
+      <span class="why-post-icon" aria-hidden="true">${icon('sparkles', { size: 13 })}</span>
+      <span class="why-post-text">${esc(label)}</span>
+    </p>
+  `;
+}
+
+function renderMobileGestureCueHtml() {
+  return `
+    <div class="mobile-gesture-row" aria-hidden="true">
+      <span class="gesture-cue"><span class="gesture-symbol gesture-arrow">↑</span> Next post</span>
+      <span class="gesture-cue"><span class="gesture-symbol">→</span> Read post</span>
+      <span class="gesture-cue"><span class="gesture-symbol">♥</span> Like</span>
+    </div>
   `;
 }
 
@@ -6004,7 +6314,7 @@ function renderStream() {
   streamMount.hidden = false;
 
   const scopedBlog = scopedBlogId ? blogById.get(scopedBlogId) || { id: scopedBlogId, title: 'Blog' } : null;
-  const topChromeHtml = `${renderTopChromeHtml(scopedBlog)}${renderInsecureNoticeHtml()}`;
+  const topChromeHtml = `${renderTopChromeHtml(scopedBlog)}${renderStreamTopicsRowHtml(scopedBlog)}${renderInsecureNoticeHtml()}`;
 
   // First-Boot Live Sync Card or initial deck loading state
   if ((deckLoading || isStatusSyncing(syncStatus)) && deck.length === 0 && !isStarterFollowVisible()) {
@@ -6230,7 +6540,7 @@ function renderStream() {
         <div class="stage-card-column">
           <div class="next-card-peek" aria-hidden="true"></div>
           <div class="card-shell">
-            <article id="card-stage" class="post-card ${postAnimClass}" data-slide="${slideIndex}" aria-label="${esc(card.title)}" style="--header-compact: ${slideIndex === 0 ? '0' : '1'}">
+            <article id="card-stage" class="post-card ${postAnimClass}" data-slide="${slideIndex}" data-archetype="${esc(heroArchetypeFor(card))}" aria-label="${esc(card.title)}" style="--header-compact: ${slideIndex === 0 ? '0' : '1'}">
               <div class="card-top">
                 <div class="card-folio-row">
                   <span class="card-folio-source">${slideIndex === 0 ? '' : esc(blog.title)}</span>
@@ -6258,9 +6568,9 @@ function renderStream() {
                            class="blog-more-pill"
                            data-action="open-creator-profile"
                            data-blog-id="${esc(blog.id)}"
-                           aria-label="Blog profile: ${esc(blog.title)}"
+                           aria-label="More from ${esc(blog.title)}"
                          >
-                           <span>Blog profile</span>
+                           <span>More from blog</span>
                            <span aria-hidden="true">›</span>
                          </button>`
                   }
@@ -6275,6 +6585,8 @@ function renderStream() {
                 <div class="slide-bars ${useSegmentedSlider ? 'is-slider' : ''}">${slideBars}</div>
               </div>
             </article>
+
+            ${renderWhyPostNoteHtml(card)}
 
             <footer class="card-dock" aria-label="Article actions">
               <button
@@ -6316,10 +6628,11 @@ function renderStream() {
                 <span>More</span>
               </button>
             </footer>
+            ${renderMobileGestureCueHtml()}
           </div>
         </div>
 
-        ${renderRiverPanel()}
+        ${renderRightRailHtml()}
       </main>
     </div>
   `;

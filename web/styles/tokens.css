@@ -89,10 +89,21 @@
   --reader-size: 1.0625rem;
   --reader-line-height: 1.72;
 
-  /* Radii & Spacing */
+  /* Radii & Sizing */
   --radius-card: 28px;
   --radius-sm: 12px;
   --radius-pill: 999px;
+  --size-topbar: 54px;
+  --size-mobile-header: 50px;
+  --size-dock: 52px;
+  --size-touch: 44px;
+  --size-chip-hit: 44px;
+
+  /* Recessed code surfaces */
+  --code-frame-bg: #1D1813;
+  --code-frame-ink: #F1E9DD;
+  --code-frame-muted: #C8B9A6;
+  --code-frame-border: rgba(255, 232, 204, 0.14);
 
   /* Z-index layers */
   --z-peek: 6;
@@ -147,6 +158,11 @@ html[data-theme="dark"] {
   --shadow-card: var(--glass-shadow);
   --shadow-sheet: 0 -14px 44px rgba(8, 6, 4, 0.62);
   --scrim-backdrop: rgba(10, 8, 6, 0.62);
+
+  --code-frame-bg: #15110D;
+  --code-frame-ink: #F1E9DD;
+  --code-frame-muted: #C8B9A6;
+  --code-frame-border: rgba(255, 232, 204, 0.12);
 }
 
 @media (prefers-reduced-motion: reduce) {
