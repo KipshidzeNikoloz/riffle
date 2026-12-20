@@ -741,7 +741,8 @@ COMMIT;
             "iconUrl": icon_url,
             "iconFetchedAt": row["icon_fetched_at"] if "icon_fetched_at" in row.keys() else None,
         }
-        if icon_url:
+        site_url = str(row["site_url"] or "").strip()
+        if icon_url or config.clean_public_http_url(site_url):
             result["iconEndpoint"] = f"/api/feeds/{row['id']}/icon"
         return result
 

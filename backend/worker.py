@@ -79,6 +79,22 @@ def _safe_urljoin(base: str, ref: Any) -> str | None:
     return _safe_http_url(joined)
 
 
+async def _safe_redirect_target(current_url: str, location: str | None) -> str | None:
+    if not location:
+        return None
+    next_url = _safe_urljoin(current_url, location)
+    if not next_url:
+        return None
+    if (
+        urlparse(current_url).scheme.lower() == "https"
+        and urlparse(next_url).scheme.lower() != "https"
+    ):
+        return None
+    if not await asyncio.to_thread(config.is_safe_public_url, next_url):
+        return None
+    return next_url
+
+
 async def _fetch_article_html(
     client: httpx.AsyncClient,
     url: str,
@@ -97,18 +113,10 @@ async def _fetch_article_html(
             if hasattr(client, "stream"):
                 async with client.stream("GET", current_url, follow_redirects=False) as resp:
                     if resp.status_code in (301, 302, 303, 307, 308):
-                        location = resp.headers.get("location")
-                        if not location:
-                            return ""
-                        next_url = _safe_urljoin(current_url, location)
+                        next_url = await _safe_redirect_target(
+                            current_url, resp.headers.get("location")
+                        )
                         if not next_url:
-                            return ""
-                        if (
-                            urlparse(current_url).scheme.lower() == "https"
-                            and urlparse(next_url).scheme.lower() != "https"
-                        ):
-                            return ""
-                        if not await asyncio.to_thread(config.is_safe_public_url, next_url):
                             return ""
                         current_url = next_url
                         continue
@@ -131,10 +139,22 @@ async def _fetch_article_html(
                     return raw_bytes.decode(encoding, errors="replace")
             else:
                 resp = await client.get(current_url)
+                if resp.status_code in (301, 302, 303, 307, 308):
+                    next_url = await _safe_redirect_target(
+                        current_url, resp.headers.get("location")
+                    )
+                    if not next_url:
+                        return ""
+                    current_url = next_url
+                    continue
                 resp.raise_for_status()
                 content_type = resp.headers.get("content-type", "").lower()
                 if content_type and "html" not in content_type and "xml" not in content_type and "text" not in content_type:
                     return ""
+                content_length = resp.headers.get("content-length")
+                if content_length and content_length.isdigit() and int(content_length) > MAX_ARTICLE_BYTES:
+                    return ""
+                # Fallback clients without streaming support are capped after load.
                 if len(resp.content) > MAX_ARTICLE_BYTES:
                     return ""
                 return resp.text

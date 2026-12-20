@@ -631,6 +631,79 @@ def test_following_ignores_stale_followed_feed_ids(tmp_path, monkeypatch):
         assert boot["stats"]["followedCount"] == 0
 
 
+def test_following_deck_caps_and_balances_multiple_followed_feeds():
+    state = ranking.default_taste()
+    state["followedFeedIds"] = ["feed-a", "feed-b", "feed-c"]
+    blogs = [
+        {"id": fid, "title": f"Blog {fid[-1].upper()}", "topics": []}
+        for fid in ("feed-a", "feed-b", "feed-c")
+    ]
+    articles = []
+    for i in range(8):
+        articles.append(
+            {
+                "id": f"a-{i}",
+                "feedId": "feed-a",
+                "title": f"A {i}",
+                "topics": [],
+                "wordCount": 200,
+                "estimatedReadMinutes": 3,
+                "qualityScore": 0.95,
+                "publishedAt": f"2026-12-19T{10 + i:02d}:00:00Z",
+            }
+        )
+    for fid in ("feed-b", "feed-c"):
+        for i in range(2):
+            articles.append(
+                {
+                    "id": f"{fid}-{i}",
+                    "feedId": fid,
+                    "title": f"{fid} {i}",
+                    "topics": [],
+                    "wordCount": 200,
+                    "estimatedReadMinutes": 3,
+                    "qualityScore": 0.7,
+                    "publishedAt": "2026-12-10T00:00:00Z",
+                }
+            )
+
+    deck = ranking.compose_deck("following", state, articles, blogs, limit=12)
+    items = deck["items"]
+    counts: dict[str, int] = {}
+    for item in items:
+        counts[item["feedId"]] = counts.get(item["feedId"], 0) + 1
+        assert item["reasonLabel"].startswith("Because you follow Blog ")
+    assert counts == {"feed-a": 2, "feed-b": 2, "feed-c": 2}
+    assert len(items) == 6
+    first_ids = [item["id"] for item in items]
+    second_ids = [item["id"] for item in ranking.compose_deck(
+        "following", state, articles, blogs, limit=12
+    )["items"]]
+    assert first_ids == second_ids
+
+
+def test_following_deck_single_feed_fallback_allows_up_to_limit():
+    state = ranking.default_taste()
+    state["followedFeedIds"] = ["feed-solo"]
+    blogs = [{"id": "feed-solo", "title": "Solo Blog", "topics": []}]
+    articles = [
+        {
+            "id": f"solo-{i}",
+            "feedId": "feed-solo",
+            "title": f"Solo {i}",
+            "topics": [],
+            "wordCount": 200,
+            "estimatedReadMinutes": 3,
+            "qualityScore": 0.8,
+            "publishedAt": f"2026-12-{19 - i:02d}T00:00:00Z",
+        }
+        for i in range(5)
+    ]
+    items = ranking.compose_deck("following", state, articles, blogs, limit=4)["items"]
+    assert [item["id"] for item in items] == ["solo-0", "solo-1", "solo-2", "solo-3"]
+    assert all(item["feedId"] == "feed-solo" for item in items)
+
+
 def test_deck_omits_reader_html_and_queries_lean_candidates(tmp_path, monkeypatch):
     with _make_client(tmp_path, monkeypatch) as client:
         database = app_mod.app.state.db

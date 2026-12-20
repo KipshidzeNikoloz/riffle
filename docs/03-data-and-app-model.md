@@ -63,7 +63,7 @@ export interface Feed {
   // Favicon metadata (best-effort from feed/HTML discovery)
   iconUrl: string;                // Stored source icon URL, or "" when unknown
   iconFetchedAt?: string | null;
-  iconEndpoint?: string;          // "/api/feeds/:id/icon" when an icon URL is known
+  iconEndpoint?: string;          // "/api/feeds/:id/icon" when an icon URL or public site URL is known
 }
 ```
 
@@ -334,7 +334,7 @@ Because there is no multi-tenant commercial bloat, the server API stays tiny and
 | `GET /api/search` | Searches visible cached articles via FTS5/search_text with bounded pagination. |
 | `GET/POST /api/feeds` & `PATCH/DELETE /api/feeds/:id` | List/search with limit/offset pagination, probe/add (duplicate-safe), edit (title/topics/pause), and remove owned imported feeds; curated/shared feeds are read-only through this API. |
 | `GET /api/feeds/:id/articles` | Paginated creator/archive stream for a blog. |
-| `GET /api/feeds/:id/icon` | SSRF-safe, cached favicon proxy. Uses the feed's stored `iconUrl` (persisted from probe metadata/discovery, Atom `<icon>`, RSS `<image>`, JSON Feed `icon`, or HTML `<link rel="icon">`/`apple-touch-icon` discovery) and falls back to the site's `/favicon.ico`; sniffs ICO/PNG/JPEG/GIF/WebP with a 256 KB cap, negatively caches repeated missing/failed fetches briefly, and returns `404` with `Cache-Control: private, no-store` when unavailable. Feed summaries include `iconUrl`/`iconEndpoint` when an icon URL is known. |
+| `GET /api/feeds/:id/icon` | SSRF-safe, cached favicon proxy. Uses the feed's stored `iconUrl` (persisted from probe metadata/discovery, Atom `<icon>`, RSS `<image>`, JSON Feed `icon`, or HTML `<link rel="icon">`/`apple-touch-icon` discovery) and falls back to the site's `/favicon.ico`; sniffs ICO/PNG/JPEG/GIF/WebP with a 256 KB cap, negatively caches repeated missing/failed fetches briefly, and returns `404` with `Cache-Control: private, no-store` when unavailable. Feed summaries include `iconUrl` when a stored icon URL is known, and `iconEndpoint` when a stored icon URL or public site URL is known (so clients can lazy-load the `/favicon.ico` fallback). |
 | `GET/POST /api/feeds/:id/backfill` | List and queue opt-in sitemap backfill runs for owned/admin feeds. |
 | `POST /api/events` | Batch-ingests interaction signals (dwell, carousel depth, like, save, follow, mute, less-like-this, open-original) atomically into the user's taste. |
 | `PUT /api/taste` | Update Tune Drawer dials, topics, followed/muted feeds, and reader prefs (`fontFamily`, `fontSize`, `lineHeight`, `columnWidth`, `paperTint`, `showCardMeta`, `reduceMotion`); current taste is returned by `/api/bootstrap`. |

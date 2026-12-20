@@ -407,6 +407,7 @@ def test_public_profile_privacy_self_access_follows_and_shared_shelves(tmp_path,
                 "topics",
                 "accentLight",
                 "accentDark",
+                "iconEndpoint",
             }
 
         assert len(body["sharedHighlights"]) == 1
@@ -433,6 +434,7 @@ def test_public_profile_privacy_self_access_follows_and_shared_shelves(tmp_path,
             "topics",
             "accentLight",
             "accentDark",
+            "iconEndpoint",
         }
         raw_text = res.text
         assert "https://alice-private.example/feed.xml" not in raw_text
@@ -564,6 +566,7 @@ def test_packs_endpoints_with_temp_pack_json_follow_and_opml(tmp_path, monkeypat
                 "topics",
                 "accentLight",
                 "accentDark",
+                "iconEndpoint",
             }
         assert len(detail["articles"]) == 2
         assert [a["feedId"] for a in detail["articles"]] == [f0["id"], f1["id"]]
@@ -716,6 +719,7 @@ def test_discovery_hub_is_deterministic_algorithmic_and_pack_aware(tmp_path, mon
                 "topics",
                 "accentLight",
                 "accentDark",
+                "iconEndpoint",
             }
 
         pick = data["pickOfDay"]
@@ -728,6 +732,7 @@ def test_discovery_hub_is_deterministic_algorithmic_and_pack_aware(tmp_path, mon
             "topics",
             "accentLight",
             "accentDark",
+            "iconEndpoint",
             "reasonLabel",
         }
         assert pick["reasonLabel"]
@@ -788,6 +793,7 @@ def test_discovery_deck_exclusions_dismiss_undo_determinism_topics_and_latest_ar
                 "topics",
                 "accentLight",
                 "accentDark",
+                "iconEndpoint",
                 "reasonLabel",
                 "latestArticle",
             }
