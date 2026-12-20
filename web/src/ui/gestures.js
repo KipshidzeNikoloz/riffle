@@ -23,6 +23,7 @@ export function attachGestures({
   onToggleTune,
   onToggleTheme
 }) {
+  const DRAG_THRESHOLD = 10;
   let pointerState = null;
   let touchBoundaryState = null;
   let touchAllowsNativeScroll = false;
@@ -32,13 +33,32 @@ export function attachGestures({
   let singleTapTimer = null;
   let wheelLocked = false;
   let wheelUnlockTimer = null;
+  let wheelAccX = 0;
+  let wheelAccY = 0;
+  let wheelAccTimer = null;
   let boundaryHandledAt = 0;
+  let suppressClickUntil = 0;
+  let suppressClickTimer = null;
 
   function isInteractiveTarget(target) {
     if (!target || typeof target.closest !== 'function') return false;
     return Boolean(
       target.closest(
-        'button, a, input, textarea, select, label, summary, [contenteditable=""], [contenteditable="true"], [data-no-drag]'
+        'button, a, input, textarea, select, label, summary, [contenteditable=""], [contenteditable="true"]'
+      )
+    );
+  }
+
+  function isNoDragTarget(target) {
+    if (!target || typeof target.closest !== 'function') return false;
+    return Boolean(target.closest('[data-no-drag]'));
+  }
+
+  function isMouseTextTarget(target) {
+    if (!target || typeof target.closest !== 'function') return false;
+    return Boolean(
+      target.closest(
+        '.slides-track .slide-paragraph, .slides-track .slide-heading, .slides-track .slide-blockquote, .slides-track .slide-list, .slides-track .slide-figure figcaption, .slides-track .hero-excerpt, .slides-track .hero-hook, .slides-track .code-preview-box, .slides-track .handoff-copy, .slides-track .handoff-title, .slides-track .outtro-copy, .slides-track .outtro-title'
       )
     );
   }
@@ -67,6 +87,22 @@ export function attachGestures({
     }
   }
 
+  function suppressDragClick() {
+    suppressClickUntil = performance.now() + 100;
+    clearTimeout(suppressClickTimer);
+    suppressClickTimer = setTimeout(() => {
+      suppressClickUntil = 0;
+    }, 120);
+  }
+
+  function onClickCapture(e) {
+    if (performance.now() > suppressClickUntil) return;
+    suppressClickUntil = 0;
+    e.preventDefault();
+    e.stopPropagation();
+    if (typeof e.stopImmediatePropagation === 'function') e.stopImmediatePropagation();
+  }
+
   function triggerBoundaryAction(kind) {
     const now = performance.now();
     if (now - boundaryHandledAt < 250) return;
@@ -80,7 +116,13 @@ export function attachGestures({
 
   function onTouchStart(e) {
     if (!isStreamActive() || isModalOpen()) return;
-    if (e.touches.length !== 1 || isInteractiveTarget(e.target)) {
+    if (e.touches.length !== 1) {
+      touchBoundaryState = null;
+      touchAllowsNativeScroll = false;
+      return;
+    }
+    const stage = getStageEl();
+    if (!stage || !stage.contains(e.target)) {
       touchBoundaryState = null;
       touchAllowsNativeScroll = false;
       return;
@@ -148,12 +190,7 @@ export function attachGestures({
     if (!isStreamActive() || isModalOpen()) return;
     if (pointerState) return;
     if (e.button !== undefined && e.button !== 0) return;
-    if (isInteractiveTarget(e.target)) {
-      clearTimeout(singleTapTimer);
-      singleTapTimer = null;
-      return;
-    }
-    // Let an existing text selection be adjusted instead of starting a swipe.
+    if (isNoDragTarget(e.target)) return;
     if (typeof window !== 'undefined' && window.getSelection && String(window.getSelection()).trim()) {
       return;
     }
@@ -161,13 +198,18 @@ export function attachGestures({
     const stage = getStageEl();
     if (!stage || !stage.contains(e.target)) return;
 
+    const pointerType = e.pointerType || 'mouse';
+    // Mouse/pen drags over prose keep native text selection; touch and gutters/controls swipe.
+    if (pointerType !== 'touch' && isMouseTextTarget(e.target)) return;
+
     clearTimeout(singleTapTimer);
     singleTapTimer = null;
+    suppressClickUntil = 0;
 
     const track = getSlidesTrackEl?.();
     pointerState = {
       id: e.pointerId,
-      pointerType: e.pointerType || 'mouse',
+      pointerType,
       stage,
       slideBody: getSlideBodyEl(),
       track,
@@ -179,6 +221,7 @@ export function attachGestures({
       axis: null,
       delegatedToNativeScroll: false,
       directTrackDrag: false,
+      startedOnInteractive: isInteractiveTarget(e.target),
       target: e.target
     };
   }
@@ -194,7 +237,7 @@ export function attachGestures({
     const dy = e.clientY - pointerState.startY;
 
     if (!pointerState.axis) {
-      if (Math.abs(dx) < 10 && Math.abs(dy) < 10) return;
+      if (Math.hypot(dx, dy) <= DRAG_THRESHOLD) return;
       const axis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
 
       // Yield to native internal vertical scroll when the slide body can still scroll in this direction
@@ -204,40 +247,55 @@ export function attachGestures({
         return;
       }
 
-      // Yield horizontal touch drags inside slides-track to 60fps CSS scroll-snap (unless at outer edge)
-      if (axis === 'x' && pointerState.pointerType === 'touch' && pointerState.track) {
+      // Touch drags starting inside the slides-track use native pan-x/snap (header/folio use direct drag).
+      const trackContainsTarget = Boolean(
+        pointerState.track && pointerState.track.contains(pointerState.target)
+      );
+      if (
+        axis === 'x' &&
+        pointerState.pointerType === 'touch' &&
+        pointerState.track &&
+        trackContainsTarget
+      ) {
         const atLeftEdge = dx > 0 && isAtFirstSlide();
         const atRightEdge = dx < 0 && isAtLastSlide();
         if (!atLeftEdge && !atRightEdge) {
           pointerState.delegatedToNativeScroll = true;
           pointerState.axis = 'x';
+          suppressDragClick();
+          clearTimeout(singleTapTimer);
+          singleTapTimer = null;
           return;
         }
       }
 
-      // Mouse/pen horizontal drag gets direct scroll-follow feedback.
-      if (axis === 'x' && pointerState.pointerType !== 'touch' && pointerState.track) {
+      if (axis === 'x' && pointerState.track) {
         pointerState.axis = 'x';
         pointerState.directTrackDrag = true;
         pointerState.axisStartLeft = pointerState.startScrollLeft;
+        suppressDragClick();
         clearTimeout(singleTapTimer);
         singleTapTimer = null;
         pointerState.stage.classList.add('is-dragging');
         pointerState.track.style.scrollSnapType = 'none';
         pointerState.track.style.scrollBehavior = 'auto';
         pointerState.track.style.transition = 'none';
+        if (e.cancelable) e.preventDefault();
         return;
       }
 
       pointerState.axis = axis;
+      suppressDragClick();
       clearTimeout(singleTapTimer);
       singleTapTimer = null;
       pointerState.stage.classList.add('is-dragging');
+      if (e.cancelable) e.preventDefault();
     }
 
     if (pointerState.delegatedToNativeScroll) return;
 
     if (pointerState.directTrackDrag && pointerState.track) {
+      e.preventDefault();
       const maxScroll = Math.max(0, pointerState.track.scrollWidth - pointerState.track.clientWidth);
       const nextLeft = Math.max(0, Math.min(maxScroll, pointerState.startScrollLeft - dx));
       pointerState.track.scrollLeft = nextLeft;
@@ -245,6 +303,7 @@ export function attachGestures({
     }
 
     if (pointerState.axis === 'y') {
+      e.preventDefault();
       const atTopBound = dy > 0 && isAtFirstPost();
       const factor = atTopBound ? 0.14 : 0.5;
       const clampedY = Math.max(-110, Math.min(110, dy * factor));
@@ -281,12 +340,15 @@ export function attachGestures({
       axis,
       delegatedToNativeScroll,
       directTrackDrag,
+      startedOnInteractive,
       target
     } = pointerState;
     pointerState = null;
     resetDragStyles(stage);
 
     if (!isStreamActive() || isModalOpen()) return;
+    // Re-arm click suppression at release: a slow drag can outlive the claim-time window.
+    if (axis) suppressDragClick();
     if (directTrackDrag && track) {
       track.style.scrollSnapType = '';
       track.style.scrollBehavior = '';
@@ -299,10 +361,10 @@ export function attachGestures({
       const startIdx = Math.max(0, Math.min(maxIdx, Math.round(startScrollLeft / width)));
       // A drag moves at most one adjacent page, even when native scroll-follow
       // put the track past the half-width snap point mid-drag.
-      if (dx < -48 || (dx < 0 && vx > 0.35)) {
+      if (dx < -DRAG_THRESHOLD || (dx < 0 && vx > 0.35)) {
         if (startIdx >= maxIdx) triggerBoundaryAction('past-end');
         else onSnapToSlide?.(startIdx + 1);
-      } else if (dx > 48 || (dx > 0 && vx > 0.35)) {
+      } else if (dx > DRAG_THRESHOLD || (dx > 0 && vx > 0.35)) {
         if (startIdx <= 0) triggerBoundaryAction('before-start');
         else onSnapToSlide?.(startIdx - 1);
       } else if (typeof onSnapToSlide === 'function') {
@@ -316,7 +378,7 @@ export function attachGestures({
       const dt = Math.max(1, performance.now() - startTime);
       if (axis === 'x' && track && Math.abs(track.scrollLeft - startScrollLeft) < 4) {
         const vx = Math.abs(dx) / dt;
-        if (Math.abs(dx) > 48 || vx > 0.35) {
+        if (Math.abs(dx) > DRAG_THRESHOLD || vx > 0.35) {
           if (dx < 0) onNextSlide();
           else onPrevSlide();
         }
@@ -329,6 +391,7 @@ export function attachGestures({
     const dt = Math.max(1, performance.now() - startTime);
 
     if (!axis) {
+      if (startedOnInteractive) return;
       const tapSurface = track || slideBody;
       if (tapSurface && tapSurface.contains(target) && !isInteractiveTarget(target) && dt < 280) {
         const now = performance.now();
@@ -378,7 +441,7 @@ export function attachGestures({
 
     if (axis === 'y') {
       const vy = Math.abs(dy) / dt;
-      if (Math.abs(dy) > 48 || vy > 0.35) {
+      if (Math.abs(dy) > DRAG_THRESHOLD || vy > 0.35) {
         const enterY = Math.max(28, Math.min(110, Math.round(Math.abs(dy) * 0.5)));
         document.documentElement.style.setProperty('--post-enter-y', `${enterY}px`);
         if (dy < 0) onNextPost();
@@ -386,7 +449,7 @@ export function attachGestures({
       }
     } else {
       const vx = Math.abs(dx) / dt;
-      if (Math.abs(dx) > 48 || vx > 0.35) {
+      if (Math.abs(dx) > DRAG_THRESHOLD || vx > 0.35) {
         if (dx < 0) {
           if (isAtLastSlide()) triggerBoundaryAction('past-end');
           else onNextSlide();
@@ -396,6 +459,11 @@ export function attachGestures({
         }
       }
     }
+  }
+
+  function resetWheelAccumulator() {
+    wheelAccX = 0;
+    wheelAccY = 0;
   }
 
   function onWheel(e) {
@@ -417,13 +485,25 @@ export function attachGestures({
     clearTimeout(wheelUnlockTimer);
     wheelUnlockTimer = setTimeout(() => {
       wheelLocked = false;
+    }, 220);
+    clearTimeout(wheelAccTimer);
+    wheelAccTimer = setTimeout(() => {
+      resetWheelAccumulator();
     }, 180);
 
     if (wheelLocked) return;
 
-    if (Math.abs(e.deltaY) >= 24 && Math.abs(e.deltaY) >= Math.abs(e.deltaX)) {
+    // Normalize line/page wheel deltas and accumulate small trackpad deltas.
+    const unit =
+      e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? Math.max(1, stage.clientHeight || 800) : 1;
+    wheelAccX += (e.deltaX || 0) * unit;
+    wheelAccY += (e.deltaY || 0) * unit;
+
+    if (Math.abs(wheelAccY) >= 24 && Math.abs(wheelAccY) >= Math.abs(wheelAccX)) {
+      const dy = wheelAccY;
       wheelLocked = true;
-      if (e.deltaY > 0) {
+      resetWheelAccumulator();
+      if (dy > 0) {
         if (isAtLastSlide()) onNextPost();
         else onNextSlide();
       } else if (isAtFirstSlide()) {
@@ -431,9 +511,11 @@ export function attachGestures({
       } else {
         onPrevSlide();
       }
-    } else if (Math.abs(e.deltaX) >= 24 && Math.abs(e.deltaX) > Math.abs(e.deltaY)) {
+    } else if (Math.abs(wheelAccX) >= 24 && Math.abs(wheelAccX) > Math.abs(wheelAccY)) {
+      const dx = wheelAccX;
       wheelLocked = true;
-      if (e.deltaX > 0) {
+      resetWheelAccumulator();
+      if (dx > 0) {
         if (isAtLastSlide()) triggerBoundaryAction('past-end');
         else onNextSlide();
       } else {
@@ -545,10 +627,13 @@ export function attachGestures({
   window.addEventListener('blur', cancelPointer);
   document.addEventListener('wheel', onWheel, { passive: false });
   document.addEventListener('keydown', onKeyDown);
+  document.addEventListener('click', onClickCapture, true);
 
   return () => {
     clearTimeout(singleTapTimer);
     clearTimeout(wheelUnlockTimer);
+    clearTimeout(wheelAccTimer);
+    clearTimeout(suppressClickTimer);
     document.removeEventListener('touchstart', onTouchStart);
     document.removeEventListener('touchmove', onTouchMove);
     document.removeEventListener('touchend', onTouchEnd);
@@ -559,5 +644,6 @@ export function attachGestures({
     window.removeEventListener('blur', cancelPointer);
     document.removeEventListener('wheel', onWheel);
     document.removeEventListener('keydown', onKeyDown);
+    document.removeEventListener('click', onClickCapture, true);
   };
 }

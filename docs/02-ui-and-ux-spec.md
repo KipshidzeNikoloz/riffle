@@ -315,7 +315,7 @@ Full-screen settings page with a section nav (`Account`, `Reading & Stream`, `Fe
 
 ### Stream Health & Why This Post
 - The For You rail's **Stream Health** card reads live `/api/status` plus the local deck count (never the server's stale cached article count) and offers Refresh now.
-- Each stream card shows a compact **why this post** note (`reasonLabel`, e.g. topic/follow/exploration reason) and topic chips on mobile; no article-format/category badges are shown.
+- Each stream card shows a compact **why this post** note on the cover slide (`reasonLabel`, e.g. topic/follow/exploration reason) and hides it on subsequent slides; mobile topic chips live in the Tune drawer instead of a permanent strip; no article-format/category badges are shown.
 
 ### Reader preferences
 `readerPrefs` persist locally and server-side via `PUT /api/taste` and apply to both card pagination and the Full Reader:

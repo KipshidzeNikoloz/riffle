@@ -1255,14 +1255,13 @@ const FOCUS_CONTAINER_SELECTORS = [
   '.reader-article',
   '.aa-popover',
   '.top-chrome',
-  '.stream-topics-row',
   '.starter-follow-card',
   '.blogroll-card',
   '.outtro-box',
   '.handoff-box',
   '.slide-panel',
   '.hero-body',
-  '.card-blog-row',
+  '.card-header',
   '.card-dock',
   '.tune-box',
   '.list-row',
@@ -2023,12 +2022,6 @@ function syncCarouselChrome(newIdx, card, slides) {
 
   const counterEl = document.querySelector('#card-stage .card-folio-counter');
   if (counterEl) counterEl.textContent = folioCounterLabel(slides, clamped);
-
-  const sourceEl = document.querySelector('#card-stage .card-folio-source');
-  if (sourceEl) {
-    const cardBlog = card ? resolveBlogForArticle(card) : null;
-    sourceEl.textContent = clamped === 0 ? '' : cardBlog?.title || '';
-  }
 
   const prevBtn = document.querySelector('.desktop-side-controls [data-action="prev-slide"]');
   if (prevBtn) prevBtn.disabled = clamped === 0;
@@ -3804,7 +3797,7 @@ function renderCreatorLatestTabHtml(profile) {
     <section class="creator-featured-card" aria-label="Latest post">
       ${
         coverUrl
-          ? `<div class="creator-featured-cover"><img class="creator-featured-cover-img" src="${esc(coverUrl)}" alt="" loading="lazy" decoding="async" /></div>`
+          ? `<div class="creator-featured-cover"><img class="creator-featured-cover-img" src="${esc(coverUrl)}" alt="" draggable="false" loading="lazy" decoding="async" /></div>`
           : ''
       }
       <div class="creator-featured-body">
@@ -6933,6 +6926,7 @@ function renderHeroSlide(card, blog) {
           src="${esc(heroImgUrl)}"
           alt="${esc(heroAlt)}"
           data-hero-card-id="${esc(card.id)}"
+          draggable="false"
           loading="eager"
           decoding="async"
           referrerpolicy="no-referrer"
@@ -7057,6 +7051,7 @@ function renderSlideBlocks(blocks, isTechnical) {
             <img
               src="${esc(imgSrc)}"
               alt="${esc(block.alt || block.caption || '')}"
+              draggable="false"
               loading="lazy"
               decoding="async"
               referrerpolicy="no-referrer"${imgStyle}
@@ -7520,31 +7515,6 @@ function renderTopChromeHtml(scopedBlog) {
   `;
 }
 
-function renderStreamTopicsRowHtml(scopedBlog) {
-  if (scopedBlog || !state.onboardingComplete || isStarterFollowVisible()) return '';
-  if (!Array.isArray(topics) || topics.length === 0) return '';
-  return `
-    <nav class="stream-topics-row" aria-label="Your topics" data-no-drag="true">
-      ${topics
-        .map((topic) => {
-          const active = state.selectedTopics.includes(topic.id);
-          return `
-        <button
-          type="button"
-          class="topic-chip stream-topic-chip"
-          data-action="toggle-topic"
-          data-topic-id="${esc(topic.id)}"
-          aria-pressed="${active ? 'true' : 'false'}"
-        >
-          ${icon(topic.id, { size: 14 })}
-          <span>${esc(topic.label)}</span>
-        </button>`;
-        })
-        .join('')}
-    </nav>
-  `;
-}
-
 const preloadedImages = new Map();
 let upcomingPreloadTimer = null;
 
@@ -7808,24 +7778,30 @@ function patchStreamHealthCard() {
   }
 }
 
-function renderWhyPostNoteHtml(card) {
+function resolveWhyPostLabel(card) {
   const label = String(card?.reasonLabel || '').trim();
+  if (!label) return '';
+  // Backend title-cases topic ids ("books-lit" -> "Books Lit"); restore curated labels like "Books & Lit".
+  const match = label.match(/^From your (.+) pack$/i);
+  if (match) {
+    const raw = match[1].trim();
+    const slug = raw.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+    const topic = topics.find(
+      (item) => item.id === slug || item.label.toLowerCase() === raw.toLowerCase()
+    );
+    if (topic) return `From your ${topic.label} pack`;
+  }
+  return label;
+}
+
+function renderWhyPostNoteHtml(card) {
+  const label = resolveWhyPostLabel(card);
   if (!label) return '';
   return `
     <p class="why-post-note" aria-label="Why this post">
       <span class="why-post-icon" aria-hidden="true">${icon('sparkles', { size: 13 })}</span>
       <span class="why-post-text">${esc(label)}</span>
     </p>
-  `;
-}
-
-function renderMobileGestureCueHtml() {
-  return `
-    <div class="mobile-gesture-row" aria-hidden="true">
-      <span class="gesture-cue"><span class="gesture-symbol gesture-arrow">↑</span> Next post</span>
-      <span class="gesture-cue"><span class="gesture-symbol">→</span> Tap to read</span>
-      <span class="gesture-cue"><span class="gesture-symbol">♥</span> Like</span>
-    </div>
   `;
 }
 
@@ -7846,7 +7822,7 @@ function renderStream() {
   streamMount.hidden = false;
 
   const scopedBlog = scopedBlogId ? blogById.get(scopedBlogId) || { id: scopedBlogId, title: 'Blog' } : null;
-  const topChromeHtml = `${renderTopChromeHtml(scopedBlog)}${renderStreamTopicsRowHtml(scopedBlog)}${renderInsecureNoticeHtml()}`;
+  const topChromeHtml = `${renderTopChromeHtml(scopedBlog)}${renderInsecureNoticeHtml()}`;
 
   // First-Boot Live Sync Card or initial deck loading state
   if ((deckLoading || isStatusSyncing(syncStatus)) && deck.length === 0 && !isStarterFollowVisible()) {
@@ -8073,49 +8049,21 @@ function renderStream() {
           <div class="next-card-peek" aria-hidden="true"></div>
           <div class="card-shell">
             <article id="card-stage" class="post-card ${postAnimClass}" data-slide="${slideIndex}" data-archetype="${esc(heroArchetypeFor(card))}" aria-label="${esc(card.title)}" style="--header-compact: ${slideIndex === 0 ? '0' : '1'}">
-              <div class="card-top">
-                <div class="card-folio-row">
-                  <span class="card-folio-source">${slideIndex === 0 ? '' : esc(blog.title)}</span>
-                  <span class="card-folio-counter">${esc(counterLabel)}</span>
-                </div>
-                <div class="card-blog-row">
-                  <button
-                    type="button"
-                    class="card-blog-identity"
-                    data-action="open-creator-profile"
-                    data-blog-id="${esc(blog.id)}"
-                  >
-                    <span class="blog-monogram" style="background: ${accent};" aria-hidden="true">${initialLetter}</span>
-                    <span class="card-blog-text">
-                      <span class="card-blog-title" dir="auto">${esc(blog.title)}</span>
-                      <span class="card-blog-meta">${esc(blog.domain || blog.title)} · ${esc(formatAge(card.publishedAt))}</span>
-                      <span class="sr-only">Open blog profile</span>
-                    </span>
-                  </button>
-                  ${
-                    scopedBlogId
-                      ? `<button
-                           type="button"
-                           class="blog-more-pill"
-                           data-action="open-more-blog"
-                           data-blog-id="${esc(blog.id)}"
-                           aria-label="More from ${esc(blog.title)}"
-                         >
-                           <span>More from blog</span>
-                           <span aria-hidden="true">›</span>
-                         </button>`
-                      : `<button
-                           type="button"
-                           class="blog-more-pill"
-                           data-action="open-creator-profile"
-                           data-blog-id="${esc(blog.id)}"
-                           aria-label="More from ${esc(blog.title)}"
-                         >
-                           <span>More from blog</span>
-                           <span aria-hidden="true">›</span>
-                         </button>`
-                  }
-                </div>
+              <div class="card-header">
+                <button
+                  type="button"
+                  class="card-blog-identity"
+                  data-action="open-creator-profile"
+                  data-blog-id="${esc(blog.id)}"
+                >
+                  <span class="blog-monogram" style="background: ${accent};" aria-hidden="true">${initialLetter}</span>
+                  <span class="card-blog-text">
+                    <span class="card-blog-title" dir="auto">${esc(blog.title)}</span>
+                    <span class="card-blog-meta">${esc(blog.domain || blog.title)}</span>
+                    <span class="sr-only">Open blog profile</span>
+                  </span>
+                </button>
+                <span class="card-folio-counter">${esc(counterLabel)}</span>
               </div>
 
               <div id="card-slides-track" class="slides-track" role="region" aria-label="Article slides" tabindex="0">
@@ -8169,7 +8117,6 @@ function renderStream() {
                 <span>More</span>
               </button>
             </footer>
-            ${renderMobileGestureCueHtml()}
           </div>
         </div>
 
@@ -8320,6 +8267,7 @@ function prepareReaderBody(rawHtml) {
       if (!img.getAttribute('loading')) img.setAttribute('loading', 'lazy');
       if (!img.getAttribute('decoding')) img.setAttribute('decoding', 'async');
       if (!img.getAttribute('referrerpolicy')) img.setAttribute('referrerpolicy', 'no-referrer');
+      img.setAttribute('draggable', 'false');
       if (!img.closest('a')) {
         img.setAttribute('data-action', 'open-reader-image');
         img.setAttribute('role', 'button');
@@ -9160,7 +9108,7 @@ function renderReader() {
             </div>
             ${
               showHeroFigure
-                ? `<figure class="reader-hero-figure"><img src="${esc(heroImgUrl)}" alt="${esc(article.heroImage?.alt || article.title)}" decoding="async" referrerpolicy="no-referrer" data-action="open-reader-image" role="button" tabindex="0" aria-label="Open image: ${esc(article.heroImage?.alt || article.title)}" /></figure>`
+                ? `<figure class="reader-hero-figure"><img src="${esc(heroImgUrl)}" alt="${esc(article.heroImage?.alt || article.title)}" draggable="false" decoding="async" referrerpolicy="no-referrer" data-action="open-reader-image" role="button" tabindex="0" aria-label="Open image: ${esc(article.heroImage?.alt || article.title)}" /></figure>`
                 : ''
             }
             <div id="reader-highlights-slot">${renderReaderHighlightsHtml()}</div>
@@ -9391,7 +9339,7 @@ function renderReaderLightboxHtml() {
       <button type="button" class="reader-lightbox-close" data-action="close-lightbox" aria-label="Close image preview">
         ${icon('close', { size: 20 })}
       </button>
-      <img class="reader-lightbox-image" src="${esc(readerLightbox.src)}" alt="${esc(readerLightbox.alt || '')}" />
+      <img class="reader-lightbox-image" src="${esc(readerLightbox.src)}" alt="${esc(readerLightbox.alt || '')}" draggable="false" />
       ${readerLightbox.caption ? `<p class="reader-lightbox-caption">${esc(readerLightbox.caption)}</p>` : ''}
     </div>
   `;
@@ -10694,7 +10642,7 @@ function renderDiscoveryDeckPageHtml() {
             ? `<div class="deck-article">
                 ${
                   latestCover
-                    ? `<div class="deck-article-cover"><img src="${esc(latestCover)}" alt="" loading="lazy" decoding="async" /></div>`
+                    ? `<div class="deck-article-cover"><img src="${esc(latestCover)}" alt="" draggable="false" loading="lazy" decoding="async" /></div>`
                     : ''
                 }
                 <span class="creator-section-title">Latest article</span>
