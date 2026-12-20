@@ -680,9 +680,83 @@ function pageHasOnlyHeadings(page) {
   return page.length > 0 && page.every((block) => block?.type === 'heading');
 }
 
+const ORPHAN_TEXT_TYPES = new Set(['heading', 'paragraph', 'blockquote']);
+let wordSegmenter = null;
+
+function countTextWords(text) {
+  const value = String(text || '');
+  if (!/\p{L}/u.test(value)) return 0;
+  try {
+    if (typeof Intl !== 'undefined' && typeof Intl.Segmenter === 'function') {
+      wordSegmenter ||= new Intl.Segmenter(undefined, { granularity: 'word' });
+      let count = 0;
+      for (const part of wordSegmenter.segment(value)) {
+        if (part.isWordLike) count += 1;
+      }
+      return count;
+    }
+  } catch {}
+  const compactCjk = value.replace(/[\u3040-\u30ff\u3400-\u9fff\uac00-\ud7a3]/g, ' $& ');
+  return (compactCjk.match(/[\p{L}\p{N}]+/gu) || []).length;
+}
+
+function isOrphanTextPage(page) {
+  if (!Array.isArray(page) || page.length === 0) return true;
+  // Media, lists and code blocks are real slide content even without prose.
+  if (page.some((block) => !block || !ORPHAN_TEXT_TYPES.has(block.type))) return false;
+  const text = page.map((block) => String(block.text || '')).join(' ').trim();
+  if (!/\p{L}/u.test(text)) return true;
+  return countTextWords(text) < 2;
+}
+
+function mergeOrphanPages(pages) {
+  const out = pages.map((page) => [...page]);
+  let i = 0;
+  while (i < out.length && out.length > 1) {
+    if (!isOrphanTextPage(out[i])) {
+      i += 1;
+      continue;
+    }
+    if (i > 0) {
+      out[i - 1] = [...out[i - 1], ...out[i]];
+      out.splice(i, 1);
+      i = Math.max(0, i - 1);
+    } else {
+      out[1] = [...out[0], ...out[1]];
+      out.splice(0, 1);
+    }
+  }
+  if (out.length === 1 && isOrphanTextPage(out[0])) return [];
+  return out;
+}
+
+function normalizePrecomputedSlides(slides) {
+  const content = slides.map((slide) => ({ ...slide }));
+  let i = 0;
+  while (i < content.length) {
+    const slide = content[i];
+    if (slide.kind !== 'content' || !isOrphanTextPage(slide.blocks || [])) {
+      i += 1;
+      continue;
+    }
+    const prev = i > 0 ? content[i - 1] : null;
+    const next = i + 1 < content.length ? content[i + 1] : null;
+    if (prev && prev.kind === 'content') {
+      prev.blocks = [...(prev.blocks || []), ...(slide.blocks || [])];
+      content.splice(i, 1);
+    } else if (next && next.kind === 'content') {
+      next.blocks = [...(slide.blocks || []), ...(next.blocks || [])];
+      content.splice(i, 1);
+    } else {
+      content.splice(i, 1);
+    }
+  }
+  return content.map((slide, idx) => ({ ...slide, index: idx + 1 }));
+}
+
 function rebalancePages(pages, metrics, budget, viewportHeight) {
   if (pages.length < 2) {
-    return pages.map((page) => page.map((block) => stripInternal(block)));
+    return mergeOrphanPages(pages).map((page) => page.map((block) => stripInternal(block)));
   }
   const heightOf = (page, index) => pageHeight(page, metrics, viewportHeight, index === 0);
 
@@ -854,7 +928,7 @@ function rebalancePages(pages, metrics, budget, viewportHeight) {
     }
   }
 
-  return pages
+  return mergeOrphanPages(pages)
     .map((page) => page.map((block) => stripInternal(block)).filter(Boolean))
     .filter((page) => page.length > 0);
 }
@@ -889,7 +963,9 @@ export function paginateArticle(
 
   const rawBlocks = Array.isArray(article.blocks) ? article.blocks : [];
   if (rawBlocks.length === 0 && Array.isArray(article.slides) && article.slides.length > 0) {
-    const slides = article.slides.map((s, idx) => ({ ...s, index: s.index ?? idx + 1 }));
+    const slides = normalizePrecomputedSlides(
+      article.slides.map((s, idx) => ({ ...s, index: s.index ?? idx + 1 }))
+    );
     if (!slides.some((s) => s && s.kind === 'outtro')) {
       slides.push({ index: slides.length + 1, kind: 'outtro', blocks: [] });
     }

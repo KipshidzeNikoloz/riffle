@@ -472,6 +472,7 @@ let tuneFeedsError = '';
 let settingsOpen = false;
 let settingsSection = 'reading';
 let settingsOrigin = { type: 'stream' };
+let settingsRevealTarget = null;
 let settingsSectionSteps = 0;
 let profileShareBusy = false;
 let profileShareUrl = '';
@@ -1609,8 +1610,9 @@ function pushOrReplaceUiLayer(layer, url = null, { replace = false, from = null 
         history.pushState(payload, '', targetUrl);
       }
     } else if (layer === 'blog') {
-      if (OVERLAY_HISTORY_LAYERS.has(cur)) history.replaceState(payload, '', targetUrl);
-      else history.pushState(payload, '', targetUrl);
+      // Entering a scoped stream from a blog/overlay page keeps that entry so
+      // browser Back returns to the blog page instead of the bare stream root.
+      history.pushState(payload, '', targetUrl);
     }
   } catch {}
 }
@@ -3452,6 +3454,9 @@ async function refreshTuneFeeds() {
       if (isTuneSurfaceOpen()) {
         renderSheet();
         refreshBackfillRuns();
+        if (settingsRevealTarget) {
+          requestAnimationFrame(() => revealSettingsTarget({ clear: true }));
+        }
       }
     }
   }
@@ -3902,7 +3907,7 @@ function renderCreatorPostsTabHtml(profile) {
       }
       <div class="creator-featured-body">
         <span class="creator-section-title">Featured latest post</span>
-        <h3 class="creator-featured-title" dir="auto">${esc(lead.title || 'Untitled')}</h3>
+        <h2 class="creator-featured-title" dir="auto">${esc(lead.title || 'Untitled')}</h2>
         ${
           lead.hookExcerpt
             ? `<p class="creator-featured-excerpt">${esc(trimHeroExcerpt(lead.hookExcerpt, 220))}</p>`
@@ -3932,7 +3937,7 @@ function renderCreatorPostsTabHtml(profile) {
     </section>
     <section class="creator-archive" aria-label="All posts">
       <div class="creator-section-head">
-        <h3 class="creator-section-title">All posts</h3>
+        <h2 class="creator-section-title">All posts</h2>
         <span class="creator-archive-count">${
           creatorArchive.length
             ? `${creatorArchive.length}${creatorArchiveCursor ? '+' : ''} ${creatorArchive.length === 1 ? 'post' : 'posts'}`
@@ -3948,7 +3953,7 @@ function renderCreatorPostsTabHtml(profile) {
 function renderCreatorRelatedTabHtml() {
   return `<section class="creator-related" aria-label="Blogroll">
     <div class="creator-section-head">
-      <h3 class="creator-section-title">Blogroll</h3>
+      <h2 class="creator-section-title">Blogroll</h2>
       <span class="creator-archive-count">${creatorRelatedBlogs.length || ''}</span>
     </div>
     <p class="creator-about-note">Related blogs linked from this blog’s saved blogroll.</p>
@@ -4083,16 +4088,18 @@ function renderCreatorProfileSheetHtml() {
                 ([id, label]) => `<button
                   type="button"
                   class="creator-tab-btn"
+                  id="creator-tab-${id}"
                   data-action="set-creator-tab"
                   data-value="${id}"
                   role="tab"
                   aria-selected="${creatorTab === id ? 'true' : 'false'}"
-                  aria-pressed="${creatorTab === id ? 'true' : 'false'}"
+                  aria-controls="creator-tab-panel"
+                  tabindex="${creatorTab === id ? '0' : '-1'}"
                 >${label}</button>`
               )
               .join('')}
           </div>
-          <div id="creator-tab-panel" class="creator-tab-panel">
+          <div id="creator-tab-panel" class="creator-tab-panel" role="tabpanel" aria-labelledby="creator-tab-${creatorTab === 'blogroll' ? 'blogroll' : 'posts'}">
             ${renderCreatorTabPanelHtml(profile)}
           </div>
         </div>
@@ -6565,7 +6572,7 @@ function renderHeroSlide(card, blog) {
               countLabel(Math.max(1, rawCodeLines.length), 'line')
             )}</span>
           </div>
-          <pre>${esc(codeSnippet)}</pre>
+          <pre role="region" tabindex="0" aria-label="Code block">${esc(codeSnippet)}</pre>
         </div>
       `
     : '';
@@ -6627,6 +6634,7 @@ function shouldDropCap(text) {
 
 function renderSlideBlocks(blocks, isTechnical, { cardId = '', allowDropCap = false } = {}) {
   let firstParagraph = true;
+  let codeBlockIndex = 0;
   return blocks
     .map((block) => {
       if (block.type === 'heading') {
@@ -6641,10 +6649,12 @@ function renderSlideBlocks(blocks, isTechnical, { cardId = '', allowDropCap = fa
         return `<blockquote class="slide-blockquote" dir="auto">${esc(block.text)}</blockquote>`;
       }
       if (block.type === 'code') {
+        codeBlockIndex += 1;
+        const codeLabel = codeBlockIndex === 1 ? 'Code block' : `Code block ${codeBlockIndex}`;
         return `
           <div class="code-preview-box">
             <div class="code-preview-lang">${esc(block.language || 'code')}</div>
-            <pre>${esc(block.code)}</pre>
+            <pre role="region" tabindex="0" aria-label="${codeLabel}">${esc(block.code)}</pre>
           </div>
         `;
       }
@@ -7018,13 +7028,13 @@ function renderAppNavHtml(active = '') {
 
 function renderPageTopbarUtilsHtml() {
   return `<div class="page-topbar-utils">
-    <button type="button" class="chrome-pill search-trigger" data-action="open-search" aria-label="Search articles, blogs, and topics">
+    <button type="button" class="chrome-pill search-trigger" data-action="open-search" aria-label="Search... articles, blogs, and topics">
       ${icon('search', { size: 15 })}
       <span class="search-trigger-label">Search...</span>
     </button>
     ${renderThemeToggleHtml()}
     ${renderSyncPillHtml({ className: 'page-sync-pill' })}
-    <button type="button" class="account-monogram settings-account-btn" data-action="open-account" aria-label="Account settings">${esc(accountMonogramLetter())}</button>
+    <button type="button" class="account-monogram settings-account-btn" data-action="open-account" aria-label="${esc(accountMonogramLetter())} Account settings">${esc(accountMonogramLetter())}</button>
   </div>`;
 }
 
@@ -7143,7 +7153,7 @@ function renderTopChromeHtml(scopedBlog) {
           ${icon('tune', { size: 15 })}
           <span class="pill-label">Tune</span>
         </button>
-        <button type="button" class="chrome-pill account-pill" data-action="open-account" aria-label="Account settings">
+        <button type="button" class="chrome-pill account-pill" data-action="open-account" aria-label="${esc(accountMonogramLetter())} Account settings">
           <span class="account-monogram" aria-hidden="true">${esc(accountMonogramLetter())}</span>
           <span class="pill-label">Account</span>
         </button>
@@ -7915,6 +7925,21 @@ function prepareReaderBody(rawHtml) {
     const root = doc.getElementById('__reader_root');
     if (!root) return { html: '', headings: [] };
     sanitizeReaderRoot(root);
+    root.querySelectorAll('pre').forEach((pre, index) => {
+      pre.setAttribute('role', 'region');
+      pre.setAttribute('tabindex', '0');
+      pre.setAttribute('aria-label', index === 0 ? 'Code block' : `Code block ${index + 1}`);
+    });
+    root.querySelectorAll('table').forEach((table) => {
+      table.setAttribute('tabindex', '0');
+    });
+    root.querySelectorAll('th').forEach((th) => {
+      if ((th.textContent || '').trim()) return;
+      const cell = doc.createElement('td');
+      for (const attr of Array.from(th.attributes)) cell.setAttribute(attr.name, attr.value);
+      while (th.firstChild) cell.appendChild(th.firstChild);
+      th.replaceWith(cell);
+    });
     root.querySelectorAll('img').forEach((img) => {
       const rawSrc = img.getAttribute('src') || img.getAttribute('data-src') || '';
       const proxied = proxiedMediaUrl(rawSrc);
@@ -8900,7 +8925,7 @@ function renderReaderSizeStepperHtml() {
       class="seg-btn aa-step-btn"
       data-action="step-reader-size"
       data-direction="-1"
-      aria-label="Smaller reader text"
+      aria-label="A− Smaller reader text"
       ${idx <= 0 ? 'disabled' : ''}
     >A−</button>
     <span class="aa-size-value" aria-live="polite">${px}px</span>
@@ -8909,7 +8934,7 @@ function renderReaderSizeStepperHtml() {
       class="seg-btn aa-step-btn"
       data-action="step-reader-size"
       data-direction="1"
-      aria-label="Larger reader text"
+      aria-label="A+ Larger reader text"
       ${idx >= READER_SIZES.length - 1 ? 'disabled' : ''}
     >A+</button>
   </div>`;
@@ -10924,9 +10949,19 @@ function currentSettingsOrigin() {
   return { type: 'stream' };
 }
 
+function revealSettingsTarget({ clear = false } = {}) {
+  if (!settingsOpen || !settingsRevealTarget) return;
+  const target = document.getElementById(settingsRevealTarget);
+  if (!target) return;
+  target.scrollIntoView({ block: 'center', behavior: scrollBehavior() });
+  target.focus({ preventScroll: true });
+  if (clear) settingsRevealTarget = null;
+}
+
 function setSettingsSection(section, { replace = false } = {}) {
   if (!settingsOpen) return;
   const nextSection = normalizeSettingsSection(section);
+  if (nextSection !== 'feeds') settingsRevealTarget = null;
   if (nextSection === settingsSection && replace) {
     updateLayerUrl(`/settings/${nextSection}`);
     return;
@@ -10951,9 +10986,19 @@ function setSettingsSection(section, { replace = false } = {}) {
 function closeSettingsPage() {
   if (!settingsOpen) return;
   const steps = Math.max(0, settingsSectionSteps);
+  const returnOrigin = settingsOrigin;
   settingsOpen = false;
   closeTuneDrawerState();
+  if (returnOrigin?.type === 'library') {
+    savedView =
+      ['articles', 'highlights', 'liked', 'history'].includes(returnOrigin.view)
+        ? returnOrigin.view
+        : savedView;
+    savedQuery = returnOrigin.query || '';
+    savedFilter = returnOrigin.filter || 'all';
+  }
   settingsOrigin = { type: 'stream' };
+  settingsRevealTarget = null;
   settingsSectionSteps = 0;
   renderSheet();
   syncBackgroundInert();
@@ -11295,7 +11340,7 @@ function renderSettingsFeedsSectionHtml() {
           : 'OPML export includes followed and imported feeds.'
       }</p>
     </div>
-    <div class="settings-card">
+    <div class="settings-card" id="settings-followed-muted" tabindex="-1">
       <strong>Followed &amp; muted blogs</strong>
       ${
         followed.length > 0 || muted.length > 0
@@ -11788,11 +11833,13 @@ function renderLibraryPageHtml() {
               ([id, label]) => `<button
                 type="button"
                 class="profile-tab-btn library-tab-btn"
+                id="library-tab-${id}"
                 data-action="set-library-tab"
                 data-value="${id}"
                 role="tab"
                 aria-selected="${savedView === id ? 'true' : 'false'}"
-                aria-pressed="${savedView === id ? 'true' : 'false'}"
+                aria-controls="library-results"
+                tabindex="${savedView === id ? '0' : '-1'}"
               >
                 <span>${esc(label)}</span>
                 <span class="profile-tab-count">${counts[id] || 0}</span>
@@ -11839,7 +11886,7 @@ function renderLibraryPageHtml() {
                 : ''
             }
           </div>
-          <div id="library-results" class="library-results">${renderLibraryResultsHtml()}</div>
+          <div id="library-results" class="library-results" role="tabpanel" aria-labelledby="library-tab-${savedView}">${renderLibraryResultsHtml()}</div>
         </div>
       </div>
       ${renderMobileBottomTabsHtml('library')}
@@ -11847,7 +11894,10 @@ function renderLibraryPageHtml() {
   </div>`;
 }
 
-function openLibrary(view = 'articles', { replaceHistory = false } = {}) {
+function openLibrary(
+  view = 'articles',
+  { replaceHistory = false, preserveState = false, origin = null, query = null, filter = null } = {}
+) {
   if (!isAuthenticatedStreamActive()) return;
   captureFocusForModal();
   if (readerState) closeReaderState();
@@ -11857,9 +11907,10 @@ function openLibrary(view = 'articles', { replaceHistory = false } = {}) {
   if (searchOpen) searchOpen = false;
   if (moreSheetArticleId) moreSheetArticleId = null;
   if (browseOpen || packId || discoveryDeckOpen) clearDiscoveryPageState();
-  const nextView = ['articles', 'highlights', 'liked', 'history'].includes(view)
-    ? view
-    : view === 'continue'
+  const viewSource = origin?.type === 'library' && origin.view ? origin.view : view;
+  const nextView = ['articles', 'highlights', 'liked', 'history'].includes(viewSource)
+    ? viewSource
+    : viewSource === 'continue'
     ? 'history'
     : 'articles';
   pushOrReplaceUiLayer('saved', savedViewRoute(nextView), {
@@ -11867,8 +11918,16 @@ function openLibrary(view = 'articles', { replaceHistory = false } = {}) {
   });
   savedShelfOpen = true;
   savedView = nextView;
-  savedQuery = '';
-  savedFilter = 'all';
+  if (origin?.type === 'library') {
+    savedQuery = origin.query || '';
+    savedFilter = origin.filter || 'all';
+  } else if (preserveState) {
+    if (query != null) savedQuery = String(query);
+    if (filter != null) savedFilter = String(filter);
+  } else {
+    savedQuery = query != null ? String(query) : '';
+    savedFilter = filter != null ? String(filter) : 'all';
+  }
   profileShareUrl = '';
   renderSheet();
   syncBackgroundInert();
@@ -11898,7 +11957,20 @@ async function navigateAppDestination(destination) {
       if (body) body.scrollTo({ top: 0, behavior: scrollBehavior() });
       return;
     }
-    openLibrary(savedView || 'articles');
+    const readerOrigin = readerState?.returnContext;
+    const libraryOrigin =
+      settingsOrigin?.type === 'library'
+        ? settingsOrigin
+        : readerOrigin?.type === 'saved'
+        ? {
+            type: 'library',
+            view: readerOrigin.view,
+            query: readerOrigin.query,
+            filter: readerOrigin.filter
+          }
+        : null;
+    if (libraryOrigin) openLibrary(libraryOrigin.view || 'articles', { origin: libraryOrigin });
+    else openLibrary(savedView || 'articles');
     return;
   }
   if (dest === 'settings') {
@@ -12873,7 +12945,10 @@ async function handlePopstateNavigation(event) {
       return;
     }
     if (libraryRoute) {
-      openLibrary(savedViewFromPath(normalizedPath), { replaceHistory: true });
+      openLibrary(savedViewFromPath(normalizedPath), {
+        replaceHistory: true,
+        preserveState: true
+      });
       return;
     }
     if (blogMatch) {
@@ -12931,11 +13006,22 @@ async function handlePopstateNavigation(event) {
   } else if (layer === 'creator' && blogMatch) {
     const feedId = safeDecodeRouteSegment(blogMatch[1]);
     if (feedId) {
+      if (scopedBlogId) {
+        suppressHistoryBackOnClose = true;
+        try {
+          await exitBlogStream();
+        } finally {
+          suppressHistoryBackOnClose = false;
+        }
+      }
       await openCreatorProfile(feedId, { replaceHistory: true });
       return;
     }
   } else if (layer === 'saved' || libraryRoute) {
-    openLibrary(savedViewFromPath(normalizedPath), { replaceHistory: true });
+    openLibrary(savedViewFromPath(normalizedPath), {
+      replaceHistory: true,
+      preserveState: true
+    });
     return;
   } else if (layer === 'tune') {
     openTuneDrawer();
@@ -13093,6 +13179,47 @@ document.addEventListener('keydown', (e) => {
   else if (idx < 0) idx = e.key === 'ArrowDown' ? 0 : items.length - 1;
   else idx = (idx + (e.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length;
   items[idx].focus({ preventScroll: true });
+});
+
+document.addEventListener('keydown', (e) => {
+  if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(e.key)) return;
+  const tab =
+    e.target instanceof Element ? e.target.closest('[role="tab"][data-action]') : null;
+  if (!tab) return;
+  const tablist = tab.closest('[role="tablist"]');
+  if (!tablist) return;
+  const tabs = Array.from(tablist.querySelectorAll('[role="tab"]')).filter(
+    (el) => !el.disabled
+  );
+  const idx = tabs.indexOf(tab);
+  if (idx < 0) return;
+  let nextIdx = idx;
+  if (e.key === 'ArrowLeft') nextIdx = (idx - 1 + tabs.length) % tabs.length;
+  else if (e.key === 'ArrowRight') nextIdx = (idx + 1) % tabs.length;
+  else if (e.key === 'Home') nextIdx = 0;
+  else if (e.key === 'End') nextIdx = tabs.length - 1;
+  e.preventDefault();
+  const next = tabs[nextIdx];
+  if (!next || next === tab) return;
+  const listClass = tablist.classList.contains('library-tabs')
+    ? 'library-tabs'
+    : tablist.classList.contains('creator-tabs')
+    ? 'creator-tabs'
+    : '';
+  const value = next.getAttribute('data-value');
+  next.click();
+  const focusActive = () => {
+    if (!listClass || value == null) return false;
+    const rendered = document.querySelector(
+      `.${listClass} [role="tab"][data-value="${value}"]`
+    );
+    if (rendered instanceof HTMLElement) {
+      rendered.focus({ preventScroll: true });
+      return true;
+    }
+    return false;
+  };
+  if (!focusActive()) requestAnimationFrame(focusActive);
 });
 
 function setAccountAdminMessage(message, kind = 'status') {
@@ -13718,7 +13845,12 @@ appEl.addEventListener('click', async (e) => {
       break;
     case 'open-library':
     case 'open-saved':
-      openLibrary(savedView || 'articles');
+      if (savedShelfOpen) {
+        const body = sheetMount.querySelector('.library-body');
+        if (body) body.scrollTo({ top: 0, behavior: scrollBehavior() });
+      } else {
+        openLibrary(savedView || 'articles');
+      }
       break;
     case 'close-saved':
       closeActiveModal();
@@ -14035,9 +14167,14 @@ appEl.addEventListener('click', async (e) => {
       if (settingsOpen) setSettingsSection('profile');
       else openSettingsPage('profile', { origin: currentSettingsOrigin() });
       break;
-    case 'open-following-blogs':
+    case 'open-following-blogs': {
+      settingsRevealTarget = 'settings-followed-muted';
       openSettingsPage('feeds', { origin: currentSettingsOrigin() });
+      requestAnimationFrame(() =>
+        revealSettingsTarget({ clear: !tuneFeedsLoading })
+      );
       break;
+    }
     case 'open-settings': {
       const section = trigger.getAttribute('data-section') || 'reading';
       const originAttr = trigger.getAttribute('data-origin');
