@@ -539,3 +539,26 @@ def test_non_admin_cannot_trigger_sync_and_status_is_scoped(tmp_path, monkeypatc
         assert status["degradedFeedCount"] == 0
         assert status["activeJob"] is None
         assert status["totalCount"] == 0
+
+
+
+def test_password_hash_uses_hardened_scrypt_and_verifies_legacy_cost():
+    from backend import auth as auth_mod
+
+    legacy = auth_mod.hash_password("correct horse battery staple")
+    scheme, n_raw, r_raw, p_raw, salt_raw, digest_raw = legacy.split("$")
+    assert scheme == "scrypt"
+    assert int(n_raw) == 2**15
+    assert auth_mod.verify_password("correct horse battery staple", legacy) is True
+    assert auth_mod.verify_password("wrong password", legacy) is False
+    # Existing hashes produced with the previous cost still verify.
+    import base64, hashlib
+
+    salt = b"0123456789abcdef"
+    digest = hashlib.scrypt(
+        b"old-password-123", salt=salt, n=2**14, r=8, p=1, dklen=32
+    )
+    old_hash = "scrypt$16384$8$1${}${}".format(
+        base64.b64encode(salt).decode(), base64.b64encode(digest).decode()
+    )
+    assert auth_mod.verify_password("old-password-123", old_hash) is True
