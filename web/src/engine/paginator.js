@@ -1,13 +1,11 @@
-const FONT_SIZE_PX = {
-  xs: 14,
-  sm: 16,
-  md: 18,
-  lg: 20,
-  xl: 22,
-  '2xl': 24,
-  '3xl': 26
-};
+import {
+  READER_FONT_ALIASES,
+  READER_SIZE_PX,
+  READER_LINE_HEIGHTS,
+  READER_COLUMN_WIDTHS
+} from './reader-prefs.js';
 
+const FONT_SIZE_PX = READER_SIZE_PX;
 const FONT_FAMILY_METRICS = {
   serif: { charFactor: 0.48, headingFactor: 1.24 },
   book: { charFactor: 0.5, headingFactor: 1.24 },
@@ -16,18 +14,16 @@ const FONT_FAMILY_METRICS = {
   hyperlegible: { charFactor: 0.54, headingFactor: 1.22 }
 };
 
-const FONT_FAMILY_ALIASES = {
-  newsreader: 'serif',
-  charter: 'book',
-  georgia: 'book',
-  inter: 'sans',
-  'inter-tight': 'sans',
-  system: 'sans',
-  plex: 'mono',
-  atkinson: 'hyperlegible'
+const FONT_FAMILY_ALIASES = READER_FONT_ALIASES;
+const LINE_HEIGHT_VALUES = {
+  compact: Number(READER_LINE_HEIGHTS[0]) || 1.52,
+  default: Number(READER_LINE_HEIGHTS[1]) || 1.72,
+  relaxed: Number(READER_LINE_HEIGHTS[2]) || 1.92
 };
-
-const LINE_HEIGHT_VALUES = { compact: 1.52, default: 1.72, relaxed: 1.92 };
+const DEFAULT_LINE_HEIGHT = LINE_HEIGHT_VALUES.default;
+const DEFAULT_COLUMN_WIDTH_CH = Number(String(READER_COLUMN_WIDTHS[1] || '66ch').replace(/ch$/, '')) || 66;
+const MAX_BLOCK_WORDS = 250;
+const SPARSE_PAGE_WORDS = 30;
 const BLOCK_GAP = 12;
 const CODE_OVERHEAD = 38;
 const WIDE_GLYPH_RE = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]/;
@@ -40,7 +36,7 @@ function parseLineHeight(raw) {
   }
   const value = Number(raw);
   if (Number.isFinite(value) && value >= 1.2 && value <= 2.4) return value;
-  return 1.72;
+  return DEFAULT_LINE_HEIGHT;
 }
 
 function parseColumnWidthCh(raw) {
@@ -50,7 +46,7 @@ function parseColumnWidthCh(raw) {
     const value = Number(match[1]);
     if (value >= 40 && value <= 100) return value;
   }
-  return 66;
+  return DEFAULT_COLUMN_WIDTH_CH;
 }
 
 /**
@@ -314,7 +310,7 @@ function splitLongTextBlock(block, metrics, firstLimit, viewportHeight, restLimi
   if (!text) return [];
   const heightOf = (t) =>
     estimateBlockHeight({ ...block, text: t }, metrics, viewportHeight);
-  if (heightOf(text) <= firstLimit) return [block];
+  if (heightOf(text) <= firstLimit && countTextWords(text) <= MAX_BLOCK_WORDS) return [block];
 
   let limit = firstLimit;
   const effectiveLimit = () => Math.max(metrics.lineHeightPx, limit * 0.98);
@@ -334,7 +330,8 @@ function splitLongTextBlock(block, metrics, firstLimit, viewportHeight, restLimi
     let guard = 0;
     while (remaining && guard < 5000) {
       guard += 1;
-      const currentFits = (t) => heightOf(t) <= effectiveLimit();
+      const currentFits = (t) =>
+        heightOf(t) <= effectiveLimit() && countTextWords(t) <= MAX_BLOCK_WORDS;
       if (acc) {
         const candidate = `${acc} ${remaining}`;
         if (currentFits(candidate)) {
@@ -383,55 +380,85 @@ function splitLongList(block, metrics, firstLimit, viewportHeight, restLimit = f
   const rawItems = Array.isArray(block.items) ? block.items.map((item) => String(item ?? '')) : [];
   if (rawItems.length === 0) return [block];
   const heightFor = (items) => estimateBlockHeight({ ...block, items }, metrics, viewportHeight);
-  if (heightFor(rawItems) <= firstLimit) return [block];
+  const wordsFor = (items) =>
+    items.reduce((sum, item) => sum + countTextWords(item), 0);
+  if (heightFor(rawItems) <= firstLimit && wordsFor(rawItems) <= MAX_BLOCK_WORDS) return [block];
+
+  const baseStart =
+    Number.isInteger(Number(block.start)) && Number(block.start) > 0 ? Number(block.start) : 1;
+  const numbered = Boolean(block.ordered || block.start != null);
+
+  // Oversized list entries are split into continuation pieces that keep the
+  // original item index so ordered lists repeat the same number across slides.
+  const entries = [];
+  rawItems.forEach((item, itemIndex) => {
+    const itemHeight = heightFor([item]);
+    if (itemHeight <= restLimit * 0.9 && countTextWords(item) <= MAX_BLOCK_WORDS) {
+      entries.push({ text: item, itemIndex, breakBefore: false });
+      return;
+    }
+    const pieces = splitLongTextBlock(
+      { type: 'paragraph', text: item },
+      metrics,
+      Math.max(metrics.lineHeightPx * 2, Math.min(firstLimit, restLimit) * 0.86),
+      viewportHeight,
+      Math.max(metrics.lineHeightPx * 2, restLimit * 0.86)
+    );
+    if (pieces.length <= 1) {
+      entries.push({ text: item, itemIndex, breakBefore: false });
+      return;
+    }
+    pieces.forEach((piece, pieceIdx) => {
+      entries.push({
+        text: String(piece.text || '').trim(),
+        itemIndex,
+        breakBefore: pieceIdx > 0
+      });
+    });
+  });
 
   let limit = firstLimit;
   const chunks = [];
   let acc = [];
+  let accFirstItem = 0;
   const flush = () => {
     if (acc.length > 0) {
-      chunks.push(acc);
+      chunks.push({ items: acc, firstItemIndex: accFirstItem });
       acc = [];
       if (limit !== restLimit) limit = restLimit;
     }
   };
-  for (const item of rawItems) {
-    const packLimit = () => Math.max(metrics.lineHeightPx * 2, limit * 0.94);
+  for (const entry of entries) {
+    if (!entry.text) continue;
+    if (entry.breakBefore && acc.length > 0) flush();
+    if (acc.length === 0) accFirstItem = entry.itemIndex;
     if (acc.length > 0) {
-      const candidate = [...acc, item];
-      if (heightFor(candidate) > packLimit()) flush();
+      const candidateItems = [...acc, entry.text];
+      const packLimit = Math.max(metrics.lineHeightPx * 2, limit * 0.94);
+      if (
+        heightFor(candidateItems) > packLimit ||
+        wordsFor(candidateItems) > MAX_BLOCK_WORDS
+      ) {
+        flush();
+        accFirstItem = entry.itemIndex;
+      }
     }
-    if (acc.length === 0 && heightFor([item]) > packLimit()) {
-      // Never fabricate list items/numbers; keep an oversized item intact on its own page.
-      chunks.push([item]);
-      if (limit !== restLimit) limit = restLimit;
-      continue;
-    }
-    acc.push(item);
+    acc.push(entry.text);
   }
   flush();
-
-  const baseStart =
-    Number.isInteger(Number(block.start)) && Number(block.start) > 0 ? Number(block.start) : 1;
-  let itemOffset = 0;
-  const numbered = Boolean(block.ordered || block.start != null);
-  if (chunks.length > 1) {
-    const splitKey = block._splitKey || `split-${++splitCounter}`;
-    return chunks.map((items) => {
-      const out = { ...block, items, _splitKey: splitKey };
-      if (numbered) out.start = baseStart + itemOffset;
-      itemOffset += items.length;
-      return out;
-    });
+  if (chunks.length === 0) return [{ ...block, items: rawItems }];
+  if (chunks.length === 1) {
+    const out = { ...block, items: chunks[0].items };
+    if (numbered) out.start = baseStart + chunks[0].firstItemIndex;
+    return [out];
   }
-  return chunks.map((items) => {
-    const out = { ...block, items };
-    if (numbered) out.start = baseStart + itemOffset;
-    itemOffset += items.length;
+  const splitKey = block._splitKey || `split-${++splitCounter}`;
+  return chunks.map((chunk) => {
+    const out = { ...block, items: chunk.items, _splitKey: splitKey };
+    if (numbered) out.start = baseStart + chunk.firstItemIndex;
     return out;
   });
 }
-
 function splitLongCode(block, metrics, firstLimit, viewportHeight, restLimit = firstLimit) {
   const code = String(block.code || '');
   const heightFor = (value) => estimateCodeHeight(value, metrics);
@@ -567,16 +594,22 @@ function joinSplitBlocks(blocks) {
     const prev = out[out.length - 1];
     if (prev && block && prev._splitKey && prev._splitKey === block._splitKey) {
       if (prev.type === 'paragraph' || prev.type === 'blockquote') {
-        out[out.length - 1] = { ...prev, text: `${prev.text} ${block.text}`.trim() };
-        continue;
+        const merged = { ...prev, text: `${prev.text} ${block.text}`.trim() };
+        if (blockWordCount(merged) <= MAX_BLOCK_WORDS) {
+          out[out.length - 1] = merged;
+          continue;
+        }
       }
       if (prev.type === 'code') {
         out[out.length - 1] = { ...prev, code: `${prev.code}\n${block.code}` };
         continue;
       }
       if (prev.type === 'list') {
-        out[out.length - 1] = { ...prev, items: [...(prev.items || []), ...(block.items || [])] };
-        continue;
+        const merged = { ...prev, items: [...(prev.items || []), ...(block.items || [])] };
+        if (blockWordCount(merged) <= MAX_BLOCK_WORDS) {
+          out[out.length - 1] = merged;
+          continue;
+        }
       }
     }
     out.push(block);
@@ -600,6 +633,46 @@ function leadingHeadingRunHeight(queue, metrics, viewportHeight) {
     idx += 1;
   }
   return { idx, height };
+}
+
+function blockWordCount(block) {
+  if (!block || typeof block !== 'object') return 0;
+  if (block.type === 'paragraph' || block.type === 'blockquote' || block.type === 'heading') {
+    return countTextWords(block.text);
+  }
+  if (block.type === 'list') {
+    return (Array.isArray(block.items) ? block.items : []).reduce(
+      (sum, item) => sum + countTextWords(item),
+      0
+    );
+  }
+  return 0;
+}
+
+function pageWordCount(page) {
+  return (Array.isArray(page) ? page : []).reduce(
+    (sum, block) => sum + blockWordCount(block),
+    0
+  );
+}
+
+function isSparseTextPage(page) {
+  if (!Array.isArray(page) || page.length === 0) return false;
+  if (!page.every((block) => block && ['heading', 'paragraph', 'blockquote'].includes(block.type))) {
+    return false;
+  }
+  const words = pageWordCount(page);
+  return words > 0 && words < SPARSE_PAGE_WORDS;
+}
+
+function blockSignature(block) {
+  if (!block) return '';
+  if (block.type === 'list') {
+    return `list:${block.start ?? ''}:${(block.items || []).join('\u0001')}`;
+  }
+  if (block.type === 'code') return `code:${block.code || ''}`;
+  if (block.type === 'image') return `image:${block.id || block.url || block.proxiedUrl || ''}`;
+  return `${block.type}:${block.text || ''}`;
 }
 
 function packBlocksIntoPages(rawBlocks, metrics, budget, viewportHeight) {
@@ -639,7 +712,11 @@ function packBlocksIntoPages(rawBlocks, metrics, budget, viewportHeight) {
         break;
       }
 
-      if (height + gap + blockHeight <= budget) {
+      if (
+        height + gap + blockHeight <= budget &&
+        blockWordCount(block) <= MAX_BLOCK_WORDS &&
+        pageWordCount(page) + blockWordCount(block) <= MAX_BLOCK_WORDS
+      ) {
         page.push(block);
         height += gap + blockHeight;
         queue.shift();
@@ -657,7 +734,7 @@ function packBlocksIntoPages(rawBlocks, metrics, budget, viewportHeight) {
         const pieces = splitBlockToFit(block, metrics, firstLimit, viewportHeight, budget * 0.99);
         if (pieces.length > 1) {
           const firstHeight = estimateBlockHeight(pieces[0], metrics, viewportHeight, { dropCap });
-          if (firstHeight <= remaining + 0.5 || headingOnlyPage) {
+          if (firstHeight <= remaining + 0.5 || headingOnlyPage || page.length === 0) {
             page.push(pieces[0]);
             height += gap + firstHeight;
             queue.splice(0, 1, ...pieces.slice(1));
@@ -769,7 +846,11 @@ function rebalancePages(pages, metrics, budget, viewportHeight) {
     // 1. Merge pages whenever two adjacent pages would fit on one slide.
     for (let i = 0; i < pages.length - 1; i += 1) {
       const merged = joinSplitBlocks([...pages[i], ...pages[i + 1]]);
-      if (!pageHasOnlyHeadings(merged) && heightOf(merged, i) <= budget * 0.99) {
+      if (
+        !pageHasOnlyHeadings(merged) &&
+        pageWordCount(merged) <= MAX_BLOCK_WORDS &&
+        heightOf(merged, i) <= budget * 0.99
+      ) {
         pages.splice(i, 2, merged);
         changed = true;
         break;
@@ -780,7 +861,7 @@ function rebalancePages(pages, metrics, budget, viewportHeight) {
     // 2. Move whole blocks out of sparse pages or from the following page.
     for (let i = 0; i < pages.length; i += 1) {
       const currentHeight = heightOf(pages[i], i);
-      if (currentHeight >= budget * 0.55) continue;
+      if (currentHeight >= budget * 0.55 && !isSparseTextPage(pages[i])) continue;
 
       if (i + 1 < pages.length) {
         const next = pages[i + 1];
@@ -796,7 +877,10 @@ function rebalancePages(pages, metrics, budget, viewportHeight) {
           remainingNext[remainingNext.length - 1]?.type !== 'heading'
         ) {
           const candidate = joinSplitBlocks([...pages[i], ...next.slice(0, take)]);
-          if (heightOf(candidate, i) <= budget * 0.97) {
+          if (
+            pageWordCount(candidate) <= MAX_BLOCK_WORDS &&
+            heightOf(candidate, i) <= budget * 0.97
+          ) {
             pages[i] = candidate;
             pages[i + 1] = remainingNext;
             changed = true;
@@ -817,6 +901,7 @@ function rebalancePages(pages, metrics, budget, viewportHeight) {
           ) {
             const candidate = joinSplitBlocks([moved, ...pages[i]]);
             if (
+              pageWordCount(candidate) <= MAX_BLOCK_WORDS &&
               heightOf(candidate, i) <= budget * 0.97 &&
               heightOf(prevWithout, i - 1) >= budget * 0.3
             ) {
@@ -845,7 +930,9 @@ function rebalancePages(pages, metrics, budget, viewportHeight) {
       if (!SPLITTABLE_TYPES.has(lastA.type)) continue;
       const prefix = a.slice(0, -1);
       const suffix = b.slice(1);
-      const combined = joinSplitBlocks([{ ...lastA }, { ...firstB }])[0];
+      const combinedList = joinSplitBlocks([{ ...lastA }, { ...firstB }]);
+      if (combinedList.length !== 1) continue;
+      const combined = combinedList[0];
       const prefixHeight = prefix.length
         ? pageHeight(prefix, metrics, viewportHeight, i === 0) + BLOCK_GAP
         : 0;
@@ -864,10 +951,18 @@ function rebalancePages(pages, metrics, budget, viewportHeight) {
         const h0 = estimateBlockHeight(pieces[0], metrics, viewportHeight);
         const h1 = estimateBlockHeight(pieces[1], metrics, viewportHeight);
         if (h0 <= availA + 0.5 && h1 <= availB + 0.5) {
-          pages[i] = [...prefix, pieces[0]];
-          pages[i + 1] = [pieces[1], ...suffix];
-          changed = true;
-          break;
+          const sameSplit =
+            blockSignature(pieces[0]) === blockSignature(lastA) &&
+            blockSignature(pieces[1]) === blockSignature(firstB);
+          const fitsWords =
+            pageWordCount([...prefix, pieces[0]]) <= MAX_BLOCK_WORDS &&
+            pageWordCount([pieces[1], ...suffix]) <= MAX_BLOCK_WORDS;
+          if (!sameSplit && fitsWords) {
+            pages[i] = [...prefix, pieces[0]];
+            pages[i + 1] = [pieces[1], ...suffix];
+            changed = true;
+            break;
+          }
         }
       }
     }
@@ -876,7 +971,7 @@ function rebalancePages(pages, metrics, budget, viewportHeight) {
     // 4. Split the first block of a full next page into leftover space.
     for (let i = 0; i < pages.length - 1; i += 1) {
       const currentHeight = heightOf(pages[i], i);
-      if (currentHeight > budget * 0.62) continue;
+      if (currentHeight > budget * 0.62 && !isSparseTextPage(pages[i])) continue;
       const next = pages[i + 1];
       if (!next || next.length === 0) continue;
       const first = next[0];
@@ -893,10 +988,13 @@ function rebalancePages(pages, metrics, budget, viewportHeight) {
       if (pieces.length > 1) {
         const firstHeight = estimateBlockHeight(pieces[0], metrics, viewportHeight);
         if (firstHeight <= remaining + 0.5) {
-          pages[i] = joinSplitBlocks([...pages[i], pieces[0]]);
-          pages[i + 1] = [...pieces.slice(1), ...next.slice(1)];
-          changed = true;
-          break;
+          const candidate = joinSplitBlocks([...pages[i], pieces[0]]);
+          if (pageWordCount(candidate) <= MAX_BLOCK_WORDS) {
+            pages[i] = candidate;
+            pages[i + 1] = [...pieces.slice(1), ...next.slice(1)];
+            changed = true;
+            break;
+          }
         }
       }
     }
@@ -924,6 +1022,33 @@ function rebalancePages(pages, metrics, budget, viewportHeight) {
         } else {
           pages[i] = [...pages[i], ...trailing];
         }
+      }
+    }
+  }
+
+  // Final sparse-pass: fold any remaining <30-word prose slide into a neighbor
+  // whenever the combined slide still fits the reading budget.
+  for (let i = pages.length - 1; i >= 0; i -= 1) {
+    if (pages.length <= 1 || !isSparseTextPage(pages[i])) continue;
+    if (i > 0) {
+      const merged = joinSplitBlocks([...pages[i - 1], ...pages[i]]);
+      if (
+        !pageHasOnlyHeadings(merged) &&
+        pageWordCount(merged) <= MAX_BLOCK_WORDS &&
+        heightOf(merged, i - 1) <= budget * 0.99
+      ) {
+        pages.splice(i - 1, 2, merged);
+        continue;
+      }
+    }
+    if (i + 1 < pages.length) {
+      const merged = joinSplitBlocks([...pages[i], ...pages[i + 1]]);
+      if (
+        !pageHasOnlyHeadings(merged) &&
+        pageWordCount(merged) <= MAX_BLOCK_WORDS &&
+        heightOf(merged, i) <= budget * 0.99
+      ) {
+        pages.splice(i, 2, merged);
       }
     }
   }
@@ -956,6 +1081,7 @@ export function paginateArticle(
     contentWidth = null,
     skipLeadingBlocks = 0,
     skipBlockIndexes = [],
+    leadingBlockRemainders = null,
     failedImageKeys = null
   } = {}
 ) {
@@ -980,16 +1106,28 @@ export function paginateArticle(
     failedImageKeys instanceof Set
       ? failedImageKeys
       : new Set(Array.isArray(failedImageKeys) ? failedImageKeys : []);
+  const remainderMap =
+    leadingBlockRemainders instanceof Map
+      ? leadingBlockRemainders
+      : leadingBlockRemainders && typeof leadingBlockRemainders === 'object'
+      ? new Map(Object.entries(leadingBlockRemainders))
+      : null;
   const blocks = [];
   rawBlocks.forEach((block, index) => {
     if (!block || typeof block !== 'object') return;
     if (index < leadingSkip || skipIndexes.has(index)) return;
-    if (block.type === 'image') {
-      const key = imageBlockKey(block);
-      if (failedSet.has(key) || failedSet.has(imageBlockKey(block, article.id || ''))) return;
-      if (!block.proxiedUrl && !block.url) return;
+    let candidate = block;
+    if (remainderMap && remainderMap.has(String(index))) {
+      const remainder = String(remainderMap.get(String(index)) ?? '').trim();
+      if (!remainder) return;
+      candidate = { ...block, text: remainder };
     }
-    blocks.push(block);
+    if (candidate.type === 'image') {
+      const key = imageBlockKey(candidate);
+      if (failedSet.has(key) || failedSet.has(imageBlockKey(candidate, article.id || ''))) return;
+      if (!candidate.proxiedUrl && !candidate.url) return;
+    }
+    blocks.push(candidate);
   });
 
   if (blocks.length === 0) {

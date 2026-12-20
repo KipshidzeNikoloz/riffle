@@ -199,7 +199,7 @@ Triggered by tapping **Read Full**, tapping the `[⤢ Full]` button from any Car
 
 - Clean vertical scroll with comfortable measure (`62–68ch` max line width).
 - Sticky minimal header (fades out gently while scrolling down, reappears on scroll up): `[← Back to Stream]`, blog name, reading progress hairline, `[Aa]` typography popover, `[🔖 Save]`, `[↗ Original]`.
-- `[Aa]` popover lets readers pick font family (*Editorial Serif / Clean Sans / Mono*), font size, line height, and theme (*Warm Paper / Warm Charcoal / System*).
+- `[Aa]` popover lets readers pick font family (Newsreader, Charter, Inter, Atkinson system fallback, Plex Mono), seven-step font size (14–26px), line height, column width, paper tint (Default / Sepia / Espresso), and theme (Archival Paper / Espresso).
 - Returning (`← Back` or swipe-down-from-top) restores the exact post card in the deck without losing your place.
 
 ---
@@ -294,7 +294,7 @@ When a writer hooks you, you shouldn't have to leave the app and hunt through th
 
 ### Settings (`/settings/:section`)
 Section routes are deep-linkable and update the URL on navigation: `reading`, `feeds`, `appearance`, `profile`, `data`, `admin`. Mobile wraps the six section buttons so all remain visible.
-- **Reading:** Familiar ↔ Surprise me exploration dial, article length preference, reader font, **Small / Medium / Large** reader text size, card metadata and reduce-motion switches, active topic chips.
+- **Reading:** Familiar ↔ Surprise me exploration dial, article length preference, reader font, seven-step reader text size (14–26px), line height, column width, paper tint, card metadata and reduce-motion switches, active topic chips.
 - **Feeds & OPML:** add feed by URL / find feed, imported feed health with pause, remove and backfill progress, followed/muted blogs, OPML import/export, and admin catalog backfill.
 - **Appearance:** Archival Paper / Espresso theme cards with preview.
 - **Profile & Security:** shared profile form (`displayName`, `bio`, `website`, `publicProfile`, `showSaved`, `showHighlights`, `showFollowing`) with live preview, one-click Share profile, `/u/:username` public preview link, password change, and logout controls.
@@ -307,16 +307,16 @@ Section routes are deep-linkable and update the URL on navigation: `reading`, `f
 - Optimistic Save/Like/Follow actions roll back on 4xx; failed requests never silently diverge from UI state; undo restores only the affected item/feed; async bootstrap refreshes preserve newer local edits.
 
 ### Library, Public Profile & Social (`/library`, `/u/:username`)
-- `/library` merges Saved and Profile into one calm surface (aliases `/saved`, `/saved/*`, `/profile` route/restore into the matching tab). It has a compact identity header (monogram, name, bio, topics, Edit profile / Share profile / public preview links), a pinned Continue strip, underline tabs `Saved | Highlights | Liked | History` (Continue positions stay in the pin and `/saved/continue` aliases restore History), and one search plus `All / Quick (<5m) / Long reads (5m+)` filter whose query persists across tabs.
+- `/library` merges Saved and Profile into one calm surface (aliases `/saved`, `/saved/*`, `/profile` route/restore into the matching tab). It has a compact identity header (monogram, name, bio, topics, Edit profile / Share profile / public preview links), a pinned Continue strip, underline tabs `Saved | Highlights | Liked | History` (Continue positions stay in the pin and `/saved/continue` aliases restore History), and one search plus `All / Quick (<5m) / Long reads (5m+)` filter whose query persists across tabs with a clearable `Filtered by “…”` chip.
 - **Share profile** from Library (or Settings → Profile & Security) is one-click: enabling visibility shares only the profile card (`publicProfile: true` with saved shelf, highlights, and following off until explicitly enabled in Edit profile). The toast explains that shelves/following remain private; on insecure HTTP a persistent selectable share URL and Copy link control stays visible.
 - **Edit profile** lives in Settings → Profile & Security and exposes explicit toggles for Public profile, Show saved shelf, Show highlights & notes, and Show followed blogs; the live preview mirrors all four visibility choices.
 - **View public profile** is hidden while the profile is private. Opening your own `/u/:username` shows an **Owner preview** badge and note because the self API includes private shelves/details; the owner preview links to Settings with a truthful Back to Profile label.
-- Public profiles show the Shared shelf, Highlights, and (only when allowed and non-empty) Following tab with no follower counts. Missing/private profiles return 404 with no retry; offline or server failures show Try again.
+- Public profiles show the Saved shelf, Highlights, and (only when allowed and non-empty) Following tab with no follower counts. Missing/private profiles return 404 with no retry; offline or server failures show Try again.
 - Reader origin restoration returns to the exact Library tab/query/filter, search query, public profile tab, or blog page it came from.
 
 ### Discover Hub, Packs & Daily Deck (`/discover`, `/discover/packs/:id`, `/discover/deck`; legacy `/browse/*` aliases)
 - **Discover hub:** searchable blog directory with topic chips, curated pack cards, an algorithmic daily story card, Pick of the day, starter library, and Readers on this server. No follower counts. "Add a blog" opens Settings → Feeds & OPML with a truthful Back to Discover origin.
-- **Pack detail:** pack theme, feed list with Follow pack (union follows / clears mutes) and Download pack OPML.
+- **Pack detail:** pack theme, feed list with Follow pack (union follows / clears mutes) and Export pack OPML.
 - **Discovery deck:** one blog suggestion at a time with progress, topic/new/independent controls (persisted locally), Follow and Dismiss with Undo, keyboard shortcuts (`F` follow, `N` dismiss, `Enter` open blog), and a queue preview. Dismissals are private and undoable.
 - Mobile **Primary navigation** bottom tabs (`Stream`, `Discover`, `Library`, `Settings`) persist across Stream, Discover (including pack/deck subroutes), Library, Settings, and the Blog page.
 
@@ -326,10 +326,13 @@ Section routes are deep-linkable and update the URL on navigation: `reading`, `f
 
 ### Reader preferences
 `readerPrefs` persist locally and server-side via `PUT /api/taste` and apply to both card pagination and the Full Reader:
-- `fontFamily`: `serif` | `sans` | `mono`
-- `fontSize`: `sm` | `md` | `lg` (Small / Medium / Large; same three-way control in Settings and the reader Aa popover)
+- `fontFamily`: `serif` (Newsreader, bundled) | `book` (Charter / Georgia system stack) | `sans` (Inter Tight, bundled) | `hyperlegible` (Atkinson Hyperlegible when installed, system fallback) | `mono` (IBM Plex Mono, bundled)
+- `fontSize`: `xs` (14px) | `sm` (16px) | `md` (18px) | `lg` (20px) | `xl` (22px) | `2xl` (24px) | `3xl` (26px); same seven-step stepper in Settings and the reader Aa popover
+- `lineHeight`: `1.52` | `1.72` | `1.92`
+- `columnWidth`: `58ch` | `66ch` | `76ch`
+- `paperTint`: `paper` (Default) | `sepia` | `espresso`
 - `showCardMeta`: boolean (hero meta chips)
-- `reduceMotion`: boolean (root `data-reduce-motion`, respects OS preference)
+- `reduceMotion`: boolean (root `data-reduce-motion`; also honors OS `prefers-reduced-motion`, mirroring motion tokens and static progress states)
 - Reader Aa popover and More menu/lightbox stay above the reader layer; browser Back closes the top reader submodal and restores the canonical `/articles/:id` layer.
 
 ---

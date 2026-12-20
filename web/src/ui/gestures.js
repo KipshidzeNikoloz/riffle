@@ -390,9 +390,9 @@ export function attachGestures({
     pointerState = null;
     touchSwipeFallback = null;
     resetDragStyles(stage);
+    resetTrackStyles(track);
 
     if (!isStreamActive() || isModalOpen()) {
-      resetTrackStyles(track);
       return;
     }
     // Re-arm click suppression at release: a slow drag can outlive the claim-time window.

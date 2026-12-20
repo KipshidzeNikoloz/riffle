@@ -168,6 +168,11 @@ html[data-theme="dark"] {
   --code-frame-border: rgba(255, 232, 204, 0.12);
 }
 
+html[data-reduce-motion="true"] {
+  --dur-fast: 1ms;
+  --dur-mid: 1ms;
+}
+
 @media (prefers-reduced-motion: reduce) {
   :root {
     --dur-fast: 1ms;

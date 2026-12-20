@@ -382,4 +382,149 @@ const CARD = { viewportHeight: 620, viewportWidth: 390, contentBudget: 459, cont
   assert.equal(lone.length, 0);
 }
 
+// Oversized >250-word text blocks split into multiple slides even when height would fit.
+{
+  const sentences = Array.from(
+    { length: 60 },
+    (_, i) => `Sentence ${i} has several gentle words here.`
+  ).join(' ');
+  const words = (block) => {
+    const text = block?.text || '';
+    if (!/\p{L}/u.test(text)) return 0;
+    return Array.from(new Intl.Segmenter(undefined, { granularity: 'word' }).segment(text))
+      .filter((part) => part.isWordLike).length;
+  };
+  const slides = contentSlides(
+    { blocks: [{ type: 'paragraph', text: sentences }] },
+    { viewportHeight: 900, viewportWidth: 800, contentBudget: 5000, contentWidth: 700, fontSize: 'xs' }
+  );
+  assert.ok(slides.length >= 2, 'long block should split by word chunk limit');
+  for (const slide of slides) {
+    for (const block of slide.blocks) {
+      assert.ok(words(block) <= 250, `slide block should stay <=250 words, got ${words(block)}`);
+    }
+  }
+  assert.equal(
+    slides.flatMap((slide) => slide.blocks).map((b) => b.text).join(' ').replace(/\s+/g, ' ').trim(),
+    sentences.replace(/\s+/g, ' ').trim(),
+    'word-cap split preserves every sentence'
+  );
+}
+
+// Oversized ordered list items split while repeating the original item number.
+{
+  const longItem = Array.from(
+    { length: 42 },
+    (_, i) => `Point ${i + 1} has a few carefully chosen words.`
+  ).join(' ');
+  const slides = contentSlides(
+    { blocks: [{ type: 'list', ordered: true, start: 4, items: [longItem, 'Short follow-up item.'] }] },
+    { viewportHeight: 900, viewportWidth: 800, contentBudget: 5000, contentWidth: 700, fontSize: 'xs' }
+  );
+  assert.ok(slides.length >= 2, 'oversized list should split across slides');
+  assert.equal(slides[0].blocks[0].start, 4);
+  const continuation = slides.find((slide) =>
+    slide.blocks.some((block) => (block.items || []).some((item) => item.includes('Short follow-up')))
+  );
+  assert.ok(continuation, 'remaining original items stay in order');
+  assert.equal(continuation.blocks[0].start, 4, 'continuation of split item 4 keeps number 4');
+  const combined = slides
+    .flatMap((slide) => slide.blocks)
+    .flatMap((block) => block.items || [])
+    .join(' ')
+    .replace(/\s+/g, '');
+  assert.equal(
+    combined,
+    [longItem, 'Short follow-up item.'].join(' ').replace(/\s+/g, ''),
+    'no list item text is lost or duplicated'
+  );
+}
+
+// Tall multi-item lists split instead of staying crammed on one slide.
+{
+  const items = ['about', 'education', 'market'].map(
+    (topic) => `A ${topic} item. ` + `${topic} work sentence. `.repeat(11)
+  );
+  const slides = contentSlides({ blocks: [{ type: 'list', items }] }, CARD);
+  assert.ok(slides.length >= 2, 'tall multi-item list should not stay as one crammed slide');
+  const merged = slides.flatMap((slide) => slide.blocks).flatMap((block) => block.items || []);
+  assert.equal(merged.join(' '), items.join(' '));
+}
+
+// Sparse <30-word prose slides absorb part of the next splittable block.
+{
+  const listItems = Array.from(
+    { length: 20 },
+    (_, i) => `Ingredient note ${i + 1} with a useful explanatory sentence for the recipe.`
+  );
+  const slides = contentSlides(
+    {
+      blocks: [
+        { type: 'heading', text: 'Recipe' },
+        { type: 'paragraph', text: 'Short intro ten words here.' },
+        { type: 'list', items: listItems }
+      ]
+    },
+    CARD
+  );
+  const firstWords = slides[0].blocks
+    .filter((block) => block.type !== 'list')
+    .map((block) => block.text)
+    .concat(slides[0].blocks.flatMap((block) => block.items || []))
+    .join(' ')
+    .split(/\s+/)
+    .filter(Boolean).length;
+  assert.ok(firstWords >= 30, `sparse first slide should absorb list content, got ${firstWords} words`);
+  const allItems = slides.flatMap((slide) => slide.blocks).flatMap((block) => block.items || []);
+  assert.equal(allItems.length, listItems.length);
+  assert.ok(slides.every((slide) => slide.blocks.length > 0));
+}
+
+// Hero prefix remainders keep the unshown tail of a trimmed leading block.
+{
+  const slides = contentSlides(
+    {
+      blocks: [
+        { type: 'paragraph', text: 'Hero prefix words here. Remaining unique tail sentence here.' },
+        { type: 'paragraph', text: 'Fully skipped hero paragraph.' },
+        { type: 'paragraph', text: 'Later carousel content remains.' }
+      ]
+    },
+    {
+      ...CARD,
+      skipBlockIndexes: [1],
+      leadingBlockRemainders: { 0: 'Remaining unique tail sentence here.' }
+    }
+  );
+  const allText = slides.flatMap((slide) => slide.blocks).map((b) => b.text).join(' ');
+  assert.ok(allText.includes('Remaining unique tail sentence here.'));
+  assert.ok(!allText.includes('Hero prefix words here.'));
+  assert.ok(!allText.includes('Fully skipped hero paragraph.'));
+  assert.ok(allText.includes('Later carousel content remains.'));
+}
+
+// Failed images still reflow with leading remainders and no blank slide.
+{
+  const image = { type: 'image', id: 'hero-img', url: 'https://example.org/hero.jpg' };
+  const slides = contentSlides(
+    {
+      blocks: [
+        { type: 'paragraph', text: 'Hero prefix words. Tail of opening block stays.' },
+        image,
+        { type: 'paragraph', text: 'Following paragraph after failed image.'.repeat(2) }
+      ]
+    },
+    {
+      ...CARD,
+      leadingBlockRemainders: { 0: 'Tail of opening block stays.' },
+      failedImageKeys: [imageBlockKey(image)]
+    }
+  );
+  assert.ok(slides.length >= 1);
+  assert.ok(slides.every((slide) => slide.blocks.length > 0));
+  const allText = slides.flatMap((slide) => slide.blocks).map((b) => b.text || '').join(' ');
+  assert.ok(allText.includes('Tail of opening block stays.'));
+  assert.ok(allText.includes('Following paragraph'));
+}
+
 console.log('frontend paginator tests passed');

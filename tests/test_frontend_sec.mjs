@@ -117,10 +117,66 @@ const api = await import('../web/src/engine/api.js');
   assert.deepEqual(JSON.parse(localStorage.getItem('riffle_offline_events_v1')), []);
 }
 
+// --- Session epoch guard: in-flight cache writes cannot leak across accounts ---
+{
+  storage.clear();
+  let resolveFetch;
+  globalThis.fetch = () =>
+    new Promise((resolve) => {
+      resolveFetch = resolve;
+    });
+  const pending = api.getBootstrap();
+  await api.clearSessionLocalState();
+  assert.equal(resolveFetch !== undefined, true);
+  resolveFetch({
+    ok: true,
+    status: 200,
+    async json() {
+      return {};
+    },
+    async text() {
+      return JSON.stringify({ taste: { theme: 'dark' }, sentinel: 'previous-user' });
+    }
+  });
+  await pending;
+  assert.equal(
+    localStorage.getItem('riffle_cache_bootstrap_v1'),
+    null,
+    'stale in-flight bootstrap must not write cache after account switch'
+  );
+
+  storage.clear();
+  let resolveTaste;
+  globalThis.fetch = () =>
+    new Promise((resolve) => {
+      resolveTaste = resolve;
+    });
+  const pendingTaste = api.putTaste({ theme: 'dark' });
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  await api.clearSessionLocalState();
+  resolveTaste({
+    ok: true,
+    status: 200,
+    async json() {
+      return {};
+    },
+    async text() {
+      return JSON.stringify({ taste: { theme: 'dark' } });
+    }
+  });
+  await pendingTaste;
+  assert.equal(
+    localStorage.getItem('riffle_cache_taste_v1'),
+    null,
+    'stale in-flight taste response must not rewrite cache after account switch'
+  );
+}
+
 // --- Source invariants: client data isolation + cross-tab listener ---
 const initAuth = section(app, 'async function initializeAuth()', 'function renderBootFailure');
 assert.ok(initAuth.includes('readLastUserId() || String(readCachedAuthUser()?.id'));
-assert.ok(initAuth.includes('storedIdentity && nextIdentity && storedIdentity !== nextIdentity'));
+assert.ok(initAuth.includes('storedIdentity !== nextIdentity'), 'missing/stale identity must clear prior local data');
+assert.ok(!initAuth.includes('storedIdentity && nextIdentity && storedIdentity !== nextIdentity'));
 assert.ok(initAuth.indexOf('await clearSessionLocalState()') < initAuth.indexOf('cacheAuthUser(authState.user);'));
 assert.ok(initAuth.includes('clearInMemorySessionState()'));
 const authSubmit = section(app, 'async function handleAuthSubmit', 'async function initializeAuth');
@@ -134,10 +190,13 @@ assert.ok(logoutCase.includes('clearInMemorySessionState()'));
 
 // --- 401 expiry: unauthorized handler stops timers/pollers and shows login once ---
 const unauthorizedFn = section(app, 'function handleUnauthorized()', "window.addEventListener('riffle:unauthorized'");
-assert.ok(unauthorizedFn.includes('stopSessionTimers()'));
+assert.ok(unauthorizedFn.includes('clearInMemorySessionState()'));
 assert.ok(unauthorizedFn.includes('cacheAuthUser(null)'));
 assert.ok(unauthorizedFn.includes('authState.user = null'));
 assert.ok(unauthorizedFn.includes("renderAuthScreen('login')"));
+const clearMemoryFn = section(app, 'function clearInMemorySessionState()', 'let readerState');
+assert.ok(clearMemoryFn.includes('bumpSessionEpoch()'));
+assert.ok(clearMemoryFn.includes('stopSessionTimers()'));
 assert.ok(app.includes("window.addEventListener('riffle:unauthorized', handleUnauthorized)"));
 const firstBootPoll = section(app, 'async function pollFirstBootSync()', 'function ensureFirstBootSyncPolling');
 assert.ok(firstBootPoll.includes("err?.status === 401 || err?.status === 403"));
@@ -180,6 +239,14 @@ assert.ok(topicCss.includes('min-height: var(--size-touch)'));
 assert.ok(topicCss.includes('appearance: auto'));
 assert.ok(topicCss.includes('visibility: visible'));
 assert.ok(css.includes('@media (forced-colors: active)'));
+const forcedColors = section(css, '@media (forced-colors: active) {', '/* Avoid breaking short labels');
+assert.ok(forcedColors.includes('.settings-switch[aria-checked="true"]'));
+assert.ok(forcedColors.includes('.profile-tab-btn[aria-selected="true"]'));
+assert.ok(forcedColors.includes('.creator-tab-btn[aria-selected="true"]'));
+assert.ok(forcedColors.includes('.reader-highlight'));
+assert.ok(tokens.includes('html[data-reduce-motion="true"] {\n  --dur-fast: 1ms;\n  --dur-mid: 1ms;\n}'));
+assert.ok(css.includes('html[data-reduce-motion="true"] .hero-cover-frame.is-loading'));
+assert.ok(css.includes('html[data-reduce-motion="true"] .stream-health-progress.is-indeterminate .stream-health-progress-fill'));
 assert.ok(css.includes('.search-input:focus-visible'));
 assert.ok(!/\.search-input\s*\{[^}]*outline:\s*none/s.test(css), 'search input must keep a visible focus outline');
 const crumbCss = css.slice(css.indexOf('.reader-crumb-blog {', css.indexOf('#reader-percent')));
@@ -252,7 +319,9 @@ assert.ok(!lessFn.includes('prevDeck'));
 assert.ok(lessFn.includes('Reinsert the removed card into the current deck'));
 assert.ok(app.includes('tasteRevision !== revisionAtStart'));
 assert.ok(app.includes('let popstateHandling = false;'));
-assert.ok(app.includes('if (popstateHandling) return;'));
+assert.ok(app.includes('let queuedPopstateEvent = null;'));
+assert.ok(app.includes('queuedPopstateEvent = event;'));
+assert.ok(app.includes('currentEvent = queuedPopstateEvent;'));
 
 // --- Service worker shell protection + sticky update toast ---
 assert.ok(sw.includes("CACHE_NAME = 'riffle-web-v15'"));

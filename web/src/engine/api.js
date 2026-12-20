@@ -1,3 +1,10 @@
+let sessionEpoch = 0;
+
+export function bumpSessionEpoch() {
+  sessionEpoch += 1;
+  return sessionEpoch;
+}
+
 const CACHE_KEYS = {
   bootstrap: 'riffle_cache_bootstrap_v1',
   deckPrefix: 'riffle_cache_deck_v1:',
@@ -169,15 +176,18 @@ function filterSavedItems(items, filter) {
 }
 
 export async function getBootstrap() {
+  const epoch = sessionEpoch;
   try {
     const data = await requestJson('/api/bootstrap');
-    writeCache(CACHE_KEYS.bootstrap, data);
-    if (data?.taste || data?.profile) {
-      writeCache(CACHE_KEYS.taste, data.taste || data.profile);
+    if (epoch === sessionEpoch) {
+      writeCache(CACHE_KEYS.bootstrap, data);
+      if (data?.taste || data?.profile) {
+        writeCache(CACHE_KEYS.taste, data.taste || data.profile);
+      }
     }
     return data;
   } catch (err) {
-    if (!err?.status) {
+    if (!err?.status && epoch === sessionEpoch) {
       const cached = readCache(CACHE_KEYS.bootstrap);
       if (cached) return { ...cached, offline: true };
     }
@@ -196,9 +206,11 @@ export async function getDeck({ mode = 'for-you', blogId = null, limit = null, c
   const key = deckCacheKey(mode, blogId, limit);
   const useCache = !cursor;
 
+  const epoch = sessionEpoch;
   try {
     const data = await requestJson(url);
     if (
+      epoch === sessionEpoch &&
       useCache &&
       writeCache(key, leanDeckPayload(data)) &&
       !blogId &&
@@ -211,7 +223,7 @@ export async function getDeck({ mode = 'for-you', blogId = null, limit = null, c
     }
     return data;
   } catch (err) {
-    if (useCache && isNetworkOrServerFailure(err)) {
+    if (epoch === sessionEpoch && useCache && isNetworkOrServerFailure(err)) {
       const cached =
         readCache(key) || (!blogId && mode === 'for-you' ? readCache(CACHE_KEYS.deckLatest) : null);
       if (cached) return { ...cached, offline: true };
@@ -355,6 +367,7 @@ export async function deleteUser(userId) {
 }
 
 export async function clearSessionLocalState() {
+  bumpSessionEpoch();
   try {
     const keys = [];
     for (let i = 0; i < localStorage.length; i += 1) {
@@ -513,10 +526,12 @@ function mergeTastePatch(base, patch) {
 }
 
 async function doFlushPendingEvents() {
+  const epoch = sessionEpoch;
   let flushed = 0;
   let guard = 0;
   while (guard < 1000) {
     guard += 1;
+    if (epoch !== sessionEpoch) return { ok: false, stale: true, flushed };
     const queue = normalizeQueue(CACHE_KEYS.pendingEvents);
     if (queue.length === 0) return { ok: true, flushed };
     const batch = queue.slice(0, MAX_EVENT_BATCH);
@@ -526,23 +541,28 @@ async function doFlushPendingEvents() {
         method: 'POST',
         body: JSON.stringify({ events: batch.map(stripQueueMeta) })
       });
+      if (epoch !== sessionEpoch) return { ok: false, stale: true, flushed };
       removeQueuedByKeys(CACHE_KEYS.pendingEvents, batchIds);
       flushed += batch.length;
     } catch (err) {
+      if (epoch !== sessionEpoch) return { ok: false, stale: true, flushed };
       if (isRetryableQueueError(err)) {
         return { ok: false, offline: isOfflineQueueError(err), status: err?.status || 0, flushed };
       }
       // Permanent batch failure: isolate bad entries and drop only those.
       if (batch.length > 1) {
         for (const item of batch) {
+          if (epoch !== sessionEpoch) return { ok: false, stale: true, flushed };
           try {
             await requestJson('/api/events', {
               method: 'POST',
               body: JSON.stringify({ events: [stripQueueMeta(item)] })
             });
+            if (epoch !== sessionEpoch) return { ok: false, stale: true, flushed };
             removeQueuedByKeys(CACHE_KEYS.pendingEvents, [item._queueId]);
             flushed += 1;
           } catch (inner) {
+            if (epoch !== sessionEpoch) return { ok: false, stale: true, flushed };
             if (isRetryableQueueError(inner)) {
               return { ok: false, offline: isOfflineQueueError(inner), status: inner?.status || 0, flushed };
             }
@@ -573,10 +593,12 @@ function enqueueOfflineTastePatch(patch) {
 }
 
 async function doFlushOfflineTaste() {
+  const epoch = sessionEpoch;
   let flushed = 0;
   let guard = 0;
   while (guard < 1000) {
     guard += 1;
+    if (epoch !== sessionEpoch) return { ok: false, stale: true, flushed };
     const queue = normalizeQueue(CACHE_KEYS.offlineTaste);
     if (queue.length === 0) return { ok: true, flushed };
     const entry = queue[0];
@@ -585,12 +607,14 @@ async function doFlushOfflineTaste() {
         method: 'PUT',
         body: JSON.stringify(stripQueueMeta(entry))
       });
+      if (epoch !== sessionEpoch) return { ok: false, stale: true, flushed };
       if (res && typeof res === 'object') {
         writeCache(CACHE_KEYS.taste, res.taste || res.profile || res);
       }
       removeQueuedByKeys(CACHE_KEYS.offlineTaste, [entry._queueId]);
       flushed += 1;
     } catch (err) {
+      if (epoch !== sessionEpoch) return { ok: false, stale: true, flushed };
       if (isRetryableQueueError(err)) {
         return { ok: false, offline: isOfflineQueueError(err), status: err?.status || 0, flushed };
       }
@@ -624,6 +648,7 @@ export function hasPendingOfflineChanges() {
 
 export async function postEvent({ articleId = null, feedId = null, signal, meta = null }) {
   if (!signal) return null;
+  const epoch = sessionEpoch;
   const payload = {
     articleId,
     feedId,
@@ -642,17 +667,20 @@ export async function postEvent({ articleId = null, feedId = null, signal, meta 
     return res;
   } catch (err) {
     if (isNetworkOrServerFailure(err)) {
-      const queue = normalizeQueue(CACHE_KEYS.pendingEvents);
-      const entry = { ...payload, _queueId: newQueueId('e') };
-      const next = [...queue.slice(-99), entry];
-      writeCache(CACHE_KEYS.pendingEvents, next);
+      if (epoch === sessionEpoch) {
+        const queue = normalizeQueue(CACHE_KEYS.pendingEvents);
+        const entry = { ...payload, _queueId: newQueueId('e') };
+        const next = [...queue.slice(-99), entry];
+        writeCache(CACHE_KEYS.pendingEvents, next);
+      }
       return { ok: false, offline: true };
     }
     throw err;
   }
 }
 
-async function doPutTaste(patch) {
+async function doPutTaste(patch, epoch = sessionEpoch) {
+  if (epoch !== sessionEpoch) return { ok: false, stale: true };
   const cachedTaste = readCache(CACHE_KEYS.taste, {});
   const mergedLocal = mergeTastePatch(cachedTaste, patch);
   writeCache(CACHE_KEYS.taste, mergedLocal);
@@ -662,6 +690,7 @@ async function doPutTaste(patch) {
     // Preserve ordering: queue this patch behind older unsynced patches and replay in order.
     enqueueOfflineTastePatch(patch);
     const flushed = await flushOfflineTaste();
+    if (epoch !== sessionEpoch) return { ok: false, stale: true };
     return { ...mergedLocal, ...(flushed.ok ? {} : { offline: true }) };
   }
 
@@ -670,11 +699,12 @@ async function doPutTaste(patch) {
       method: 'PUT',
       body: JSON.stringify(patch)
     });
-    if (res && typeof res === 'object') {
+    if (epoch === sessionEpoch && res && typeof res === 'object') {
       writeCache(CACHE_KEYS.taste, res.taste || res.profile || res);
     }
     return res;
   } catch (err) {
+    if (epoch !== sessionEpoch) return { ok: false, stale: true };
     if (isNetworkOrServerFailure(err)) {
       enqueueOfflineTastePatch(patch);
       return { ...mergedLocal, offline: true };
@@ -701,9 +731,10 @@ export function putTaste(patch) {
     }
   }
   if (Object.keys(allowed).length === 0) return Promise.resolve({ ok: true });
+  const epoch = sessionEpoch;
   const next = tasteWriteChain.then(
-    () => doPutTaste(allowed),
-    () => doPutTaste(allowed)
+    () => doPutTaste(allowed, epoch),
+    () => doPutTaste(allowed, epoch)
   );
   tasteWriteChain = next.catch(() => {});
   return next;
@@ -755,6 +786,7 @@ export async function deleteHighlight(highlightId) {
 }
 
 export async function getSaved(filter = 'all') {
+  const epoch = sessionEpoch;
   const params = new URLSearchParams();
   if (filter && filter !== 'all') params.set('filter', filter);
   const query = params.toString();
@@ -762,12 +794,12 @@ export async function getSaved(filter = 'all') {
 
   try {
     const data = await requestJson(url);
-    if (!filter || filter === 'all') {
+    if (epoch === sessionEpoch && (!filter || filter === 'all')) {
       writeCache(CACHE_KEYS.saved, data);
     }
     return data;
   } catch (err) {
-    if (isNetworkOrServerFailure(err)) {
+    if (epoch === sessionEpoch && isNetworkOrServerFailure(err)) {
       const cached = readCache(CACHE_KEYS.saved);
       if (cached) {
         const rawItems = Array.isArray(cached) ? cached : cached.items || cached.articles || [];

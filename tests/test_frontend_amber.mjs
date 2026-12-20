@@ -172,7 +172,7 @@ for (const marker of [
   "/blogs/${encodeURIComponent(feedId)}",
   "Download JSON export",
   "Device-local reading positions are not included in the server export",
-  "Download pack OPML",
+  "Export pack OPML",
   "open-following-blogs",
   "settingsSectionSteps",
   "data-origin=\"profile\"",
@@ -537,10 +537,11 @@ const readerSource = fs.readFileSync(
 );
 for (const marker of [
   "['serif', 'Newsreader']",
-  "['book', 'Book']",
-  "['sans', 'Sans']",
-  "['hyperlegible', 'Hyperlegible']",
-  "['mono', 'Mono']",
+  "['book', 'Charter']",
+  "['sans', 'Inter']",
+  "['hyperlegible', 'Atkinson (sys)']",
+  "['mono', 'Plex']",
+  'READER_FONT_TITLES',
   "['xs', 'sm', 'md', 'lg', 'xl', '2xl', '3xl']",
   "['1.52', '1.72', '1.92']",
   "['58ch', '66ch', '76ch']",
@@ -594,6 +595,13 @@ assert.ok(iconSource.includes('class="${className} feed-mark"'));
 assert.ok(iconSource.includes('feed-mark-fallback'));
 // No raw favicon URL used directly as an image src.
 assert.ok(!iconSource.includes('src="${esc(feed.iconUrl'));
+assert.ok(iconSource.includes('draggable="false"'), 'feed icon images must not ghost-drag');
+assert.ok(iconSource.includes('const iconUrl = proxiedMediaUrl(feed.iconUrl);'));
+assert.ok(
+  iconSource.indexOf('if (!iconUrl) return') < iconSource.indexOf('safeMediaUrl(feed.iconEndpoint'),
+  'feed endpoint must not be requested when iconUrl is empty'
+);
+assert.ok(iconSource.includes('class="${className} feed-mark"'), 'fallback marks share squircle feed-mark styling');
 
 // Carousel & reader CSS use reader variables/measure, tables, inline code, hr, tints.
 const carouselCss = section(css, '.carousel-inner {', '.slide-figure {');
@@ -639,7 +647,8 @@ for (const marker of ["/^[\"'“‘«(\\[]/", 'fullText.length < 40', 'wordMatch
 // Server highlight-trailer slides are merged into one rebalanced pagination stream.
 const trailerSource = section(js, 'function buildServerTrailerSlides', 'function pickClientPreviewBlocks');
 assert.ok(trailerSource.includes('rawBlocks'));
-assert.ok(trailerSource.includes('paginateBlocksToContentSlides(rawBlocks, options, card.id)'));
+assert.ok(trailerSource.includes('dedupedBlocks'));
+assert.ok(trailerSource.includes('paginateBlocksToContentSlides(dedupedBlocks, options, card.id)'));
 assert.ok(trailerSource.includes("kind: 'reader-handoff'"));
 assert.ok(trailerSource.includes('resumeAnchorId'));
 
@@ -788,6 +797,40 @@ assert.ok(trailerSource.includes('resumeAnchorId'));
   assert.ok(!js.includes('OPML file too large (max 2 MB)'));
   assert.ok(js.includes('OPML file too large (max 4 MB)'));
   assert.ok(!js.includes('Download server export'));
+}
+
+// Round 2 reading/pagination/filter/copy polish.
+{
+  const folioSrc = section(js, 'function slideContentPageNumber', 'function slideAriaLabel');
+  const folioLabel = new Function('slides', 'idx', `${folioSrc}; return folioCounterLabel(slides, idx);`);
+  const slides = [
+    { kind: 'content', blocks: [] },
+    { kind: 'content', blocks: [] },
+    { kind: 'content', blocks: [] },
+    { kind: 'outtro', blocks: [] }
+  ];
+  assert.equal(folioLabel(slides, 0), 'COVER · 00/03');
+  assert.equal(folioLabel(slides, 1), 'PAGE 1 OF 3');
+  assert.equal(folioLabel(slides, 3), 'PAGE 3 OF 3');
+  assert.equal(folioLabel(slides, 4), 'FINISHED');
+  const single = [{ kind: 'content', blocks: [] }, { kind: 'outtro', blocks: [] }];
+  assert.equal(folioLabel(single, 0), 'COVER · 00/01');
+  assert.equal(folioLabel(single, 1), 'PAGE 1 OF 1');
+  assert.equal(folioLabel(single, 0).split('/')[1], folioLabel(single, 1).split(' OF ')[1].padStart(2, '0'));
+
+  assert.ok(js.includes('function renderLibraryFilterChipHtml()'));
+  assert.ok(js.includes('Filtered by “${esc(query)}”'));
+  assert.ok(js.includes('data-action="clear-saved-query"'));
+  assert.ok(js.includes("case 'clear-saved-query':"));
+  assert.ok(js.includes('id="library-filter-chip"'));
+  assert.ok(css.includes('.saved-filter-chip'));
+
+  assert.ok(!js.includes('Tune sheet'));
+  assert.ok(js.includes("['T', 'Tune drawer']"));
+  assert.ok(!js.includes('Amber Tide interface'));
+  assert.ok(js.includes('Archival Paper and Espresso themes.'));
+  assert.ok(!js.includes('Open blog page'));
+  assert.ok(!js.includes('Nothing shared on this shelf yet.'));
 }
 
 console.log('frontend amber foundation tests passed');

@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import {
+  getLayoutMetrics
+} from '../web/src/engine/paginator.js';
 import {
   READER_FONTS,
+  READER_FONT_TITLES,
   READER_SIZES,
   READER_SIZE_REM,
   READER_SIZE_PX,
@@ -65,6 +70,30 @@ assert.equal(stepReaderFontSize('md', 0), null);
 assert.equal(stepReaderFontSize('md', '1'), 'lg');
 
 assert.ok(READER_FONTS.some(([value]) => value === 'serif'));
+assert.equal(READER_FONTS.find(([value]) => value === 'book')[1], 'Charter');
+assert.equal(READER_FONTS.find(([value]) => value === 'sans')[1], 'Inter');
+assert.match(READER_FONTS.find(([value]) => value === 'hyperlegible')[1], /sys/i);
+assert.equal(READER_FONTS.find(([value]) => value === 'mono')[1], 'Plex');
+assert.ok(READER_FONT_TITLES.serif.includes('bundled'));
+assert.ok(READER_FONT_TITLES.hyperlegible.includes('system'));
+for (const [value] of READER_FONTS) {
+  assert.ok(READER_FONT_TITLES[value], `missing font title for ${value}`);
+}
+
+// Paginator consumes the shared reader-prefs constants instead of duplicating them.
+{
+  const paginatorSrc = fs.readFileSync(new URL('../web/src/engine/paginator.js', import.meta.url), 'utf8');
+  assert.ok(paginatorSrc.includes("from './reader-prefs.js'"));
+  assert.ok(paginatorSrc.includes('const FONT_SIZE_PX = READER_SIZE_PX;'));
+  assert.ok(paginatorSrc.includes('const FONT_FAMILY_ALIASES = READER_FONT_ALIASES;'));
+  assert.ok(!paginatorSrc.includes('const FONT_FAMILY_ALIASES = {'));
+  assert.ok(!/xs:\s*14,\s*sm:\s*16,\s*md:\s*18/.test(paginatorSrc));
+  for (const [size, px] of Object.entries(READER_SIZE_PX)) {
+    assert.equal(getLayoutMetrics({ fontSize: size }).sizePx, px);
+  }
+  assert.equal(getLayoutMetrics({ fontFamily: 'georgia' }).fontFamily, 'book');
+  assert.equal(getLayoutMetrics({ fontFamily: 'atkinson' }).fontFamily, 'hyperlegible');
+}
 assert.equal(READER_SIZES.length, 7);
 assert.equal(READER_SIZE_REM.md, '1.125rem');
 assert.equal(READER_SIZE_PX.md, 18);
