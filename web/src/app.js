@@ -361,6 +361,7 @@ let passwordChangeMessage = '';
 let passwordChangeMessageKind = 'status';
 let readerHighlights = [];
 let readerHighlightsError = '';
+let readerHighlightsOffline = false;
 let readerHighlightsToken = 0;
 let readerNoteEditingId = null;
 let highlightNoteSaving = false;
@@ -1325,6 +1326,12 @@ function pushOrReplaceUiLayer(layer, url = null, { replace = false, from = null 
       if (DISCOVERY_HISTORY_LAYERS.has(cur)) {
         payload.riffleUnder = cur;
         history.pushState(payload, '', targetUrl);
+      } else if (
+        layer === 'reader' &&
+        ['saved', 'profile', 'public-profile', 'creator'].includes(cur)
+      ) {
+        payload.riffleUnder = cur;
+        history.pushState(payload, '', targetUrl);
       } else if (OVERLAY_HISTORY_LAYERS.has(cur)) {
         if (history.state?.riffleUnder) payload.riffleUnder = history.state.riffleUnder;
         history.replaceState(payload, '', targetUrl);
@@ -1382,10 +1389,21 @@ function syncDocumentTitle() {
 
 function popOverlayHistoryLayer() {
   if (suppressHistoryBackOnClose || ignoreNextHistoryPopstate) return;
-  if (!OVERLAY_HISTORY_LAYERS.has(currentHistoryLayer())) return;
+  const currentLayer = currentHistoryLayer();
+  if (!OVERLAY_HISTORY_LAYERS.has(currentLayer)) return;
   const under = history.state && typeof history.state === 'object' ? history.state.riffleUnder : null;
   if (DISCOVERY_HISTORY_LAYERS.has(under)) {
     // Let popstate restore the discovery route underneath instead of swallowing it.
+    try {
+      history.back();
+    } catch {}
+    return;
+  }
+  if (
+    currentLayer !== 'reader' &&
+    ['saved', 'profile', 'public-profile', 'creator'].includes(under)
+  ) {
+    // Let popstate reopen the overlay that was underneath (e.g. reader -> blog profile).
     try {
       history.back();
     } catch {}
@@ -1687,6 +1705,7 @@ async function loadActiveDeck({ avoidArticleId = null, restorePostId = null, res
     if (token === deckLoadToken) {
       deckLoading = false;
       renderStream();
+      patchSyncStatusBox();
     }
   }
 }
@@ -2452,13 +2471,115 @@ function captureCurrentReaderPosition() {
   persistReaderPosition(readerState.articleId, scroller.scrollTop / maxScroll);
 }
 
+function captureReaderOrigin() {
+  if (savedShelfOpen) {
+    return {
+      type: 'saved',
+      view: savedView,
+      query: savedQuery,
+      filter: savedFilter
+    };
+  }
+  if (profileOpen) {
+    return {
+      type: 'profile',
+      tab: profileTab,
+      query: savedQuery,
+      filter: savedFilter
+    };
+  }
+  if (publicProfileUsername) {
+    return {
+      type: 'public-profile',
+      username: publicProfileUsername,
+      tab: publicProfileTab,
+      data: publicProfileData
+    };
+  }
+  if (creatorFeedId) {
+    return {
+      type: 'creator',
+      feedId: creatorFeedId,
+      tab: creatorTab,
+      profile: creatorProfile,
+      related: creatorRelatedBlogs,
+      archive: creatorArchive,
+      archiveCursor: creatorArchiveCursor,
+      profileError: creatorProfileError,
+      archiveError: creatorArchiveError
+    };
+  }
+  return null;
+}
+
+function restoreReaderOrigin(origin) {
+  if (!origin || typeof origin !== 'object') return false;
+  if (origin.type === 'saved') {
+    savedShelfOpen = true;
+    savedView = origin.view;
+    savedQuery = origin.query || '';
+    savedFilter = origin.filter || 'all';
+    return true;
+  }
+  if (origin.type === 'profile') {
+    profileOpen = true;
+    profileEditing = false;
+    profileTab = origin.tab;
+    savedQuery = origin.query || '';
+    savedFilter = origin.filter || 'all';
+    return true;
+  }
+  if (origin.type === 'public-profile') {
+    publicProfileUsername = origin.username;
+    publicProfileTab = origin.tab || 'saved';
+    publicProfileData = origin.data;
+    publicProfileLoading = false;
+    publicProfileError = '';
+    publicProfileErrorStatus = 0;
+    publicProfileFollowBusy = false;
+    return true;
+  }
+  if (origin.type === 'creator') {
+    creatorFeedId = origin.feedId;
+    creatorTab = origin.tab || 'latest';
+    creatorProfile = origin.profile;
+    creatorRelatedBlogs = origin.related || [];
+    creatorArchive = origin.archive || [];
+    creatorArchiveCursor = origin.archiveCursor || null;
+    creatorProfileError = origin.profileError || '';
+    creatorArchiveError = origin.archiveError || '';
+    creatorArchiveLoading = false;
+    creatorProfileToken += 1;
+    return true;
+  }
+  return false;
+}
+
+function readerBackUi() {
+  const origin = readerState?.returnContext || null;
+  let destination = 'stream';
+  if (origin) {
+    if (origin.type === 'saved') destination = 'Saved';
+    else if (origin.type === 'profile' || origin.type === 'public-profile') destination = 'Profile';
+    else if (origin.type === 'creator') destination = 'Blog';
+  } else if (readerState?.returnToSearchQuery) {
+    destination = 'Search';
+  }
+  const full = destination === 'stream' ? 'Back to stream' : `Back to ${destination}`;
+  return { full, short: 'Back' };
+}
+
 async function openReaderFor(
   article,
   resumeAnchorId = null,
-  { replaceHistory = false, returnToSearchQuery = null } = {}
+  { replaceHistory = false, returnToSearchQuery = null, origin = null } = {}
 ) {
   if (!article) return;
-  if (readerState && readerState.articleId !== article.id) {
+  const previous = readerState;
+  const nextReturnToSearchQuery =
+    returnToSearchQuery || (previous?.returnToSearchQuery ?? null);
+  const nextOrigin = origin || previous?.returnContext || null;
+  if (previous && previous.articleId !== article.id) {
     captureCurrentReaderPosition();
   }
   clearTimeout(readerPositionSaveTimer);
@@ -2472,11 +2593,13 @@ async function openReaderFor(
     loading: needsFetch,
     restoreRatio: resumeAnchorId ? null : getReaderPositionRatio(article.id),
     restored: false,
-    returnToSearchQuery: returnToSearchQuery || null
+    returnToSearchQuery: nextReturnToSearchQuery,
+    returnContext: nextOrigin
   };
   readerNoteEditingId = null;
   readerHighlights = [];
   readerHighlightsError = '';
+  readerHighlightsOffline = false;
   pendingHighlightSelection = null;
   readerMoreOpen = false;
   readerLightbox = null;
@@ -2578,6 +2701,7 @@ function closeSheetSurfacesForReader() {
 function closeReaderState() {
   if (!readerState) return null;
   const returnQuery = readerState.returnToSearchQuery || '';
+  const origin = readerState.returnContext || null;
   captureCurrentReaderPosition();
   clearTimeout(readerPositionSaveTimer);
   readerPositionSaveTimer = null;
@@ -2588,10 +2712,15 @@ function closeReaderState() {
   readerHeadings = [];
   readerHighlights = [];
   readerHighlightsError = '';
+  readerHighlightsOffline = false;
   readerHighlightsToken += 1;
   pendingHighlightSelection = null;
   hideHighlightSelectionBar();
   renderReader();
+  if (origin && restoreReaderOrigin(origin)) {
+    renderSheet();
+    syncBackgroundInert();
+  }
   return returnQuery;
 }
 
@@ -5052,24 +5181,53 @@ function getCachedCardCount() {
   return deck.length;
 }
 
+function getLocalCachedPostCount() {
+  const prefix = 'riffle_cache_deck_v1:';
+  const countFromRaw = (raw) => {
+    if (!raw) return 0;
+    try {
+      const data = JSON.parse(raw);
+      if (Array.isArray(data)) return data.length;
+      for (const field of ['cards', 'articles', 'items']) {
+        if (Array.isArray(data?.[field])) return data[field].length;
+      }
+    } catch {}
+    return 0;
+  };
+  try {
+    let max = 0;
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (key && key.startsWith(prefix)) {
+        max = Math.max(max, countFromRaw(localStorage.getItem(key)));
+      }
+    }
+    if (max > 0) return max;
+  } catch {}
+  return Array.isArray(deck) ? deck.length : 0;
+}
+
 function formatSyncSummary() {
   const active = syncStatus?.activeJob;
   if (refreshInProgress || isStatusSyncing(syncStatus)) {
     const elapsed = refreshStartedAt
       ? `${((performance.now() - refreshStartedAt) / 1000).toFixed(1)}s`
       : '';
-    if (active && Number.isFinite(active.totalCount) && active.totalCount > 0) {
-      return `Refreshing feeds… ${active.completedCount || 0}/${active.totalCount}${elapsed ? ` (${elapsed})` : ''}`;
-    }
-    if (Number.isFinite(syncStatus?.totalCount) && syncStatus.totalCount > 0) {
-      return `Refreshing feeds… ${syncStatus.completedCount || 0}/${syncStatus.totalCount}${elapsed ? ` (${elapsed})` : ''}`;
+    if (
+      active &&
+      Number.isFinite(active.totalCount) &&
+      active.totalCount > 0 &&
+      Number.isFinite(active.completedCount)
+    ) {
+      return `Refreshing feeds… ${active.completedCount}/${active.totalCount}${elapsed ? ` (${elapsed})` : ''}`;
     }
     return `Refreshing feeds…${elapsed ? ` (${elapsed})` : ''}`;
   }
 
   if (syncStatus?.status === 'offline' || syncStatus?.offline || isOffline) {
-    if (deck.length > 0) {
-      return `Offline — ${countLabel(deck.length, 'post')} available in this stream`;
+    const cached = getLocalCachedPostCount();
+    if (cached > 0) {
+      return `Offline — ${countLabel(cached, 'post')} available in this stream`;
     }
     return 'Offline — no stream cached yet';
   }
@@ -5094,12 +5252,16 @@ function patchSyncStatusBox() {
     const dot = box.querySelector('.status-dot');
     const textEl = box.querySelector('[data-sync-text]');
     const btn = box.querySelector('[data-action="refresh-feeds"]');
+    const cachedEl = box.querySelector('[data-sync-cached]');
     if (dot) {
       dot.classList.toggle('is-syncing', syncing);
       dot.classList.toggle('is-offline', !syncing && offline);
     }
     if (textEl) {
       textEl.textContent = formatSyncSummary();
+    }
+    if (cachedEl) {
+      cachedEl.textContent = healthCachedCountLabel(getLocalCachedPostCount());
     }
     if (btn) {
       btn.disabled = syncing;
@@ -5172,6 +5334,12 @@ async function pollStatusLoop() {
 
 async function startManualRefresh() {
   if (refreshInProgress) return;
+  if (isOffline || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
+    isOffline = true;
+    patchSyncStatusBox();
+    showToast('You’re offline — reconnect to refresh feeds');
+    return;
+  }
   refreshInProgress = true;
   refreshStartedAt = performance.now();
   pollObservedSyncing = false;
@@ -6502,14 +6670,15 @@ function renderHeroSlide(card, blog) {
   const mins = Number(card.estimatedReadMinutes) || 1;
   const kickerText = topicText || 'Independent blog';
 
+  const galleryCue =
+    imageBlocks.length > 0
+      ? `Gallery · ${countLabel(imageBlocks.length, 'frame')} · swipe to flip`
+      : 'Gallery · swipe to flip';
   const galleryHtml =
     isPhotoEssay && heroImgUrl
       ? `
         <div class="hero-gallery-bar">
-          <span class="hero-gallery-count">${esc(
-            imageBlocks.length > 0 ? countLabel(imageBlocks.length, 'frame') : 'Gallery'
-          )}</span>
-          <span class="hero-gallery-cue">Swipe for gallery <span aria-hidden="true">→</span></span>
+          <span class="hero-gallery-cue">${esc(galleryCue)} <span aria-hidden="true">→</span></span>
         </div>
       `
       : '';
@@ -7013,7 +7182,6 @@ function renderTopChromeHtml(scopedBlog) {
             aria-label="Tune stream"
           >
             ${icon('tune', { size: 18 })}
-            <span class="tune-dot" aria-hidden="true"></span>
           </button>
           <button
             type="button"
@@ -7067,10 +7235,6 @@ function renderTopChromeHtml(scopedBlog) {
           Following
         </button>
       </nav>
-      <button type="button" class="chrome-pill browse-pill" data-action="open-browse" aria-label="Browse all blogs">
-        ${icon('compass', { size: 15 })}
-        <span class="pill-label">Browse</span>
-      </button>
       <div class="top-sync-pill" role="status" aria-live="polite">
         <span class="status-dot ${syncing ? 'is-syncing' : offline ? 'is-offline' : ''}"></span>
         <span data-top-sync-text>${esc(formatTopSyncText())}</span>
@@ -7092,6 +7256,10 @@ function renderTopChromeHtml(scopedBlog) {
         <span class="sr-only">Search articles, blogs, and topics</span>
       </button>
       <div class="top-chrome-actions">
+        <button type="button" class="chrome-pill browse-pill" data-action="open-browse" aria-label="Browse all blogs">
+          ${icon('compass', { size: 15 })}
+          <span class="pill-label">Browse</span>
+        </button>
         <button type="button" class="chrome-pill saved-pill" data-action="open-saved" aria-label="Saved shelf">
           ${icon('bookmark', { size: 15 })}
           <span class="pill-label">Saved</span>
@@ -7099,7 +7267,6 @@ function renderTopChromeHtml(scopedBlog) {
         <button type="button" class="chrome-pill tune-pill" data-action="open-tune" aria-label="Tune stream">
           ${icon('tune', { size: 15 })}
           <span class="pill-label">Tune</span>
-          <span class="tune-dot" aria-hidden="true"></span>
         </button>
         <button type="button" class="chrome-pill account-pill" data-action="open-account" aria-label="Account menu">
           <span class="account-monogram" aria-hidden="true">${esc(accountMonogramLetter())}</span>
@@ -7238,16 +7405,16 @@ function streamHealthPresentation() {
   const syncing = Boolean(refreshInProgress || isStatusSyncing(syncStatus));
   const offline = Boolean(syncStatus?.offline || syncStatus?.status === 'offline' || isOffline);
   const active = syncStatus?.activeJob || null;
-  const rawCompleted = Number(active?.completedCount ?? syncStatus?.completedCount);
-  const rawTotal = Number(active?.totalCount ?? syncStatus?.totalCount);
-  const total = Number.isFinite(rawTotal) && rawTotal > 0 ? Math.floor(rawTotal) : 0;
+  const activeTotal = Number(active?.totalCount);
+  const total = active && Number.isFinite(activeTotal) && activeTotal > 0 ? Math.floor(activeTotal) : 0;
+  const rawCompleted = Number(active?.completedCount);
   const completed =
     total > 0
       ? Math.max(0, Math.min(total, Number.isFinite(rawCompleted) ? Math.floor(rawCompleted) : 0))
       : 0;
   const lastAt = syncStatus?.lastCompletedAt || syncStatus?.lastRefreshedAt || null;
   const degraded = Math.max(0, Number(syncStatus?.degradedFeedCount || 0) || 0);
-  const cachedPosts = Array.isArray(deck) ? deck.length : 0;
+  const cachedPosts = getLocalCachedPostCount();
 
   let state = 'idle';
   let title = 'Synced';
@@ -8285,7 +8452,7 @@ function markArticleSavedLocally(articleId) {
 
 function renderReaderHighlightsHtml() {
   const errorHtml = readerHighlightsError
-    ? `<p class="reader-highlights-state" role="alert">${esc(readerHighlightsError)}</p>`
+    ? `<p class="reader-highlights-state" role="${readerHighlightsOffline ? 'status' : 'alert'}">${esc(readerHighlightsError)}</p>`
     : '';
   if (!readerHighlights.length) return errorHtml;
   return `
@@ -8480,6 +8647,7 @@ async function refreshReaderHighlights(articleId) {
   const token = ++readerHighlightsToken;
   readerHighlights = [];
   readerHighlightsError = '';
+  readerHighlightsOffline = false;
   try {
     const items = await getHighlights(articleId);
     if (token !== readerHighlightsToken || readerState?.articleId !== articleId) return;
@@ -8492,7 +8660,12 @@ async function refreshReaderHighlights(articleId) {
     readerHighlights = loadPendingHighlights()
       .filter((item) => item.articleId === articleId)
       .map(pendingToHighlight);
-    readerHighlightsError = 'Highlights could not load. Offline highlights are still shown below.';
+    const offlineNow =
+      isOffline || (typeof navigator !== 'undefined' && navigator.onLine === false);
+    readerHighlightsOffline = offlineNow;
+    readerHighlightsError = offlineNow
+      ? 'Highlights will appear when online.'
+      : 'Highlights could not load. Try again in a moment.';
   }
   if (token !== readerHighlightsToken || readerState?.articleId !== articleId) return;
   patchReaderHighlights();
@@ -8633,10 +8806,10 @@ function renderReader() {
       <a class="skip-link reader-skip-link" href="#reader-article-title">Skip to article</a>
       <header class="reader-header">
         <div class="reader-bar">
-          <button type="button" class="chrome-pill reader-back-btn" data-action="close-reader" aria-label="Back to stream">
+          <button type="button" class="chrome-pill reader-back-btn" data-action="close-reader" aria-label="${esc(readerBackUi().full)}">
             ${icon('back', { size: 15 })}
-            <span class="reader-back-full">Back to stream</span>
-            <span class="reader-back-short">Back</span>
+            <span class="reader-back-full">${esc(readerBackUi().full)}</span>
+            <span class="reader-back-short">${esc(readerBackUi().short)}</span>
           </button>
           <div class="reader-crumb">
             <span class="reader-crumb-context">
@@ -9802,7 +9975,7 @@ function renderPackPageHtml() {
         <span aria-hidden="true">/</span>
         <span>Curated pack</span>
       </nav>
-      <header class="pack-header">
+      <div class="pack-header">
         <span class="hub-kicker">Curated pack</span>
         <h1 id="pack-page-title" class="discovery-title" dir="auto">${esc(pack.title || 'Pack')}</h1>
         <p class="pack-description">${esc(pack.description || '')}</p>
@@ -9820,10 +9993,15 @@ function renderPackPageHtml() {
             data-action="follow-pack"
             data-pack-id="${esc(pack.id)}"
             aria-pressed="${allFollowing ? 'true' : 'false'}"
+            aria-label="${esc(
+              allFollowing
+                ? `Following all blogs in ${pack.title || 'this pack'} — unfollow pack`
+                : `Follow all blogs in ${pack.title || 'this pack'}`
+            )}"
             ${packFollowBusy ? 'disabled' : ''}
           >
             ${icon(allFollowing ? 'following' : 'follow', { size: 15 })}
-            <span>${packFollowBusy ? 'Following…' : allFollowing ? 'Following' : 'Follow pack'}</span>
+            <span>${packFollowBusy ? 'Following…' : allFollowing ? 'Following · Unfollow' : 'Follow pack'}</span>
           </button>
           <a class="btn-secondary pack-opml-link" href="${esc(opmlUrl)}" download>
             ${icon('arrowDown', { size: 15 })}
@@ -9835,7 +10013,7 @@ function renderPackPageHtml() {
             ? `${feeds.length} ${feeds.length === 1 ? 'blog' : 'blogs'} in this pack${allFollowing ? ' · Following all' : ''}`
             : 'No visible blogs in this pack yet.'
         }</p>
-      </header>
+      </div>
       <section class="pack-feeds-section" aria-label="Blogs in this pack">
         <div class="hub-section-head">
           <div><span class="hub-kicker">Blogs</span><h2>In this pack</h2></div>
@@ -9864,23 +10042,37 @@ function renderPackPageHtml() {
   </div>`;
 }
 
+function packVisibleFeedIds(pack) {
+  const feeds = Array.isArray(pack?.feeds) ? pack.feeds : [];
+  if (feeds.length > 0) {
+    return feeds.map((feed) => feed?.id).filter(Boolean);
+  }
+  return Array.isArray(pack?.feedIds) ? pack.feedIds.filter(Boolean) : [];
+}
+
 function patchPackFollowUi() {
   if (!packId) return;
   const pack = packData?.pack;
   if (!pack) return;
-  const feeds = Array.isArray(pack.feeds) ? pack.feeds : [];
+  const feedIds = packVisibleFeedIds(pack);
   const allFollowing =
-    feeds.length > 0 && feeds.every((feed) => state.followedFeedIds.includes(feed.id));
+    feedIds.length > 0 && feedIds.every((feedId) => state.followedFeedIds.includes(feedId));
   sheetMount.querySelectorAll('[data-action="follow-pack"]').forEach((btn) => {
     btn.setAttribute('aria-pressed', allFollowing ? 'true' : 'false');
     btn.classList.toggle('is-following', allFollowing);
+    btn.setAttribute(
+      'aria-label',
+      allFollowing
+        ? `Following all blogs in ${pack.title || 'this pack'} — unfollow pack`
+        : `Follow all blogs in ${pack.title || 'this pack'}`
+    );
     if (btn instanceof HTMLButtonElement) btn.disabled = packFollowBusy;
     const label = btn.querySelector('span');
     if (label) {
       label.textContent = packFollowBusy
         ? 'Following…'
         : allFollowing
-        ? 'Following'
+        ? 'Following · Unfollow'
         : 'Follow pack';
     }
     const svg = btn.querySelector('svg');
@@ -9888,9 +10080,24 @@ function patchPackFollowUi() {
   });
   const status = document.getElementById('pack-follow-status');
   if (status) {
-    status.textContent = feeds.length
-      ? `${feeds.length} ${feeds.length === 1 ? 'blog' : 'blogs'} in this pack${allFollowing ? ' · Following all' : ''}`
+    status.textContent = feedIds.length
+      ? `${feedIds.length} ${feedIds.length === 1 ? 'blog' : 'blogs'} in this pack${allFollowing ? ' · Following all' : ''}`
       : 'No visible blogs in this pack yet.';
+  }
+}
+
+async function restorePackTaste(prevFollowed, prevMuted, targetPackId) {
+  persistTastePatch(
+    { followedFeedIds: prevFollowed, mutedFeedIds: prevMuted },
+    { localOnly: true }
+  );
+  try {
+    await putTaste({ followedFeedIds: prevFollowed, mutedFeedIds: prevMuted });
+  } catch {}
+  invalidateStreamCaches();
+  if (packId === targetPackId) {
+    renderSheet();
+    patchPackFollowUi();
   }
 }
 
@@ -9898,25 +10105,63 @@ async function handleFollowPack(targetPackId) {
   const id = targetPackId || packId;
   if (!id || packFollowBusy) return;
   const pack = packData?.pack && packData.pack.id === id ? packData.pack : null;
-  const feeds = Array.isArray(pack?.feeds) ? pack.feeds : [];
+  const packFeedIds = packVisibleFeedIds(pack);
   const allFollowing =
-    feeds.length > 0 && feeds.every((feed) => state.followedFeedIds.includes(feed.id));
+    packFeedIds.length > 0 &&
+    packFeedIds.every((feedId) => state.followedFeedIds.includes(feedId));
+  const prevFollowed = [...state.followedFeedIds];
+  const prevMuted = [...state.mutedFeedIds];
+  if (packFeedIds.length === 0) {
+    showToast('No visible blogs in this pack yet');
+    return;
+  }
   if (allFollowing) {
-    showToast('You already follow every blog in this pack');
+    const packSet = new Set(packFeedIds);
+    const nextFollowed = prevFollowed.filter((feedId) => !packSet.has(feedId));
+    packFollowBusy = true;
+    patchPackFollowUi();
+    persistTastePatch({ followedFeedIds: nextFollowed }, { localOnly: true });
+    try {
+      await putTaste({ followedFeedIds: nextFollowed });
+    } catch {}
+    invalidateStreamCaches();
+    if (packId !== id) {
+      packFollowBusy = false;
+      return;
+    }
+    packFollowBusy = false;
+    renderSheet();
+    showToast(`Unfollowed ${pack?.title || 'pack'}`, {
+      undoLabel: 'Undo',
+      onUndo: () => {
+        restorePackTaste(prevFollowed, prevMuted, id).catch(() => {});
+      }
+    });
     return;
   }
   packFollowBusy = true;
   patchPackFollowUi();
   try {
     const res = await followPack(id);
-    if (packId !== id) return;
+    if (packId !== id) {
+      packFollowBusy = false;
+      return;
+    }
     applyServerTaste(res?.taste);
     invalidateStreamCaches();
     packFollowBusy = false;
     renderSheet();
-    showToast(`Following ${pack?.title || 'pack'}`);
+    showToast(`Following ${pack?.title || 'pack'}`, {
+      undoLabel: 'Undo',
+      onUndo: () => {
+        restorePackTaste(prevFollowed, prevMuted, id).catch(() => {});
+      }
+    });
   } catch (err) {
-    if (packId !== id) return;
+    if (packId !== id) {
+      packFollowBusy = false;
+      return;
+    }
     packFollowBusy = false;
     patchPackFollowUi();
     showToast(errorMessageForAction(err, 'Could not follow this pack. Try again.'));
@@ -10288,7 +10533,6 @@ function renderDiscoveryDeckPageHtml() {
           <span class="brand-orb" aria-hidden="true"></span>
           <span class="discovery-topbar-label">Discovery Deck</span>
         </span>
-        <span class="deck-progress" role="status">${esc(progressText)}</span>
       </header>
       <div class="discovery-body">
         <div class="discovery-shell deck-shell">
@@ -10502,7 +10746,7 @@ function renderSyncPillHtml({ className = '' } = {}) {
 function renderSyncStatusCardHtml({ live = false } = {}) {
   const syncing = refreshInProgress || isStatusSyncing(syncStatus);
   const offline = Boolean(syncStatus?.offline || syncStatus?.status === 'offline' || isOffline);
-  const cachedPosts = Array.isArray(deck) ? deck.length : 0;
+  const cachedPosts = getLocalCachedPostCount();
   return `<section class="settings-card sync-card" data-sync-status-box aria-label="Sync and offline status">
     <div class="sync-status-row">
       <strong>Sync &amp; Offline</strong>
@@ -10511,7 +10755,7 @@ function renderSyncStatusCardHtml({ live = false } = {}) {
     <p class="sync-card-status" ${live ? 'role="status" aria-live="polite"' : ''}>
       <span data-sync-text>${esc(formatSyncSummary())}</span>
     </p>
-    <p class="list-row-sub">${esc(healthCachedCountLabel(cachedPosts))}${
+    <p class="list-row-sub"><span data-sync-cached>${esc(healthCachedCountLabel(cachedPosts))}</span>${
       offline ? ' · Cached reading stays available.' : ' · Posts stay readable offline once cached.'
     }</p>
     <button type="button" class="btn-secondary settings-sync-refresh" data-action="refresh-feeds" ${
@@ -10773,10 +11017,13 @@ function openSettingsPage(section = 'reading', { replaceHistory = false } = {}) 
   if (publicProfileUsername) closePublicProfileState();
   if (tuneDrawerOpen) closeTuneDrawerState();
   resetTuneSupportState();
+  sheetMount.innerHTML = '';
   pushOrReplaceUiLayer('settings', '/settings', { replace: replaceHistory });
   settingsOpen = true;
   settingsSection = nextSection;
   renderSheet();
+  const settingsBody = sheetMount.querySelector('.settings-body');
+  if (settingsBody) settingsBody.scrollTop = 0;
   syncBackgroundInert();
   focusInsideModal(sheetMount);
   loadTuneSupportData();
@@ -11475,11 +11722,15 @@ function profileTabCounts() {
 }
 
 function renderProfileTabResultsHtml() {
-  if (profileTab === 'highlights') return renderHighlightsPageItemsHtml();
-  if (profileTab === 'liked') return renderLikedPageItemsHtml();
+  const tabLabel =
+    (PROFILE_TABS.find(([id]) => id === profileTab)?.[1] || 'Saved') +
+    (profileTab === 'articles' ? ' articles' : '');
+  const heading = `<h2 class="sr-only">${esc(tabLabel)}</h2>`;
+  if (profileTab === 'highlights') return heading + renderHighlightsPageItemsHtml();
+  if (profileTab === 'liked') return heading + renderLikedPageItemsHtml();
   if (profileTab === 'continue') {
     const continueCount = continueEntriesRaw().length;
-    return `<div class="profile-subsection">
+    return `${heading}<div class="profile-subsection">
       <div class="profile-subsection-head">
         <h3>Continue reading</h3>
         <span>${esc(savedViewCountLabel('continue', continueCount))}</span>
@@ -11499,7 +11750,7 @@ function renderProfileTabResultsHtml() {
       ${renderHistoryPageItemsHtml()}
     </div>`;
   }
-  return renderSavedPageItemsHtml();
+  return heading + renderSavedPageItemsHtml();
 }
 
 function patchProfileResults() {
@@ -11706,7 +11957,7 @@ function renderProfilePageHtml() {
       </header>
       <div class="profile-body">
         <div class="profile-shell">
-          <header class="profile-header">
+          <div class="profile-header">
             <span class="profile-avatar" aria-hidden="true">${esc(monogramForUser(user))}</span>
             <div class="profile-meta">
               <span class="profile-kicker">Reader profile</span>
@@ -11769,7 +12020,7 @@ function renderProfilePageHtml() {
                   : ''
               }
             </div>
-          </header>
+          </div>
           ${
             profileEditing
               ? `<section class="profile-card profile-edit-panel" aria-label="Edit profile">
@@ -12045,9 +12296,10 @@ async function openPublicSavedArticle(articleId) {
     showToast('Could not open article');
     return;
   }
+  const origin = captureReaderOrigin();
   closePublicProfileState();
   renderSheet();
-  openReaderFor(article, null);
+  openReaderFor(article, null, { origin });
 }
 
 function renderPublicHighlightCardHtml(h) {
@@ -12087,6 +12339,8 @@ function renderPublicProfileBodyHtml(data) {
   const followingVisible = profile.isSelf
     ? authState.user?.showFollowing !== false
     : followingCount > 0 || followedBlogs.length > 0;
+  const highlightsStatLabel = highlightCount === 1 ? 'highlight' : 'highlights';
+  const followingStatLabel = followingCount === 1 ? 'blog followed' : 'blogs followed';
   const availableTabs = [
     ['saved', 'Shared shelf', savedCount],
     ['highlights', 'Highlights', highlightCount],
@@ -12158,7 +12412,7 @@ function renderPublicProfileBodyHtml(data) {
       : `<p class="saved-empty">Nothing shared on this shelf yet.</p>`;
   }
 
-  return `<header class="profile-header">
+  return `<div class="profile-header">
       <span class="profile-avatar" aria-hidden="true">${esc(
         (displayName.trim()[0] || '?').toUpperCase()
       )}</span>
@@ -12212,15 +12466,18 @@ function renderPublicProfileBodyHtml(data) {
         }
         <div class="profile-stats" aria-label="Reader stats">
           <div class="profile-stat"><strong>${savedCount}</strong><span>shared saved</span></div>
-          <div class="profile-stat"><strong>${highlightCount}</strong><span>highlights</span></div>
+          <div class="profile-stat"><strong>${highlightCount}</strong><span>${esc(highlightsStatLabel)}</span></div>
           ${
             followingVisible
-              ? `<div class="profile-stat"><strong>${followingCount}</strong><span>blogs followed</span></div>`
+              ? `<div class="profile-stat"><strong>${followingCount}</strong><span>${esc(followingStatLabel)}</span></div>`
               : ''
           }
         </div>
       </div>
-    </header>
+    </div>
+    <h2 class="sr-only">${esc(
+      availableTabs.find(([id]) => id === activeTab)?.[1] || 'Shared shelf'
+    )}</h2>
     <div class="profile-tabs" role="group" aria-label="Reader shelves">
       ${availableTabs
         .map(
@@ -12797,7 +13054,7 @@ window.addEventListener('popstate', async (event) => {
         }
       }
       if (article) {
-        openReaderFor(article, null, { replaceHistory: true });
+        openReaderFor(article, null, { replaceHistory: true, origin: captureReaderOrigin() });
         return;
       }
     }
@@ -12869,8 +13126,15 @@ window.addEventListener('popstate', async (event) => {
   }
 });
 
+window.addEventListener('offline', () => {
+  isOffline = true;
+  patchSyncStatusBox();
+});
+
 window.addEventListener('online', async () => {
   if (authView || !authState.user) return;
+  isOffline = false;
+  patchSyncStatusBox();
   try {
     await flushPendingEvents();
   } catch {}
@@ -12899,6 +13163,10 @@ window.addEventListener('online', async () => {
     });
   } catch {
     // Keep cached stream if reconnect refresh fails
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      isOffline = true;
+      patchSyncStatusBox();
+    }
   }
 });
 
@@ -13514,9 +13782,10 @@ appEl.addEventListener('click', async (e) => {
         showToast('Could not open article');
         break;
       }
+      const origin = captureReaderOrigin();
       clearCreatorProfileState();
       renderSheet();
-      openReaderFor(article, null);
+      openReaderFor(article, null, { origin });
       break;
     }
     case 'close-creator':
@@ -13529,9 +13798,10 @@ appEl.addEventListener('click', async (e) => {
       const articleId = trigger.getAttribute('data-article-id');
       const article = articleById.get(articleId);
       if (!article) break;
+      const origin = captureReaderOrigin();
       clearCreatorProfileState();
       renderSheet();
-      openReaderFor(article, null);
+      openReaderFor(article, null, { origin });
       break;
     }
     case 'open-more-blog':
@@ -13626,9 +13896,10 @@ appEl.addEventListener('click', async (e) => {
         }
       }
       if (!article) break;
+      const origin = captureReaderOrigin();
       closeSheetSurfacesForReader();
       renderSheet();
-      openReaderFor(article, null);
+      openReaderFor(article, null, { origin });
       break;
     }
     case 'save-highlight-selection': {
@@ -13843,16 +14114,18 @@ appEl.addEventListener('click', async (e) => {
         }
       }
       if (!art) break;
+      const origin = captureReaderOrigin();
       closeSheetSurfacesForReader();
       renderSheet();
-      openReaderFor(art, null);
+      openReaderFor(art, null, { origin });
       break;
     }
     case 'open-article-from-saved': {
       const art = articleById.get(trigger.getAttribute('data-article-id'));
+      const origin = captureReaderOrigin();
       closeSheetSurfacesForReader();
       renderSheet();
-      openReaderFor(art, null);
+      openReaderFor(art, null, { origin });
       break;
     }
     case 'reload-app':

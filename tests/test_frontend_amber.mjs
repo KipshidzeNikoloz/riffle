@@ -47,7 +47,8 @@ for (const marker of [
   'data-archetype="${archetype}"',
   'hero-cover-frame',
   'hero-gallery-bar',
-  'Swipe for gallery',
+  'swipe to flip',
+  'Gallery · ',
   'hero-poster-quote',
   'hero-code-frame',
   'hero-meta-chips',
@@ -320,5 +321,94 @@ for (const call of [
   await assert.rejects(call(), (err) => err.status === 401);
 }
 assert.equal(events.filter((e) => e === 'riffle:unauthorized').length, 2, 'public auth endpoints must not dispatch unauthorized');
+
+
+// Live UX audit fixes: reader origin, contrast, mobile browse, health honesty, settings scroll, offline, packs.
+const readerOrigin = section(js, 'function captureReaderOrigin', 'function isTuneSurfaceOpen');
+for (const marker of ['returnContext: nextOrigin', 'restoreReaderOrigin(origin)', 'saved\'', 'profile\'', 'public-profile\'', 'creator\'']) {
+  assert.ok(readerOrigin.includes(marker), `reader origin helpers missing ${marker}`);
+}
+const pushLayer = section(js, 'function pushOrReplaceUiLayer', 'function updateLayerUrl');
+assert.ok(pushLayer.includes("layer === 'reader'"));
+assert.ok(pushLayer.includes("['saved', 'profile', 'public-profile', 'creator'].includes(cur)"));
+assert.ok(js.includes('readerBackUi().full'), 'reader back label should reflect origin');
+assert.ok(js.includes('returnToSearchQuery: nextReturnToSearchQuery'), 'search return should be preserved');
+for (const marker of [
+  "case 'open-article-from-saved'",
+  "case 'open-continue-article'",
+  "case 'open-highlight-article'",
+  'async function openPublicSavedArticle',
+]) {
+  const block = section(js, marker, marker === 'async function openPublicSavedArticle' ? 'function renderPublicHighlightCardHtml' : 'case ');
+  assert.ok(block.includes('const origin = captureReaderOrigin();'), `${marker} should capture reader origin`);
+}
+assert.ok(section(js, "case 'read-creator-latest'", "case 'close-creator'").includes('captureReaderOrigin()'));
+assert.ok(section(js, "case 'open-creator-article'", "case 'open-more-blog'").includes('captureReaderOrigin()'));
+
+// Blog profile tabs keep their height; light following contrast uses accent-strong.
+const creatorTabsCss = section(css, '.creator-tabs {', '.creator-tabs::-webkit-scrollbar');
+assert.ok(creatorTabsCss.includes('flex-shrink: 0'));
+assert.ok(creatorTabsCss.includes('min-height: var(--size-touch)'));
+for (const sel of ['.btn-secondary.is-following', '.chrome-follow-btn.is-following', '.creator-actions .btn-primary.is-following', '.creator-mute-btn.is-muted']) {
+  const block = section(css, `${sel} {`, '}');
+  assert.ok(block.includes('color: var(--accent-strong);'), `${sel} should use accessible foreground`);
+}
+
+// Mobile stream keeps a visible Browse action; top chrome wraps instead of hiding it.
+assert.ok(!css.includes(".browse-pill {\n    display: none;"), 'mobile browse pill must stay visible');
+const mobileTopChrome = section(
+  css,
+  '.top-chrome {\n    min-height: var(--size-mobile-header);\n    flex-wrap: wrap;',
+  '.slide-figure[hidden]'
+);
+assert.ok(mobileTopChrome.includes('flex-wrap: wrap'));
+assert.ok(css.includes('.top-chrome-actions {\n    flex: 1 0 100%;'));
+const topChromeMobile = section(js, 'function renderTopChromeHtml', 'function renderStreamTopicsRowHtml');
+assert.ok(topChromeMobile.includes('class="top-chrome-actions"'));
+assert.ok(topChromeMobile.indexOf('data-action="open-browse"') > topChromeMobile.indexOf('class="top-chrome-actions"'));
+
+// Refresh health stays indeterminate until a real activeJob arrives.
+const healthPresentation = section(js, 'function streamHealthPresentation', 'function renderStreamHealthHtml');
+assert.ok(!healthPresentation.includes('?? syncStatus?.completedCount'));
+assert.ok(!healthPresentation.includes('?? syncStatus?.totalCount'));
+assert.ok(healthPresentation.includes('getLocalCachedPostCount'));
+const syncSummary = section(js, 'function formatSyncSummary', 'function patchSyncStatusBox');
+assert.ok(!syncSummary.includes('syncStatus.completedCount'));
+assert.ok(js.includes('function getLocalCachedPostCount'));
+const syncCard = section(js, 'function renderSyncStatusCardHtml', 'function renderToggleRowHtml');
+assert.ok(syncCard.includes('getLocalCachedPostCount'));
+assert.ok(syncCard.includes('data-sync-cached'));
+
+// Settings scroll resets when opened from Tune.
+assert.ok(section(js, 'function openSettingsPage', 'function renderSettingsTopbarHtml').includes('sheetMount.innerHTML = \'\''));
+assert.ok(section(js, 'function openSettingsPage', 'function renderSettingsTopbarHtml').includes('settingsBody.scrollTop = 0'));
+
+// Offline transition patches status immediately; online clears it.
+assert.ok(js.includes("window.addEventListener('offline'"));
+assert.ok(js.includes("isOffline = true;\n  patchSyncStatusBox();"));
+assert.ok(section(js, "window.addEventListener('online'", 'document.addEventListener(\'keydown\'').includes('isOffline = false;'));
+
+// Pack follow is reversible with undo and unfollow.
+const packFollow = section(js, 'function packVisibleFeedIds', 'function discoveryDeckCurrentItem');
+for (const marker of ['Following · Unfollow', "undoLabel: 'Undo'", 'Unfollowed ', 'restorePackTaste', 'putTaste({ followedFeedIds: nextFollowed })']) {
+  assert.ok(packFollow.includes(marker), `pack follow missing ${marker}`);
+}
+
+// Banner landmarks, heading order, pluralization, nav wrap, touch nits and polish.
+assert.ok(!js.includes('<header class="pack-header">'));
+assert.ok(!js.includes('<header class="profile-header">'));
+assert.ok(js.includes('<div class="pack-header">'));
+assert.ok(js.includes('<div class="profile-header">'));
+assert.ok(js.includes('<h2 class="sr-only">${esc(tabLabel)}</h2>'));
+assert.ok(js.includes("const highlightsStatLabel = highlightCount === 1 ? 'highlight' : 'highlights';"));
+assert.ok(js.includes("const followingStatLabel = followingCount === 1 ? 'blog followed' : 'blogs followed';"));
+assert.ok(css.includes('/* Mobile settings section nav wraps'));
+assert.ok(section(css, '.skip-link {', '.skip-link:focus').includes('min-height: var(--size-touch)'));
+assert.ok(section(css, '.chrome-scope-meta {', '.chrome-scope-title').includes('min-width: var(--size-touch)'));
+assert.ok(section(css, '.chrome-scope-meta {', '.chrome-scope-title').includes('min-height: var(--size-touch)'));
+assert.ok(!js.includes('tune-dot'), 'decorative tune dot should be removed');
+assert.ok(!css.includes('.tune-dot'), 'decorative tune dot CSS should be removed');
+assert.ok(!js.includes('<span class="deck-progress" role="status">'), 'duplicate deck progress removed');
+assert.ok(js.includes('Highlights will appear when online.'));
 
 console.log('frontend amber foundation tests passed');
