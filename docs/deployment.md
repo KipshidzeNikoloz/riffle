@@ -14,6 +14,8 @@ Copy `.env.example` to `.env` and adjust as needed; never commit `.env`.
 | `RIFFLE_ALLOWED_ORIGINS` | unset | Comma-separated allowed `scheme://host[:port]` origins for mutating API requests (no paths). Needed if a proxy rewrites `Host`. |
 | `RIFFLE_TRUST_PROXY_HEADERS` | `0` | Trust rightmost `X-Forwarded-Proto` / `X-Forwarded-For` from a trusted proxy. `X-Forwarded-Host` is never trusted. |
 | `RIFFLE_SYNC_BATCH_LIMIT` | `200` | Maximum due feeds polled per background/manual sync pass (1–500). |
+| `RIFFLE_SYNC_RUN_RETENTION` | `200` | Number of recent `sync_runs` rows kept; older runs are pruned when recording a sync. |
+| `RIFFLE_ARTICLE_RETENTION_DAYS` | `0` | Optional article retention window in days (`0` disables pruning). Pruning never removes articles referenced by saved items, highlights, reading history, liked ids, or legacy saved snapshots. |
 | `RIFFLE_DISABLE_STARTUP_SYNC` | unset | Set to `1` to skip initial background feed sync (development/offline demos). |
 
 ## Reverse proxy, TLS & hosting

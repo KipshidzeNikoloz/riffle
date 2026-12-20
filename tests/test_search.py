@@ -285,3 +285,55 @@ def test_taste_rejects_nan_and_ranking_guards_bad_weights(tmp_path, monkeypatch)
         assert res.status_code == 200
         assert "NaN" not in res.text
         assert res.json()["taste"]["dials"]["explorationRatio"] == 0.25
+
+
+def test_for_you_empty_topic_imported_feed_is_neutral_core_not_wildcard_starved():
+    from backend import ranking
+
+    def article(aid, feed_id, topics, quality):
+        return {
+            "id": aid,
+            "feedId": feed_id,
+            "title": aid,
+            "topics": topics,
+            "wordCount": 200,
+            "estimatedReadMinutes": 3,
+            "qualityScore": quality,
+            "isEvergreen": False,
+        }
+
+    def blog(fid, index, blogroll_ids=None):
+        return {
+            "id": fid,
+            "title": fid,
+            "domain": f"{fid}.example",
+            "topics": ["urbanism"],
+            "postsPerWeekAvg": 1.0,
+            "qualityScore": 0.5,
+            "blogrollIds": blogroll_ids or [],
+            "index": index,
+        }
+
+    state = ranking.default_taste()
+    state["selectedTopics"] = ["urbanism"]
+    state["followedFeedIds"] = ["follow-seed"]
+    state["dials"]["explorationRatio"] = 0.1
+    blogs = [blog("follow-seed", 0, ["wild-0", "wild-1", "wild-2"])]
+    articles = []
+    for i in range(9):
+        fid = f"core-{i}"
+        blogs.append(blog(fid, i + 1))
+        articles.extend(article(f"{fid}-a", fid, ["urbanism"], 0.4) for _ in (0, 1))
+        articles[-1]["id"] = f"{fid}-b"
+    for i in range(3):
+        fid = f"wild-{i}"
+        blogs.append(blog(fid, 20 + i))
+        articles.extend(article(f"{fid}-a", fid, ["weird-history"], 0.9) for _ in (0, 1))
+        articles[-1]["id"] = f"{fid}-b"
+    articles.append(article("imported-empty-topic", "imported-feed", [], 1.0))
+    blogs.append(blog("imported-feed", 30))
+
+    deck = ranking.compose_deck("for-you", state, articles, blogs, limit=24)
+    items = {item["id"]: item for item in deck["items"]}
+    assert "imported-empty-topic" in items
+    assert items["imported-empty-topic"]["reasonLabel"] != "Wildcard discovery · Indie Web"

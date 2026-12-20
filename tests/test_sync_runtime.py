@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from backend import app as app_mod
+from backend import app as app_mod, db as db_mod, worker
 
 
 def test_sync_batch_limit_env_parsing_and_bounds(monkeypatch):
@@ -87,3 +87,46 @@ def test_periodic_sync_loop_survives_sync_errors(monkeypatch):
     with pytest.raises(asyncio.CancelledError):
         asyncio.run(app_mod._periodic_sync_loop(app, interval_seconds=1))
     assert len(calls) == 2
+
+
+def test_worker_cancelled_sync_records_cancelled_and_resets_status(tmp_path):
+    database = db_mod.Database(tmp_path / "riffle.db")
+    database.init_and_seed(tmp_path / "missing-seed.json")
+    database.upsert_feed(
+        {
+            "id": "feed-cancel",
+            "title": "Cancel Feed",
+            "domain": "cancel.example",
+            "feedUrl": "https://cancel.example/feed.xml",
+            "siteUrl": "https://cancel.example",
+            "topics": ["indie-tech"],
+            "status": "active",
+        }
+    )
+
+    async def run():
+        started = asyncio.Event()
+
+        async def slow_fetcher(client, feed):
+            started.set()
+            await asyncio.sleep(3600)
+            return {"status": "ok", "entries": []}
+
+        manager = worker.SyncManager(database)
+        task = asyncio.create_task(
+            manager.sync_once(limit=1, feed_fetcher=slow_fetcher)
+        )
+        await asyncio.wait_for(started.wait(), 2)
+        assert manager.status == "syncing"
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert manager.status == "idle"
+        return manager
+
+    manager = asyncio.run(run())
+    assert manager.status == "idle"
+    last = database.get_last_sync()
+    assert last is not None
+    assert last["status"] == "cancelled"
+    assert last["notes"] == "Cancelled"
