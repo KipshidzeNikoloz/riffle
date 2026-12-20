@@ -398,3 +398,50 @@ def test_fetch_icon_ssrf_redirect_and_256kb_cap(monkeypatch):
             images.fetch_icon("https://allowed.example/huge", transport=transport)
         )
     assert exc.value.status_code == 413
+
+def test_feed_summaries_expose_icon_endpoint_for_site_fallback(tmp_path, monkeypatch):
+    _configure(tmp_path, monkeypatch)
+    with TestClient(app_mod.app) as client:
+        _setup_admin(client)
+        database = app_mod.app.state.db
+        feed = next(
+            f for f in database.get_feeds()
+            if not f.get("iconUrl") and str(f.get("siteUrl") or "").startswith("https://")
+        )
+        expected = f"/api/feeds/{feed['id']}/icon"
+        assert feed["iconEndpoint"] == expected
+        detail = client.get(f"/api/feeds/{feed['id']}").json()["feed"]
+        assert detail["iconUrl"] == ""
+        assert detail["iconEndpoint"] == expected
+        summary = app_mod._safe_blog_summary(feed)
+        assert "iconUrl" not in summary
+        assert summary["iconEndpoint"] == expected
+        listed = client.get("/api/feeds?limit=500").json()["feeds"]
+        listed_feed = next(item for item in listed if item["id"] == feed["id"])
+        assert listed_feed["iconEndpoint"] == expected
+
+        calls = []
+
+        async def fake_fetch_icon(url, **kwargs):
+            calls.append(url)
+            return ICO_BYTES, "image/x-icon"
+
+        monkeypatch.setattr(images, "fetch_icon", fake_fetch_icon)
+        app_mod.app.state.icon_cache.clear()
+        app_mod.app.state.icon_fail_cache.clear()
+        response = client.get(expected)
+        assert response.status_code == 200
+        assert calls and calls[0].endswith("/favicon.ico")
+
+        unsafe = database.upsert_feed(
+            {
+                "id": "feed-site-only-unsafe",
+                "title": "Local Site",
+                "domain": "127.0.0.1",
+                "feedUrl": "https://local.example/feed.xml",
+                "siteUrl": "http://127.0.0.1/site",
+                "topics": ["indie-tech"],
+            }
+        )
+        unsafe_summary = app_mod._safe_blog_summary(database.get_feed(unsafe["id"]))
+        assert "iconEndpoint" not in unsafe_summary

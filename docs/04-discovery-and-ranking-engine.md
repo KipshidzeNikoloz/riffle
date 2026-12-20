@@ -88,6 +88,7 @@ Ranking alone creates boring streaks, so the current composer splits candidates 
 - **Per-feed cap:** at most 2 cards per feed per 24-card deck.
 - **Empty-topic imported/owned feeds:** articles without topic metadata are treated as neutral core candidates (not wildcards), so imported feeds are not trapped in the limited exploration pool or permanently starved by topic-matched decks.
 - **Feed cooldown:** avoid a feed seen in the last 3 selected cards when alternatives exist.
+- **Following balance:** `following` decks apply the same per-feed cap (2) and 3-card feed cooldown across multiple followed blogs, while a single followed blog can fill the full deck limit.
 - **Archetype variety:** avoid more than two consecutive identical hero archetypes when possible.
 - **Blogroll lift:** +0.14 score for blogs linked by followed/read blogs.
 - **Evergreen floor:** time decay uses a 10-day half-life with an evergreen floor.

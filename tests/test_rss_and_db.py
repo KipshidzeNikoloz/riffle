@@ -730,6 +730,63 @@ def test_worker_safe_http_url_rejects_userinfo_and_controls():
     assert worker._safe_http_url("http://[bad") is None
 
 
+def test_worker_fallback_html_fetch_enforces_redirect_ssrf_and_byte_cap(monkeypatch):
+    monkeypatch.setattr(
+        worker.config,
+        "is_safe_public_url",
+        lambda url: url.startswith("https://allowed.example/"),
+    )
+    monkeypatch.setattr(worker, "MAX_ARTICLE_BYTES", 64)
+
+    def handler(request):
+        if request.url.path == "/start":
+            return httpx.Response(302, headers={"location": "https://private.example/secret"})
+        if request.url.path == "/downgrade":
+            return httpx.Response(302, headers={"location": "http://allowed.example/final"})
+        if request.url.path == "/ok":
+            return httpx.Response(302, headers={"location": "/final"})
+        if request.url.path == "/final":
+            return httpx.Response(
+                200, headers={"content-type": "text/html"}, content=b"<p>hello</p>"
+            )
+        if request.url.path == "/huge":
+            return httpx.Response(
+                200,
+                headers={"content-type": "text/html"},
+                content=b"<p>" + b"x" * 100 + b"</p>",
+            )
+        return httpx.Response(404)
+
+    class NoStreamClient:
+        def __init__(self, inner):
+            self.inner = inner
+
+        async def get(self, url):
+            return await self.inner.get(url)
+
+    async def run():
+        transport = httpx.MockTransport(handler)
+        async with httpx.AsyncClient(
+            transport=transport, follow_redirects=False
+        ) as inner:
+            client = NoStreamClient(inner)
+            blocked = await worker._fetch_article_html(
+                client, "https://allowed.example/start"
+            )
+            downgrade = await worker._fetch_article_html(
+                client, "https://allowed.example/downgrade"
+            )
+            ok = await worker._fetch_article_html(client, "https://allowed.example/ok")
+            huge = await worker._fetch_article_html(client, "https://allowed.example/huge")
+        return blocked, downgrade, ok, huge
+
+    blocked, downgrade, ok, huge = asyncio.run(run())
+    assert blocked == ""
+    assert downgrade == ""
+    assert ok == "<p>hello</p>"
+    assert huge == ""
+
+
 def test_worker_feed_roundtrip_preserves_author_and_bio(tmp_path):
     database = _fresh_db(tmp_path)
     feed = database.upsert_feed(

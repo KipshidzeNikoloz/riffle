@@ -43,6 +43,8 @@ _SEEN_SIGNALS = frozenset({
 _SEEN_CAP = 1000
 _FOR_YOU_MIN_WORDS = 80
 _FOR_YOU_FEED_CAP = 2
+_FOLLOWING_FEED_CAP = 2
+_FOLLOWING_FEED_COOLDOWN = 3
 
 
 def _safe_float(val: Any, default: float = 0.0) -> float:
@@ -594,13 +596,45 @@ def _compose_following(
 
     eligible.sort(key=sort_key, reverse=True)
 
+    # Balance multiple followed blogs like For You; a single follow is allowed up to limit.
+    if len({art["feedId"] for art in eligible}) <= 1:
+        selected = eligible[:limit]
+    else:
+        selected = []
+        used_ids: set[str] = set()
+        feed_counts: dict[str, int] = {}
+        recent_feeds: list[str] = []
+        remaining = list(eligible)
+        while remaining and len(selected) < limit:
+            pick = None
+            for check_cooldown in (True, False):
+                for idx, art in enumerate(remaining):
+                    feed_id = art["feedId"]
+                    if art["id"] in used_ids or feed_counts.get(feed_id, 0) >= _FOLLOWING_FEED_CAP:
+                        continue
+                    if check_cooldown and feed_id in recent_feeds:
+                        continue
+                    pick = remaining.pop(idx)
+                    break
+                if pick is not None:
+                    break
+            if pick is None:
+                break
+            feed_id = pick["feedId"]
+            selected.append(pick)
+            used_ids.add(pick["id"])
+            feed_counts[feed_id] = feed_counts.get(feed_id, 0) + 1
+            recent_feeds.append(feed_id)
+            if len(recent_feeds) > _FOLLOWING_FEED_COOLDOWN:
+                recent_feeds.pop(0)
+
     items = [
         {
             **art,
             "blog": blog_map[art["feedId"]],
             "reasonLabel": f"Because you follow {blog_map[art['feedId']]['title']}",
         }
-        for art in eligible[:limit]
+        for art in selected
     ]
     return {
         "mode": "following",

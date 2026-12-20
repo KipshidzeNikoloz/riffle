@@ -484,7 +484,10 @@ def _safe_blog_summary(feed: dict[str, Any]) -> dict[str, Any]:
     }
     if feed.get("iconUrl"):
         summary["iconUrl"] = feed["iconUrl"]
-        summary["iconEndpoint"] = f"/api/feeds/{feed_id}/icon" if feed_id else ""
+    if feed_id and (
+        feed.get("iconUrl") or config.clean_public_http_url(str(feed.get("siteUrl") or ""))
+    ):
+        summary["iconEndpoint"] = f"/api/feeds/{feed_id}/icon"
     return summary
 
 
