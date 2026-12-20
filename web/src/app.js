@@ -282,6 +282,8 @@ function stopSessionTimers() {
   upcomingPreloadTimer = null;
   clearTimeout(toastTimer);
   toastTimer = null;
+  stickyToast = null;
+  normalToast = null;
   if (toastRegion) toastRegion.innerHTML = '';
   undoHandler = null;
 }
@@ -538,6 +540,8 @@ function renderInsecureNoticeHtml() {
 }
 let toastTimer = null;
 let undoHandler = null;
+let stickyToast = null;
+let normalToast = null;
 let lastFocusedEl = null;
 let lastFocusedDescriptor = null;
 let pendingAnim = null;
@@ -603,7 +607,7 @@ function safeMediaUrl(raw) {
   if (typeof raw !== 'string') return '';
   const trimmed = raw.trim();
   if (!trimmed) return '';
-  if (trimmed.startsWith('data:image/')) return trimmed;
+  if (/^data:image\/(?!svg\+xml\b)/i.test(trimmed)) return trimmed;
   if (trimmed.startsWith('/') && !trimmed.startsWith('//') && !trimmed.startsWith('/\\')) return trimmed;
   return safeHttpUrl(trimmed) || '';
 }
@@ -695,7 +699,7 @@ function renderFeedMark(feed, { className = 'blog-monogram', fallbackTitle = '' 
   const title = String(feed?.title || fallbackTitle || '?').trim();
   const letter = esc(Array.from(title)[0] || '?');
   const accent = safeAccentHex(
-    feed ? (state.theme === 'dark' ? feed.accentDark : feed.accentLight) : null
+    feed ? (isDarkUi() ? feed.accentDark : feed.accentLight) : null
   );
   const src = feedIconSrc(feed);
   if (!src || failedFeedIconKeys.has(src)) {
@@ -746,21 +750,42 @@ function announce(msg) {
   });
 }
 
+function renderToastPillHtml(toast, kind) {
+  return `
+    <div class="toast-pill${kind === 'sticky' ? ' toast-pill-sticky' : ''}">
+      <span>${esc(toast.msg)}</span>
+      ${
+        toast.undoLabel
+          ? `<button type="button" class="toast-undo-btn" data-action="toast-undo" data-toast-kind="${kind}">${esc(toast.undoLabel)}</button>`
+          : ''
+      }
+    </div>
+  `;
+}
+
+function paintToasts() {
+  if (!toastRegion) return;
+  const pills = [];
+  if (stickyToast) pills.push(renderToastPillHtml(stickyToast, 'sticky'));
+  if (normalToast) pills.push(renderToastPillHtml(normalToast, 'normal'));
+  toastRegion.setAttribute('role', 'status');
+  toastRegion.innerHTML = pills.join('');
+}
+
 function showToast(msg, { undoLabel = null, onUndo = null, sticky = false } = {}) {
   clearTimeout(toastTimer);
   toastTimer = null;
   undoHandler = onUndo;
-  toastRegion.setAttribute('role', 'status');
-  toastRegion.innerHTML = `
-    <div class="toast-pill">
-      <span>${esc(msg)}</span>
-      ${undoLabel ? `<button type="button" class="toast-undo-btn" data-action="toast-undo">${esc(undoLabel)}</button>` : ''}
-    </div>
-  `;
-  if (sticky) return;
+  if (sticky) {
+    stickyToast = { msg, undoLabel, onUndo };
+    paintToasts();
+    if (sticky) return;
+  }
+  normalToast = { msg, undoLabel, onUndo };
+  paintToasts();
   toastTimer = setTimeout(() => {
-    toastRegion.innerHTML = '';
-    undoHandler = null;
+    normalToast = null;
+    paintToasts();
   }, undoLabel ? 4200 : 2400);
 }
 
@@ -1219,9 +1244,21 @@ function patchTopSyncPill() {
   });
 }
 
+function effectiveThemeFor(theme, paperTint) {
+  if (paperTint === 'sepia') return 'light';
+  if (paperTint === 'espresso') return 'dark';
+  return normalizeTheme(theme);
+}
+
+function isDarkUi() {
+  const prefs = normalizeReaderPrefs(state.readerPrefs);
+  return effectiveThemeFor(state.theme, prefs.paperTint) === 'dark';
+}
+
 function applyThemeAndReaderVars() {
   const html = document.documentElement;
-  const theme = normalizeTheme(state.theme);
+  const prefs = normalizeReaderPrefs(state.readerPrefs);
+  const theme = effectiveThemeFor(state.theme, prefs.paperTint);
   html.setAttribute('data-theme', theme);
 
   const metaTheme = document.querySelector('meta[name="theme-color"]');
@@ -1229,7 +1266,6 @@ function applyThemeAndReaderVars() {
     metaTheme.setAttribute('content', themeColorFor(theme));
   }
 
-  const prefs = normalizeReaderPrefs(state.readerPrefs);
   html.style.setProperty('--reader-font', readerFontCssVar(prefs.fontFamily));
   html.style.setProperty('--reader-size', READER_SIZE_REM[prefs.fontSize] || READER_SIZE_REM.md);
   html.style.setProperty('--reader-line-height', prefs.lineHeight);
@@ -1240,7 +1276,10 @@ function applyThemeAndReaderVars() {
 
 function applyThemePreference(val) {
   const theme = normalizeTheme(val);
-  persistTastePatch({ theme });
+  persistTastePatch({
+    theme,
+    readerPrefs: { ...normalizeReaderPrefs(state.readerPrefs), paperTint: 'paper' }
+  });
   patchThemeControls();
   if (aaPopoverOpen) patchAaPopoverInPlace();
   if (isTuneSurfaceOpen()) renderSheet();
@@ -1507,8 +1546,8 @@ function canonicalUrlForHistoryLayer(layer) {
     return `/blogs/${encodeURIComponent(creatorFeedId)}`;
   }
   if (layer === 'browse') return '/discover';
-  if (layer === 'pack' && packId) return `/browse/packs/${encodeURIComponent(packId)}`;
-  if (layer === 'deck') return '/browse/deck';
+  if (layer === 'pack' && packId) return `/discover/packs/${encodeURIComponent(packId)}`;
+  if (layer === 'deck') return '/discover/deck';
   if (layer === 'blog' && scopedBlogId) {
     return `/feeds/${encodeURIComponent(scopedBlogId)}?stream=1`;
   }
@@ -1520,14 +1559,22 @@ function pushOrReplaceUiLayer(layer, url = null, { replace = false, from = null 
     const cur = currentHistoryLayer();
     const nextUrl = url || '';
     const targetUrl = nextUrl || location.href;
+    const prevState = history.state && typeof history.state === 'object' ? history.state : null;
     if (replace) {
       const payload = { riffleLayer: layer, ...(from ? { riffleFrom: from } : {}) };
+      if (prevState?.riffleUnder && prevState.riffleUnder !== layer) {
+        payload.riffleUnder = prevState.riffleUnder;
+      }
       history.replaceState(payload, '', targetUrl);
       return;
     }
     if (DISCOVERY_HISTORY_LAYERS.has(layer)) {
       if (cur === layer) {
-        const payload = { riffleLayer: layer, ...(from ? { riffleFrom: from } : {}) };
+        const payload = {
+          riffleLayer: layer,
+          ...(from ? { riffleFrom: from } : {}),
+          ...(prevState?.riffleUnder ? { riffleUnder: prevState.riffleUnder } : {})
+        };
         history.replaceState(payload, '', targetUrl);
       } else {
         const payload = { riffleLayer: layer, ...(from ? { riffleFrom: from } : {}) };
@@ -1537,17 +1584,17 @@ function pushOrReplaceUiLayer(layer, url = null, { replace = false, from = null 
     }
     const payload = { riffleLayer: layer };
     if (OVERLAY_HISTORY_LAYERS.has(layer)) {
-      if (DISCOVERY_HISTORY_LAYERS.has(cur)) {
-        payload.riffleUnder = cur;
-        history.pushState(payload, '', targetUrl);
+      if (cur === layer) {
+        if (prevState?.riffleUnder && prevState.riffleUnder !== layer) {
+          payload.riffleUnder = prevState.riffleUnder;
+        }
+        history.replaceState(payload, '', targetUrl);
       } else if (layer === 'reader' && ['saved', 'public-profile', 'creator'].includes(cur)) {
         payload.riffleUnder = cur;
         history.pushState(payload, '', targetUrl);
-      } else if (OVERLAY_HISTORY_LAYERS.has(cur)) {
-        if (history.state?.riffleUnder) payload.riffleUnder = history.state.riffleUnder;
-        history.replaceState(payload, '', targetUrl);
-      } else if (cur === layer) {
-        history.replaceState(payload, '', targetUrl);
+      } else if (OVERLAY_HISTORY_LAYERS.has(cur) || DISCOVERY_HISTORY_LAYERS.has(cur)) {
+        payload.riffleUnder = cur;
+        history.pushState(payload, '', targetUrl);
       } else {
         history.pushState(payload, '', targetUrl);
       }
@@ -1644,19 +1691,20 @@ function captureFocusForModal() {
 }
 
 function focusInsideModal(containerEl) {
-  requestAnimationFrame(() => {
-    const dialog = containerEl?.querySelector('[role="dialog"]');
-    if (!dialog) return;
-    const focusable = dialog.querySelector(
-      'button:not([disabled]), a[href]:not(.skip-link), input:not([disabled]), [tabindex]:not([tabindex="-1"]):not(.skip-link)'
-    );
-    if (focusable instanceof HTMLElement) {
-      focusable.focus({ preventScroll: true });
-    } else {
-      dialog.setAttribute('tabindex', '-1');
-      dialog.focus({ preventScroll: true });
-    }
-  });
+  const dialog = containerEl?.querySelector('[role="dialog"]');
+  if (!dialog) return;
+  const contentRoot =
+    dialog.querySelector('.settings-main, .library-body, .discovery-body, .blog-page-body, .profile-body, main') ||
+    dialog;
+  const focusable = contentRoot.querySelector(
+    'button:not([disabled]), a[href]:not(.skip-link), input:not([disabled]), [tabindex]:not([tabindex="-1"]):not(.skip-link)'
+  );
+  if (focusable instanceof HTMLElement && !focusable.closest('.mobile-bottom-tabs')) {
+    focusable.focus({ preventScroll: true });
+  } else {
+    dialog.setAttribute('tabindex', '-1');
+    dialog.focus({ preventScroll: true });
+  }
 }
 
 function restoreFocusAfterModal() {
@@ -2757,7 +2805,7 @@ function readerBackUi() {
     destination = 'Search';
   }
   const full = `Back to ${destination}`;
-  return { full, short: 'Back' };
+  return { full, short: 'Back', destination };
 }
 
 async function openReaderFor(
@@ -3775,7 +3823,7 @@ function renderCreatorLinkedCardsHtml() {
       .map((peer) => {
         const peerFollowing = state.followedFeedIds.includes(peer.id);
         const peerAccent = safeAccentHex(
-          state.theme === 'dark' ? peer.accentDark : peer.accentLight
+          isDarkUi() ? peer.accentDark : peer.accentLight
         );
         return `
           <div class="creator-related-card">
@@ -3866,14 +3914,6 @@ function renderCreatorPostsTabHtml(profile) {
             ${icon('arrowRight', { size: 15 })}
             <span>Read latest</span>
           </button>
-          <button
-            type="button"
-            class="btn-secondary"
-            data-action="enter-blog-stream"
-            data-blog-id="${esc(profile.id)}"
-          >
-            Read stream
-          </button>
         </div>
       </div>
     </section>
@@ -3910,18 +3950,13 @@ function renderCreatorTabPanelHtml(profile) {
 
 function renderCreatorProfileSheetHtml() {
   const profile = creatorProfile;
-  const topbar = `<header class="discovery-topbar blog-topbar">
-    <button type="button" class="chrome-pill discovery-back-btn" data-action="close-creator" aria-label="Back">
-      ${icon('back', { size: 15 })}
-      <span>Back</span>
-    </button>
-    <span class="discovery-topbar-brand">
-      <span class="brand-orb" aria-hidden="true"></span>
-      <span class="brand-name">Riffle</span>
-    </span>
-    ${renderAppNavHtml('')}
-    ${renderPageTopbarUtilsHtml()}
-  </header>`;
+  const topbar = renderAppHeaderHtml({
+    active: underOriginTab(),
+    extraClass: 'discovery-topbar blog-topbar',
+    title: profile?.title || 'Blog',
+    backAction: 'close-creator',
+    backLabel: underBackLabel()
+  });
   if (!profile) {
     return `
       <div class="sheet-backdrop is-blog-page" data-action="close-backdrop">
@@ -3937,12 +3972,12 @@ function renderCreatorProfileSheetHtml() {
                 : ''
             }
           </div>
-          ${renderMobileBottomTabsHtml('')}
+          ${renderMobileBottomTabsHtml(underOriginTab())}
         </section>
       </div>
     `;
   }
-  const accent = safeAccentHex(state.theme === 'dark' ? profile.accentDark : profile.accentLight);
+  const accent = safeAccentHex(isDarkUi() ? profile.accentDark : profile.accentLight);
   const letter = esc((profile.title || '?').trim()[0] || '?');
   const siteUrl = safeHttpUrl(profile.siteUrl);
   const isFollowing = state.followedFeedIds.includes(profile.id);
@@ -3985,15 +4020,6 @@ function renderCreatorProfileSheetHtml() {
                 >
                   ${icon(isFollowing ? 'following' : 'follow', { size: 15 })}
                   <span>${isFollowing ? 'Following' : 'Follow'}</span>
-                </button>
-                <button
-                  type="button"
-                  class="btn-secondary"
-                  data-action="read-creator-latest"
-                  data-article-id="${esc(creatorArchive[0]?.id || '')}"
-                  ${creatorArchive[0] ? '' : 'disabled'}
-                >
-                  Read latest
                 </button>
                 <button
                   type="button"
@@ -4045,7 +4071,7 @@ function renderCreatorProfileSheetHtml() {
             ${renderCreatorTabPanelHtml(profile)}
           </div>
         </div>
-        ${renderMobileBottomTabsHtml('')}
+        ${renderMobileBottomTabsHtml(underOriginTab())}
       </section>
     </div>
   `;
@@ -4883,6 +4909,7 @@ async function toggleMuteBlog(feedId) {
   const nextFollowed = !exists
     ? prevFollowed.filter((id) => id !== feedId)
     : prevFollowed;
+  const token = nextActionToken(`mute:${feedId}`);
 
   persistTastePatch({ mutedFeedIds: nextMuted, followedFeedIds: nextFollowed });
   invalidateStreamCaches();
@@ -4898,7 +4925,14 @@ async function toggleMuteBlog(feedId) {
         // Backend mute-blog also drops the follow; emit explicitly for clarity.
         await postEvent({ articleId: null, feedId, signal: 'unfollow-blog' });
       }
-    } catch {}
+    } catch (err) {
+      if (!isClientActionError(err) || !isLatestAction(`mute:${feedId}`, token)) return;
+      persistTastePatch({ mutedFeedIds: prevMuted, followedFeedIds: prevFollowed }, { localOnly: true });
+      invalidateStreamCaches();
+      renderStream();
+      if (isTuneSurfaceOpen() || creatorFeedId || packId) renderSheet();
+      showToast('Could not update Mute. Try again.');
+    }
   })();
 
   if (!exists && readerState && articleById.get(readerState.articleId)?.feedId === feedId) {
@@ -5380,13 +5414,15 @@ function renderSavedArticleCard({
   const resolvedTitle = blog?.title || blogTitle || 'Saved article';
   return `
     <article class="saved-card${className ? ` ${className}` : ''}">
-      <div class="saved-card-top">
-        <span class="saved-card-blog">${renderFeedMark(blog, { className: 'saved-card-mark', fallbackTitle: resolvedTitle })}<span class="saved-card-blog-name">${esc(resolvedTitle)}</span></span>
-        <span class="saved-card-meta">${esc(metaText)}</span>
+      <div class="saved-card-info">
+        <div class="saved-card-top">
+          <span class="saved-card-blog">${renderFeedMark(blog, { className: 'saved-card-mark', fallbackTitle: resolvedTitle })}<span class="saved-card-blog-name">${esc(resolvedTitle)}</span></span>
+          <span class="saved-card-meta">${esc(metaText)}</span>
+        </div>
+        <h3 class="saved-card-title" dir="auto">${esc(title || 'Untitled')}</h3>
+        ${excerpt ? `<p class="saved-card-excerpt" dir="auto">${esc(excerpt)}</p>` : ''}
+        ${progressHtml}
       </div>
-      <h3 class="saved-card-title" dir="auto">${esc(title || 'Untitled')}</h3>
-      ${excerpt ? `<p class="saved-card-excerpt" dir="auto">${esc(excerpt)}</p>` : ''}
-      ${progressHtml}
       <div class="saved-card-actions">${actionsHtml}</div>
     </article>
   `;
@@ -5757,8 +5793,8 @@ async function installRouteRestoreAfterBoot() {
   const path = location.pathname.replace(/\/+$/, '') || '/';
   const params = new URLSearchParams(location.search);
   const articleMatch = path.match(/^\/articles\/([^/]+)$/);
-  const packRouteMatch = path.match(/^\/browse\/packs\/([^/]+)$/);
-  const deckRoute = path === '/browse/deck';
+  const packRouteMatch = path.match(/^(?:\/discover|\/browse)\/packs\/([^/]+)$/);
+  const deckRoute = path === '/discover/deck' || path === '/browse/deck';
   const browseRoute = path === '/browse' || path === '/discover';
   const blogMatch = path.match(/^\/blogs\/([^/]+)$/) || path.match(/^\/feeds\/([^/]+)$/);
   const publicProfileMatch = path.match(/^\/u\/([^/]+)$/);
@@ -6447,7 +6483,7 @@ function renderHeroSlide(card, blog) {
   const isPoster = archetype === 'typographic-poster';
   const isCode = archetype === 'code-card';
   const isPhotoEssay = archetype === 'photo-essay';
-  const accent = safeAccentHex(state.theme === 'dark' ? blog.accentDark : blog.accentLight);
+  const accent = safeAccentHex(isDarkUi() ? blog.accentDark : blog.accentLight);
   const isTech = blog.typographyStyle === 'technical';
   const blocks = Array.isArray(card.blocks) ? card.blocks : [];
   const imageBlocks = cardImageBlocks(card);
@@ -6772,7 +6808,7 @@ function renderStarterFollowCard() {
             ? `<p class="discovery-card-sub" style="padding-top: 12px;">Open For You and tap Follow on any blog you enjoy.</p>`
             : suggestions
                 .map((b) => {
-                  const accent = safeAccentHex(state.theme === 'dark' ? b.accentDark : b.accentLight);
+                  const accent = safeAccentHex(isDarkUi() ? b.accentDark : b.accentLight);
                   const isFollowing = state.followedFeedIds.includes(b.id);
                   const letter = esc((b.title || '?').trim()[0] || '?');
                   return `
@@ -6856,7 +6892,7 @@ function renderBlogrollDiscoveryCard(scopedBlog) {
             ? `<p class="discovery-card-sub" style="padding-top: 12px;">No linked blogs indexed from ${esc(scopedBlog.title)} yet.</p>`
             : peers
                 .map((peer) => {
-                  const accent = safeAccentHex(state.theme === 'dark' ? peer.accentDark : peer.accentLight);
+                  const accent = safeAccentHex(isDarkUi() ? peer.accentDark : peer.accentLight);
                   const isFollowing = state.followedFeedIds.includes(peer.id);
                   const letter = esc((peer.title || '?').trim()[0] || '?');
                   return `
@@ -6965,15 +7001,80 @@ function renderAppNavHtml(active = '') {
 }
 
 function renderPageTopbarUtilsHtml() {
-  return `<div class="page-topbar-utils">
-    <button type="button" class="chrome-pill search-trigger" data-action="open-search" aria-label="Search... articles, blogs, and topics">
+  return renderAppHeaderUtilsHtml({ showTune: false });
+}
+
+function underOriginTab() {
+  const under = history.state && typeof history.state === 'object' ? history.state.riffleUnder : null;
+  if (under === 'browse' || under === 'pack' || under === 'deck') return 'discover';
+  if (under === 'saved' || under === 'library') return 'library';
+  if (under === 'settings') return 'settings';
+  return 'stream';
+}
+
+function underBackLabel() {
+  const tab = underOriginTab();
+  if (tab === 'discover') return 'Back to Discover';
+  if (tab === 'library') return 'Back to Library';
+  if (tab === 'settings') return 'Back to Settings';
+  return 'Back to Stream';
+}
+
+function renderAppHeaderUtilsHtml({
+  searchLabel = 'Search articles, blogs, and topics',
+  showTune = true,
+  showAccount = true
+} = {}) {
+  return `<div class="app-header-utils">
+    <button type="button" class="chrome-pill search-trigger app-header-search" data-action="open-search" aria-label="${esc(searchLabel)}">
       ${icon('search', { size: 15 })}
       <span class="search-trigger-label">Search...</span>
+      <kbd class="search-kbd" aria-hidden="true">${searchShortcutLabel()}</kbd>
     </button>
-    ${renderThemeToggleHtml()}
+    ${
+      showTune
+        ? `<button type="button" class="chrome-pill tune-pill app-header-tune" data-action="open-tune" aria-label="Tune stream">
+            ${icon('tune', { size: 15 })}
+            <span class="pill-label">Tune</span>
+          </button>`
+        : ''
+    }
+    ${renderThemeToggleHtml({ className: 'chrome-pill theme-toggle-pill app-header-theme' })}
     ${renderSyncPillHtml({ className: 'page-sync-pill' })}
-    <button type="button" class="account-monogram settings-account-btn" data-action="open-account" aria-label="${esc(accountMonogramLetter())} Account settings">${esc(accountMonogramLetter())}</button>
+    ${
+      showAccount
+        ? `<button type="button" class="account-monogram settings-account-btn app-header-account" data-action="open-account" aria-label="${esc(accountMonogramLetter())} Account settings">${esc(accountMonogramLetter())}</button>`
+        : ''
+    }
   </div>`;
+}
+
+function renderAppHeaderHtml({
+  active = '',
+  extraClass = '',
+  title = '',
+  backAction = '',
+  backLabel = 'Back',
+  showTune = true,
+  showAccount = true
+} = {}) {
+  return `<header class="app-header${extraClass ? ` ${extraClass}` : ''}">
+    ${
+      backAction
+        ? `<button type="button" class="chrome-pill app-header-back" data-action="${backAction}" aria-label="${esc(backLabel)}">
+            ${icon('back', { size: 15 })}
+            <span class="app-header-back-label">${esc(backLabel)}</span>
+          </button>`
+        : ''
+    }
+    <span class="app-header-brand">
+      <span class="brand-orb" aria-hidden="true"></span>
+      <span class="brand-name">Riffle</span>
+    </span>
+    ${title ? `<span class="app-header-title">${esc(title)}</span>` : ''}
+    ${renderAppNavHtml(active)}
+    ${renderAppHeaderUtilsHtml({ showTune, showAccount })}
+  </header>`;
 }
 
 function renderTopChromeHtml(scopedBlog) {
@@ -7045,6 +7146,7 @@ function renderTopChromeHtml(scopedBlog) {
         <span class="brand-name">Riffle</span>
       </div>
       ${renderAppNavHtml('stream')}
+      <span class="app-nav-sep" aria-hidden="true"></span>
       <nav class="stream-mode-tabs" aria-label="Streams">
         <button
           type="button"
@@ -7572,7 +7674,7 @@ function renderStream() {
   }
 
   const blog = resolveBlogForArticle(card);
-  const accent = safeAccentHex(state.theme === 'dark' ? blog.accentDark : blog.accentLight);
+  const accent = safeAccentHex(isDarkUi() ? blog.accentDark : blog.accentLight);
   const slides = getSlidesForCard(card, getCachedSlideLayout());
   const totalSlides = 1 + slides.length;
   let slideAnchor = pendingSlideAnchor;
@@ -7668,7 +7770,7 @@ function renderStream() {
                   <span class="card-blog-text">
                     <span class="card-blog-title" dir="auto">${esc(blog.title)}</span>
                     <span class="card-blog-meta">${esc(blog.domain || blog.title)}</span>
-                    <span class="sr-only">Open blog profile</span>
+                    <span class="sr-only">Open blog page</span>
                   </span>
                 </button>
                 <span class="card-folio-counter">${esc(counterLabel)}</span>
@@ -8430,7 +8532,7 @@ function renderReader() {
     return;
   }
   const blog = resolveBlogForArticle(article);
-  const accent = safeAccentHex(state.theme === 'dark' ? blog.accentDark : blog.accentLight);
+  const accent = safeAccentHex(isDarkUi() ? blog.accentDark : blog.accentLight);
   const isSaved = state.savedIds.includes(article.id);
   const safePostUrl = safeHttpUrl(article.canonicalUrl);
   const heroImgUrl = failedImageIds.has(article.id)
@@ -8537,7 +8639,7 @@ function renderReader() {
                 class="reader-crumb-blog"
                 data-action="open-creator-profile"
                 data-blog-id="${esc(blog.id)}"
-                aria-label="Open ${esc(blog.title)} profile"
+                aria-label="Open ${esc(blog.title)} blog page"
               >${esc(blog.title)}</button>
               <span aria-hidden="true"> · </span>
               <span class="reader-crumb-title" dir="auto">${esc(article.title)}</span>
@@ -8628,7 +8730,7 @@ function renderReader() {
 
             <div class="reader-footer-nav">
               <span class="reader-footer-note">
-                Reading position remembered locally<span class="reader-esc-hint"> · Esc to return to stream</span>
+                Reading position remembered locally<span class="reader-esc-hint"> · Esc to return to ${esc(readerBackUi().destination)}</span>
               </span>
               <div class="reader-footer-actions">
                 ${
@@ -8801,13 +8903,13 @@ function renderReaderPaperTintButtonsHtml() {
         data-action="set-reader-paper-tint"
         data-value="${value}"
         aria-pressed="${current === value ? 'true' : 'false'}"
-      >${esc(label)}</button>`
+      >${esc(value === 'paper' ? 'Default' : label)}</button>`
     ).join('')}
   </div>`;
 }
 
 function renderThemeToggleHtml({ className = 'chrome-pill theme-toggle-pill' } = {}) {
-  const dark = state.theme === 'dark';
+  const dark = isDarkUi();
   const label = dark ? 'Switch to light theme' : 'Switch to dark theme';
   return `<button
     type="button"
@@ -8822,7 +8924,7 @@ function renderThemeToggleHtml({ className = 'chrome-pill theme-toggle-pill' } =
 }
 
 function patchThemeControls() {
-  const dark = state.theme === 'dark';
+  const dark = isDarkUi();
   const label = dark ? 'Switch to light theme' : 'Switch to dark theme';
   document.querySelectorAll('[data-action="toggle-theme"]').forEach((btn) => {
     btn.setAttribute('aria-label', label);
@@ -8862,7 +8964,7 @@ function renderAaPopoverHtml() {
             class="seg-btn"
             data-action="set-theme"
             data-value="light"
-            aria-pressed="${state.theme === 'light' ? 'true' : 'false'}"
+            aria-pressed="${!isDarkUi() ? 'true' : 'false'}"
           >
             Light
           </button>
@@ -8871,7 +8973,7 @@ function renderAaPopoverHtml() {
             class="seg-btn"
             data-action="set-theme"
             data-value="dark"
-            aria-pressed="${state.theme === 'dark' ? 'true' : 'false'}"
+            aria-pressed="${isDarkUi() ? 'true' : 'false'}"
           >
             Dark
           </button>
@@ -9003,15 +9105,16 @@ function patchAaPopoverInPlace() {
   if (focusDesc) restoreFocusDescriptor(focusDesc);
 }
 
-function applyReaderTypographyPreservingScroll(patch) {
+function applyReaderTypographyPreservingScroll(patch, tastePatch = {}) {
   const scroller = document.getElementById('reader-scroll');
   const prevMax = scroller ? Math.max(1, scroller.scrollHeight - scroller.clientHeight) : 1;
   const prevRatio = scroller ? scroller.scrollTop / prevMax : 0;
   const anchor = captureCurrentSlideAnchor();
   if (anchor) pendingSlideAnchor = anchor;
 
-  persistTastePatch({ readerPrefs: { ...state.readerPrefs, ...patch } });
+  persistTastePatch({ ...tastePatch, readerPrefs: { ...state.readerPrefs, ...patch } });
   measuredSlideBudgetKey = '';
+  if (tastePatch.theme) patchThemeControls();
   patchAaPopoverInPlace();
   renderStream();
 
@@ -9098,7 +9201,7 @@ function renderHubLibraryHtml() {
   }
   return `<div class="browse-list hub-library-list">${items
     .map((feed) => {
-      const accent = safeAccentHex(state.theme === 'dark' ? feed.accentDark : feed.accentLight);
+      const accent = safeAccentHex(isDarkUi() ? feed.accentDark : feed.accentLight);
       const letter = esc((feed.title || '?').trim()[0] || '?');
       const isFollowing = state.followedFeedIds.includes(feed.id);
       const topicLabels = (Array.isArray(feed.topics) ? feed.topics : [])
@@ -9117,7 +9220,7 @@ function renderHubLibraryHtml() {
               <span class="browse-identity-text">
                 <span class="discovery-item-title" dir="auto">${esc(feed.title || 'Untitled Blog')}</span>
                 <span class="discovery-item-domain">${esc(feed.domain || '')}</span>
-                <span class="sr-only">Open blog profile</span>
+                <span class="sr-only">Open blog page</span>
               </span>
             </button>
             <button
@@ -9235,7 +9338,7 @@ function renderDiscoveryEditorialHtml() {
     const leadFeed = story.leadFeed || null;
     const leadArticle = story.leadArticle || null;
     const leadAccent = leadFeed
-      ? safeAccentHex(state.theme === 'dark' ? leadFeed.accentDark : leadFeed.accentLight)
+      ? safeAccentHex(isDarkUi() ? leadFeed.accentDark : leadFeed.accentLight)
       : 'var(--accent)';
     const leadLetter = esc((leadFeed?.title || '?').trim()[0] || '?');
     const packExists = story.packId && packs.some((pack) => pack.id === story.packId);
@@ -9285,7 +9388,7 @@ function renderDiscoveryEditorialHtml() {
         }
         ${
           leadFeed && leadArticle
-            ? `<button type="button" class="btn-secondary" data-action="open-creator-profile" data-blog-id="${esc(leadFeed.id)}">View blog</button>`
+            ? `<button type="button" class="btn-secondary" data-action="open-creator-profile" data-blog-id="${esc(leadFeed.id)}">Open blog</button>`
             : ''
         }
         ${
@@ -9298,8 +9401,8 @@ function renderDiscoveryEditorialHtml() {
   }
 
   let pickHtml = '';
-  if (pick) {
-    const pickAccent = safeAccentHex(state.theme === 'dark' ? pick.accentDark : pick.accentLight);
+  if (pick && pick.id !== story?.leadFeed?.id) {
+    const pickAccent = safeAccentHex(isDarkUi() ? pick.accentDark : pick.accentLight);
     const pickLetter = esc((pick.title || '?').trim()[0] || '?');
     const pickFollowing = state.followedFeedIds.includes(pick.id);
     const pickTopics = (pick.topics || []).map(topicLabelById).filter(Boolean);
@@ -9408,27 +9511,19 @@ function renderHubPageHtml() {
     .join('');
   return `<div class="sheet-backdrop is-discovery-page" data-action="close-backdrop">
     <section class="sheet-panel discovery-page-panel" role="dialog" aria-modal="true" aria-labelledby="discovery-page-title">
-      <header class="discovery-topbar">
-        <span class="discovery-topbar-brand">
-          <span class="brand-orb" aria-hidden="true"></span>
-          <span class="brand-name">Riffle</span>
-          <span class="discovery-topbar-label">Discover</span>
-        </span>
-        ${renderAppNavHtml('discover')}
-        ${renderPageTopbarUtilsHtml()}
-        <div class="discovery-topbar-actions">
-          <button type="button" class="btn-primary discovery-add-btn" data-action="open-add-blog">
-            ${icon('plus', { size: 15 })}
-            <span>Add a blog</span>
-          </button>
-        </div>
-      </header>
+      ${renderAppHeaderHtml({ active: 'discover', extraClass: 'discovery-topbar', title: 'Discover' })}
       <div class="discovery-body">
         <div class="discovery-shell">
           <section class="discovery-hero">
             <span class="hub-kicker">Discover</span>
             <h1 id="discovery-page-title" class="discovery-title">Find your next favorite blog.</h1>
             <p class="discovery-sub">Independent writing, curated packs, and a calm daily deck of suggestions.</p>
+            <div class="discovery-hero-actions">
+              <button type="button" class="btn-primary discovery-add-btn" data-action="open-add-blog">
+                ${icon('plus', { size: 15 })}
+                <span>Add a blog</span>
+              </button>
+            </div>
           </section>
           <section class="discovery-tools" aria-label="Search and topics">
             <label class="search-input-wrap">
@@ -9668,7 +9763,7 @@ function openPackPage(id, { replaceHistory = false, from = 'browse' } = {}) {
   captureFocusForModal();
   closeExistingSurfacesForDiscovery();
   clearDiscoveryPageState();
-  pushOrReplaceUiLayer('pack', `/browse/packs/${encodeURIComponent(id)}`, {
+  pushOrReplaceUiLayer('pack', `/discover/packs/${encodeURIComponent(id)}`, {
     replace: replaceHistory,
     from
   });
@@ -9685,7 +9780,7 @@ function openPackPage(id, { replaceHistory = false, from = 'browse' } = {}) {
 }
 
 function renderPackFeedItemHtml(feed, article) {
-  const accent = safeAccentHex(state.theme === 'dark' ? feed.accentDark : feed.accentLight);
+  const accent = safeAccentHex(isDarkUi() ? feed.accentDark : feed.accentLight);
   const letter = esc((feed.title || '?').trim()[0] || '?');
   const isFollowing = state.followedFeedIds.includes(feed.id);
   const topicLabels = (feed.topics || []).map(topicLabelById).filter(Boolean);
@@ -9701,7 +9796,7 @@ function renderPackFeedItemHtml(feed, article) {
         <span class="browse-identity-text">
           <span class="discovery-item-title" dir="auto">${esc(feed.title || 'Untitled Blog')}</span>
           <span class="discovery-item-domain">${esc(feed.domain || '')}</span>
-          <span class="sr-only">Open blog profile</span>
+          <span class="sr-only">Open blog page</span>
         </span>
       </button>
       <button
@@ -9740,18 +9835,13 @@ function renderPackFeedItemHtml(feed, article) {
 }
 
 function renderPackPageHtml() {
-  const topbar = `<header class="discovery-topbar pack-topbar">
-    <button type="button" class="chrome-pill discovery-back-btn" data-action="back-to-browse" aria-label="Back to Discover">
-      ${icon('back', { size: 15 })}
-      <span>Discover</span>
-    </button>
-    <span class="discovery-topbar-brand">
-      <span class="brand-orb" aria-hidden="true"></span>
-      <span class="discovery-topbar-label">Curated pack</span>
-    </span>
-    ${renderAppNavHtml('discover')}
-    ${renderPageTopbarUtilsHtml()}
-  </header>`;
+  const topbar = renderAppHeaderHtml({
+    active: 'discover',
+    extraClass: 'discovery-topbar pack-topbar',
+    title: packData?.pack?.title || 'Curated pack',
+    backAction: 'back-to-browse',
+    backLabel: 'Back to Discover'
+  });
   let body = '';
   if (packLoading && !packData) {
     body = `<section class="hub-card hub-loading-card" role="status">
@@ -9776,11 +9866,6 @@ function renderPackPageHtml() {
       feeds.length > 0 && feeds.every((feed) => state.followedFeedIds.includes(feed.id));
     const opmlUrl = `/api/packs/${encodeURIComponent(pack.id)}/opml`;
     body = `
-      <nav class="pack-breadcrumb" aria-label="Breadcrumb">
-        <button type="button" class="btn-link" data-action="back-to-browse">Discover</button>
-        <span aria-hidden="true">/</span>
-        <span>Curated pack</span>
-      </nav>
       <div class="pack-header">
         <span class="hub-kicker">Curated pack</span>
         <h1 id="pack-page-title" class="discovery-title" dir="auto">${esc(pack.title || 'Pack')}</h1>
@@ -10025,7 +10110,7 @@ function openDiscoveryDeckPage({ replaceHistory = false, from = 'browse' } = {})
   captureFocusForModal();
   closeExistingSurfacesForDiscovery();
   clearDiscoveryPageState();
-  pushOrReplaceUiLayer('deck', '/browse/deck', { replace: replaceHistory, from });
+  pushOrReplaceUiLayer('deck', '/discover/deck', { replace: replaceHistory, from });
   discoveryDeckOpen = true;
   renderSheet();
   syncBackgroundInert();
@@ -10163,7 +10248,6 @@ function renderDiscoveryDeckPageHtml() {
   const total = discoveryDeckItems.length;
   const current = discoveryDeckCurrentItem();
   const idx = total ? Math.max(0, Math.min(discoveryDeckIndex, total - 1)) : 0;
-  const next = total > 1 ? discoveryDeckItems[Math.min(idx + 1, total - 1)] || null : null;
   const controls = [
     ['includeNew', 'Include new blogs', 'sparkles'],
     ['boostIndependent', 'Small web boost', 'home'],
@@ -10204,7 +10288,7 @@ function renderDiscoveryDeckPageHtml() {
       </div>
     </section>`;
   } else {
-    const accent = safeAccentHex(state.theme === 'dark' ? current.accentDark : current.accentLight);
+    const accent = safeAccentHex(isDarkUi() ? current.accentDark : current.accentLight);
     const letter = esc((current.title || '?').trim()[0] || '?');
     const topicLabels = (current.topics || []).map(topicLabelById).filter(Boolean);
     const latest = current.latestArticle || null;
@@ -10294,15 +10378,6 @@ function renderDiscoveryDeckPageHtml() {
           <div><span class="hub-kicker">Queue</span><h2>Up next</h2></div>
           <span class="browse-count">${total} ${total === 1 ? 'blog' : 'blogs'}</span>
         </div>
-        ${
-          next
-            ? `<div class="deck-next-up">
-                <span class="creator-section-title">Next up</span>
-                <span class="deck-next-title" dir="auto">${esc(next.title || 'Untitled Blog')}</span>
-                <span class="discovery-item-domain">${esc(next.domain || '')}</span>
-              </div>`
-            : `<p class="saved-empty">This is the last suggestion in today’s deck.</p>`
-        }
         <ol class="deck-queue-list">
           ${discoveryDeckItems
             .map(
@@ -10330,18 +10405,13 @@ function renderDiscoveryDeckPageHtml() {
 
   return `<div class="sheet-backdrop is-discovery-page" data-action="close-backdrop">
     <section class="sheet-panel discovery-page-panel discovery-subpage-panel" role="dialog" aria-modal="true" aria-labelledby="deck-page-title">
-      <header class="discovery-topbar deck-topbar">
-        <button type="button" class="chrome-pill discovery-back-btn" data-action="back-to-browse" aria-label="Back to Discover">
-          ${icon('back', { size: 15 })}
-          <span>Discover</span>
-        </button>
-        <span class="discovery-topbar-brand">
-          <span class="brand-orb" aria-hidden="true"></span>
-          <span class="discovery-topbar-label">Discovery Deck</span>
-        </span>
-        ${renderAppNavHtml('discover')}
-        ${renderPageTopbarUtilsHtml()}
-      </header>
+      ${renderAppHeaderHtml({
+        active: 'discover',
+        extraClass: 'discovery-topbar deck-topbar',
+        title: 'Discovery Deck',
+        backAction: 'back-to-browse',
+        backLabel: 'Back to Discover'
+      })}
       <div class="discovery-body">
         <div class="discovery-shell deck-shell">
           <section class="deck-controls" aria-label="Deck settings">
@@ -10530,7 +10600,7 @@ function renderProfilePreviewHtml(data = {}) {
       }</span>
       ${
         data.publicProfile
-          ? `<span class="profile-preview-visibility">Shared shelf: ${
+          ? `<span class="profile-preview-visibility">Saved shelf: ${
               data.showSaved ? 'On' : 'Off'
             } · Highlights: ${data.showHighlights ? 'On' : 'Off'} · Following: ${
               data.showFollowing !== false ? 'On' : 'Off'
@@ -10741,7 +10811,7 @@ function normalizeSettingsSection(section) {
   const raw = String(section || '').trim();
   const alias = { account: 'profile', about: 'data', 'reading-stream': 'reading' };
   const id = alias[raw] || raw;
-  return SETTINGS_SECTIONS.some(([value]) => value === id) ? id : 'reading';
+  return visibleSettingsSections().some(([value]) => value === id) ? id : 'reading';
 }
 
 function settingsBackLabel() {
@@ -10859,7 +10929,16 @@ function openSettingsPage(section = 'reading', { replaceHistory = false, origin 
   settingsOrigin = resolvedOrigin;
   settingsSectionSteps = 0;
   try {
-    const payload = { riffleLayer: 'settings', settingsStep: 0 };
+    const under = currentHistoryLayer();
+    const prevState = history.state && typeof history.state === 'object' ? history.state : null;
+    const payload = {
+      riffleLayer: 'settings',
+      settingsStep: 0,
+      ...(under && under !== 'base' && under !== 'settings' ? { riffleUnder: under } : {}),
+      ...(prevState?.riffleUnder && prevState.riffleUnder !== 'settings'
+        ? { riffleUnder: prevState.riffleUnder }
+        : {})
+    };
     const url = `/settings/${nextSection}`;
     if (replaceHistory) history.replaceState(payload, '', url);
     else history.pushState(payload, '', url);
@@ -10875,29 +10954,24 @@ function openSettingsPage(section = 'reading', { replaceHistory = false, origin 
 }
 
 function renderSettingsTopbarHtml() {
-  const backLabel = settingsBackLabel();
-  return `<header class="settings-topbar">
-    <div class="settings-topbar-left">
-      <span class="top-brand">
-        <span class="brand-orb" aria-hidden="true"></span>
-        <span class="brand-name">Riffle</span>
-      </span>
-      ${renderAppNavHtml('settings')}
-      <button type="button" class="chrome-pill settings-back-btn" data-action="close-settings" aria-label="${esc(backLabel)}">
-        ${icon('back', { size: 15 })}
-        <span>${esc(backLabel)}</span>
-      </button>
-    </div>
-    <h1 id="settings-page-title" class="settings-title">Settings</h1>
-    <div class="settings-topbar-right">
-      ${renderPageTopbarUtilsHtml()}
-    </div>
-  </header>`;
+  return renderAppHeaderHtml({
+    active: 'settings',
+    extraClass: 'settings-topbar',
+    title: 'Settings',
+    backAction: 'close-settings',
+    backLabel: settingsBackLabel(),
+    showTune: false
+  });
+}
+
+function visibleSettingsSections() {
+  const isAdmin = Boolean(authState.user?.isAdmin);
+  return SETTINGS_SECTIONS.filter(([id]) => id !== 'admin' || isAdmin);
 }
 
 function renderSettingsNavHtml() {
   return `<nav class="settings-nav" aria-label="Settings sections">
-    ${SETTINGS_SECTIONS.map(
+    ${visibleSettingsSections().map(
       ([id, label]) => `<button
         type="button"
         class="settings-nav-btn"
@@ -10910,8 +10984,9 @@ function renderSettingsNavHtml() {
 }
 
 function renderSettingsSectionHeadHtml(kicker, titleId, title, copy) {
+  const showKicker = String(kicker || '').trim().toLowerCase() !== String(title || '').trim().toLowerCase();
   return `<header class="settings-section-head">
-    <span class="settings-kicker">${esc(kicker)}</span>
+    ${showKicker ? `<span class="settings-kicker">${esc(kicker)}</span>` : ''}
     <h2 id="${esc(titleId)}" class="settings-section-title">${esc(title)}</h2>
     <p class="settings-section-copy">${esc(copy)}</p>
   </header>`;
@@ -11008,6 +11083,7 @@ function explorationFillPct(value) {
 }
 
 function renderSettingsReadingSectionHtml() {
+  const followingMode = streamMode === 'following';
   const explorationPct = Math.round((state.dials.explorationRatio ?? 0.25) * 100);
   const selectedCount = state.selectedTopics.length;
   const showCardMeta = state.readerPrefs.showCardMeta !== false;
@@ -11017,9 +11093,14 @@ function renderSettingsReadingSectionHtml() {
       'Reading',
       'settings-reading-title',
       'Reading',
-      'Shape how familiar or surprising the stream feels, how reading text looks, and which topics stay active.'
+      followingMode
+        ? 'Shape how reading text looks. Following shows every post from blogs you follow.'
+        : 'Shape how familiar or surprising the stream feels, how reading text looks, and which topics stay active.'
     )}
-    <div class="settings-card">
+    ${
+      followingMode
+        ? ''
+        : `<div class="settings-card">
       <div class="sync-status-row">
         <strong>Familiar ↔ Surprise me</strong>
         <output id="exploration-value" for="exploration-slider">${explorationPct}% exploration</output>
@@ -11037,7 +11118,8 @@ function renderSettingsReadingSectionHtml() {
         aria-valuetext="${explorationPct}% exploration"
       />
       <p class="list-row-sub">Familiar keeps close to your topics and follows; Surprise me explores more broadly.</p>
-    </div>
+    </div>`
+    }
     <div class="settings-card">
       <strong>Article length</strong>
       <div class="segmented-row" role="group" aria-label="Reading length preference">
@@ -11097,7 +11179,10 @@ function renderSettingsReadingSectionHtml() {
       </button>
       <p class="list-row-sub">Uses calm transitions and instant scrolling. Your device setting is always respected.</p>
     </div>
-    <div id="tune-topics-box" class="settings-card">
+    ${
+      followingMode
+        ? ''
+        : `<div id="tune-topics-box" class="settings-card">
       <div class="sync-status-row">
         <strong>Active topics</strong>
         <span class="browse-count">${selectedCount} active</span>
@@ -11120,7 +11205,8 @@ function renderSettingsReadingSectionHtml() {
           .join('')}
       </div>
       <p class="list-row-sub">Keep at least one topic active.</p>
-    </div>
+    </div>`
+    }
   </section>`;
 }
 
@@ -11217,7 +11303,7 @@ function renderSettingsAppearanceSectionHtml() {
               class="theme-option"
               data-action="set-theme"
               data-value="${val}"
-              aria-pressed="${state.theme === val ? 'true' : 'false'}"
+              aria-pressed="${(isDarkUi() ? 'dark' : 'light') === val ? 'true' : 'false'}"
             >
               <span class="theme-swatch" aria-hidden="true">
                 ${swatches[val].map((color) => `<span style="background: ${color};"></span>`).join('')}
@@ -11244,13 +11330,13 @@ function renderSettingsDataSectionHtml() {
       'Data & Export',
       'settings-data-title',
       'Data & Export',
-      'Download a server export of your feeds and reading data, and see what stays on this device.'
+      'Download a JSON export of your feeds and reading data, and see what stays on this device.'
     )}
     <div class="settings-card">
-      <strong>Server export</strong>
+      <strong>JSON export</strong>
       <p class="list-row-sub">Downloads a JSON backup of your feeds, saved items, highlights, likes and history from this server. Device-local reading positions are not included in the server export.</p>
       <div class="settings-inline-actions">
-        <a class="btn-primary" href="/api/export" download="riffle-export.json">Download server export</a>
+        <a class="btn-primary" href="/api/export" download="riffle-export.json">Download JSON export</a>
       </div>
     </div>
     <div class="settings-card">
@@ -11273,7 +11359,7 @@ function renderSettingsDataSectionHtml() {
       }</p>
       <ul class="settings-privacy-list">
         <li>Profile: <strong>${user.publicProfile ? 'Public' : 'Private'}</strong></li>
-        <li>Shared shelf: <strong>${user.showSaved !== false ? 'On' : 'Off'}</strong></li>
+        <li>Saved shelf: <strong>${user.showSaved !== false ? 'On' : 'Off'}</strong></li>
         <li>Highlights &amp; notes: <strong>${user.showHighlights !== false ? 'On' : 'Off'}</strong></li>
         <li>Following list: <strong>${user.showFollowing !== false ? 'On' : 'Off'}</strong></li>
       </ul>
@@ -11381,7 +11467,7 @@ function renderSettingsSectionHtml(section) {
 
 function renderSettingsPageHtml() {
   return `<div class="sheet-backdrop is-settings-page" data-action="close-backdrop">
-    <section class="sheet-panel settings-page-panel" role="dialog" aria-modal="true" aria-labelledby="settings-page-title">
+    <section class="sheet-panel settings-page-panel" role="dialog" aria-modal="true" aria-label="Settings">
       ${renderSettingsTopbarHtml()}
       <div class="sheet-body settings-body">
         <div class="settings-layout">
@@ -11400,20 +11486,24 @@ function renderSettingsPageHtml() {
 }
 
 function renderTuneCompactSheetHtml() {
+  const followingMode = streamMode === 'following';
   const explorationPct = Math.round((state.dials.explorationRatio ?? 0.25) * 100);
   return `<div class="sheet-backdrop" data-action="close-backdrop">
     <section class="sheet-panel tune-compact-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-tune-title">
       <header class="sheet-header">
         <div class="saved-page-heading">
           <h2 id="sheet-tune-title" class="sheet-title">Tune your stream</h2>
-          <span class="browse-count">${activeTopicsLabel()}</span>
+          <span class="browse-count">${followingMode ? 'Following' : activeTopicsLabel()}</span>
         </div>
         <button type="button" class="sheet-close-btn" data-action="close-tune" aria-label="Close">
           ${icon('close', { size: 18 })}
         </button>
       </header>
       <div class="sheet-body tune-compact-body">
-        <div class="tune-box">
+        ${
+          followingMode
+            ? ''
+            : `<div class="tune-box">
           <div class="sync-status-row">
             <strong>Stream mood</strong>
             <output id="exploration-value" for="exploration-slider">${explorationPct}% exploration</output>
@@ -11431,7 +11521,8 @@ function renderTuneCompactSheetHtml() {
             aria-valuetext="${explorationPct}% exploration"
           />
           <p class="list-row-sub">Familiar ↔ Surprise me</p>
-        </div>
+        </div>`
+        }
         <div class="tune-box">
           <strong>Reader text</strong>
           <span class="settings-field-label">Size</span>
@@ -11439,7 +11530,10 @@ function renderTuneCompactSheetHtml() {
           <span class="settings-field-label">Font</span>
           ${renderReaderFontButtonsHtml()}
         </div>
-        <div id="tune-topics-box" class="tune-box">
+        ${
+          followingMode
+            ? ''
+            : `<div id="tune-topics-box" class="tune-box">
           <h3 class="sheet-section-label">Active topics</h3>
           <div class="topic-grid" role="group" aria-label="Active topics">
             ${topics
@@ -11458,7 +11552,8 @@ function renderTuneCompactSheetHtml() {
               })
               .join('')}
           </div>
-        </div>
+        </div>`
+        }
         ${renderSyncStatusCardHtml({ live: true })}
         <div class="tune-compact-actions">
           <button type="button" class="btn-primary" data-action="open-settings" data-section="reading">
@@ -11561,56 +11656,29 @@ function renderLibraryPageHtml() {
   const user = authState.user || {};
   const username = String(user.username || '');
   const displayName = displayNameForUser(user);
-  const website = safeHttpUrl(user.website);
-  const joined = formatJoinedDateLabel(user.createdAt);
-  const selectedTopics = (topics || []).filter((topic) => state.selectedTopics.includes(topic.id));
   const counts = libraryTabCounts();
   const searchPlaceholder = librarySearchPlaceholder();
   return `<div class="sheet-backdrop is-library-page" data-action="close-backdrop">
     <section class="sheet-panel library-page-panel" role="dialog" aria-modal="true" aria-labelledby="library-page-title">
-      <header class="library-topbar">
-        <span class="profile-topbar-brand">
-          <span class="brand-orb" aria-hidden="true"></span>
-          <span class="brand-name">Riffle</span>
-        </span>
-        ${renderAppNavHtml('library')}
-        ${renderPageTopbarUtilsHtml()}
-      </header>
+      ${renderAppHeaderHtml({ active: 'library', extraClass: 'library-topbar', title: 'Library' })}
       <div class="library-body">
         <div class="library-shell">
           <div class="profile-header library-header">
-            <span class="profile-avatar" aria-hidden="true">${esc(monogramForUser(user))}</span>
+            <span class="profile-avatar profile-avatar-compact" aria-hidden="true">${esc(monogramForUser(user))}</span>
             <div class="profile-meta">
               <div class="profile-kicker-row">
                 <span class="profile-kicker">Library</span>
                 ${user.publicProfile ? '<span class="profile-owner-badge">Public profile</span>' : ''}
               </div>
               <h1 id="library-page-title" class="profile-name" dir="auto">${esc(displayName)}</h1>
-              <p class="profile-handle">@${esc(username)}${joined ? ` · Joined ${esc(joined)}` : ''}${
+              <p class="profile-handle">@${esc(username)}${
                 user.isAdmin ? ' · Admin' : ''
+              } · ${
+                user.publicProfile
+                  ? `Public at /u/${esc(username)}`
+                  : 'Private by default'
               }</p>
-              ${
-                user.bio
-                  ? `<p class="profile-bio" dir="auto">${esc(user.bio)}</p>`
-                  : `<p class="profile-bio is-muted">No bio yet. Add a few words in Edit profile.</p>`
-              }
-              ${
-                website
-                  ? `<a class="profile-website" href="${esc(website)}" target="_blank" rel="noopener noreferrer">${esc(
-                      user.website
-                    )} ${icon('external', { size: 13 })}</a>`
-                  : ''
-              }
-              <div class="profile-topic-row" aria-label="Topics">
-                ${
-                  selectedTopics.length
-                    ? selectedTopics
-                        .map((topic) => `<span class="profile-topic-chip">${esc(topic.label)}</span>`)
-                        .join('')
-                    : `<span class="profile-topic-empty">No topics selected yet.</span>`
-                }
-              </div>
-              <div class="profile-actions">
+              <div class="profile-actions library-actions">
                 <button type="button" id="library-edit-btn" class="btn-primary" data-action="open-settings" data-section="profile" data-origin="library">Edit profile</button>
                 <button type="button" class="btn-secondary" data-action="share-profile" ${
                   profileShareBusy ? 'disabled' : ''
@@ -11620,13 +11688,7 @@ function renderLibraryPageHtml() {
                     ? `<button type="button" class="btn-secondary" data-action="view-public-profile">View public profile</button>`
                     : ''
                 }
-                <button type="button" class="btn-link" data-action="open-settings" data-section="profile" data-origin="library">Profile &amp; privacy</button>
               </div>
-              <p class="profile-visibility-note">${
-                user.publicProfile
-                  ? `Public page active at /u/${esc(username)}`
-                  : 'Private by default. Turn on Public profile in Edit profile to share.'
-              }</p>
               ${
                 profileShareUrl
                   ? `<div class="profile-share-fallback" role="group" aria-label="Shareable profile link">
@@ -12111,7 +12173,7 @@ function renderPublicProfileBodyHtml(data) {
   const highlightsStatLabel = highlightCount === 1 ? 'highlight' : 'highlights';
   const followingStatLabel = followingCount === 1 ? 'blog followed' : 'blogs followed';
   const availableTabs = [
-    ['saved', 'Shared shelf', savedCount],
+    ['saved', 'Saved', savedCount],
     ['highlights', 'Highlights', highlightCount],
     ...(followingVisible ? [['following', 'Following', followingCount]] : [])
   ];
@@ -12126,7 +12188,7 @@ function renderPublicProfileBodyHtml(data) {
     tabHtml = followedBlogs.length
       ? `<div class="browse-list">${followedBlogs
           .map((blog) => {
-            const accent = safeAccentHex(state.theme === 'dark' ? blog.accentDark : blog.accentLight);
+            const accent = safeAccentHex(isDarkUi() ? blog.accentDark : blog.accentLight);
             const topics = (Array.isArray(blog.topics) ? blog.topics : []).map(topicLabelById);
             return `<article class="browse-item public-following-item">
               <div class="browse-item-top">
@@ -12213,7 +12275,8 @@ function renderPublicProfileBodyHtml(data) {
         <div class="profile-actions">
           ${
             profile.isSelf
-              ? `<button type="button" class="btn-secondary" data-action="open-library">Open your Library</button>`
+              ? `<button type="button" class="btn-secondary" data-action="open-settings" data-section="profile" data-origin="profile">Edit profile</button>
+                 <button type="button" class="btn-secondary" data-action="open-library">Open your Library</button>`
               : `<button
                   type="button"
                   class="btn-primary ${profile.isFollowing ? 'is-following' : ''}"
@@ -12244,7 +12307,7 @@ function renderPublicProfileBodyHtml(data) {
       </div>
     </div>
     <h2 class="sr-only">${esc(
-      availableTabs.find(([id]) => id === activeTab)?.[1] || 'Shared shelf'
+      availableTabs.find(([id]) => id === activeTab)?.[1] || 'Saved'
     )}</h2>
     <div class="profile-tabs" role="group" aria-label="Reader shelves">
       ${availableTabs
@@ -12291,28 +12354,19 @@ function renderPublicProfilePageHtml() {
   }
   return `<div class="sheet-backdrop is-profile-page" data-action="close-backdrop">
     <section class="sheet-panel profile-page-panel" role="dialog" aria-modal="true" aria-label="Reader profile">
-      <header class="profile-topbar">
-        <button type="button" class="chrome-pill" data-action="close-public-profile">
-          ${icon('back', { size: 15 })}
-          <span>Back</span>
-        </button>
-        <span class="profile-topbar-brand">
-          <span class="brand-orb" aria-hidden="true"></span>
-          <span class="brand-name">Riffle</span>
-        </span>
-        <span class="profile-topbar-handle">@${esc(username)}</span>
-        ${
-          publicProfileData?.profile?.isSelf
-            ? `<button type="button" class="chrome-pill" data-action="open-settings" data-section="profile" data-origin="profile">Settings</button>`
-            : ''
-        }
-      </header>
+      ${renderAppHeaderHtml({
+        active: underOriginTab(),
+        extraClass: 'profile-topbar',
+        title: `@${username}`,
+        backAction: 'close-public-profile',
+        backLabel: underBackLabel()
+      })}
       <div class="profile-body">
         <div class="profile-shell profile-shell-public">
           ${bodyHtml}
         </div>
       </div>
-      ${renderMobileBottomTabsHtml('')}
+      ${renderMobileBottomTabsHtml(underOriginTab())}
     </section>
   </div>`;
 }
@@ -12711,8 +12765,8 @@ async function handlePopstateNavigation(event) {
     location.pathname.match(/^\/feeds\/([^/]+)$/);
   const publicMatch = location.pathname.match(/^\/u\/([^/]+)$/);
   const settingsMatch = normalizedPath.match(/^\/settings(?:\/([^/]+))?$/);
-  const packMatch = normalizedPath.match(/^\/browse\/packs\/([^/]+)$/);
-  const deckRoute = normalizedPath === '/browse/deck';
+  const packMatch = normalizedPath.match(/^(?:\/discover|\/browse)\/packs\/([^/]+)$/);
+  const deckRoute = normalizedPath === '/discover/deck' || normalizedPath === '/browse/deck';
   const discoverRoute = normalizedPath === '/discover' || normalizedPath === '/browse';
   const libraryRoute =
     normalizedPath === '/library' ||
@@ -13327,7 +13381,9 @@ appEl.addEventListener('click', async (e) => {
     case 'set-reader-paper-tint': {
       const val = trigger.getAttribute('data-value');
       if (!READER_PAPER_TINTS.some(([value]) => value === val)) break;
-      applyReaderTypographyPreservingScroll({ paperTint: val });
+      const themePatch =
+        val === 'sepia' ? { theme: 'light' } : val === 'espresso' ? { theme: 'dark' } : {};
+      applyReaderTypographyPreservingScroll({ paperTint: val }, themePatch);
       if (isTuneSurfaceOpen()) renderSheet();
       break;
     }
@@ -13335,7 +13391,7 @@ appEl.addEventListener('click', async (e) => {
       applyThemePreference(trigger.getAttribute('data-value'));
       break;
     case 'toggle-theme':
-      applyThemePreference(state.theme === 'dark' ? 'light' : 'dark');
+      applyThemePreference(isDarkUi() ? 'light' : 'dark');
       break;
     case 'toggle-like':
       toggleLike(trigger.getAttribute('data-article-id'));
@@ -14395,13 +14451,19 @@ appEl.addEventListener('click', async (e) => {
 
 toastRegion.addEventListener('click', (e) => {
   const undoBtn = e.target.closest('[data-action="toast-undo"]');
-  if (undoBtn && undoHandler) {
-    const fn = undoHandler;
-    undoHandler = null;
+  if (!undoBtn) return;
+  const kind = undoBtn.getAttribute('data-toast-kind') || 'normal';
+  const toast = kind === 'sticky' ? stickyToast : normalToast;
+  if (!toast) return;
+  if (kind === 'sticky') {
+    stickyToast = null;
+  } else {
+    normalToast = null;
     clearTimeout(toastTimer);
-    toastRegion.innerHTML = '';
-    fn();
+    toastTimer = null;
   }
+  paintToasts();
+  if (typeof toast.onUndo === 'function') toast.onUndo();
 });
 
 sheetMount.addEventListener('focusin', (e) => {
@@ -14524,8 +14586,8 @@ opmlFileInput.addEventListener('change', async (e) => {
   const file = e.target.files?.[0];
   if (!file) return;
   try {
-    if (file.size > 2 * 1024 * 1024) {
-      showToast('OPML file too large (max 2 MB)');
+    if (file.size > 4 * 1024 * 1024) {
+      showToast('OPML file too large (max 4 MB)');
       return;
     }
     const xml = await file.text();
@@ -14807,7 +14869,7 @@ attachGestures({
     }
   },
   onToggleTheme: () => {
-    applyThemePreference(state.theme === 'dark' ? 'light' : 'dark');
+    applyThemePreference(isDarkUi() ? 'light' : 'dark');
   }
 });
 

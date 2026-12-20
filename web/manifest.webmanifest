@@ -12,7 +12,7 @@
       "name": "Saved shelf",
       "short_name": "Saved",
       "description": "Open saved articles and highlights",
-      "url": "./saved",
+      "url": "./library",
       "icons": [{ "src": "icons/icon-192.png", "sizes": "192x192", "type": "image/png" }]
     },
     {

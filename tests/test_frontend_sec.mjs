@@ -262,4 +262,26 @@ assert.ok(app.includes('sticky: true'));
 assert.ok(app.includes('function showToast(msg, { undoLabel = null, onUndo = null, sticky = false } = {})'));
 assert.ok(app.includes('if (sticky) return;'));
 
+
+// --- safeMediaUrl rejects SVG data URIs; mute rollback; sticky toast preserved ---
+{
+  const safeMedia = section(app, 'function safeMediaUrl', 'function proxiedMediaUrl');
+  assert.ok(safeMedia.includes('svg\\+xml'), 'safeMediaUrl must reject data:image/svg+xml');
+  const muteFn2 = section(app, 'async function toggleMuteBlog', 'function updateDockStates');
+  assert.ok(muteFn2.includes('isClientActionError(err)'), 'mute rollback only on 4xx');
+  assert.ok(muteFn2.includes('previousMuted') || muteFn2.includes('prevMuted'), 'mute rollback restores previous muted ids');
+  assert.ok(muteFn2.includes('prevFollowed'), 'mute rollback restores previous followed ids');
+  assert.ok(muteFn2.includes("showToast('Could not update Mute. Try again.')"));
+  assert.ok(muteFn2.includes('nextActionToken(`mute:${feedId}`)'));
+}
+{
+  const toastSrc = section(app, 'function renderToastPillHtml', 'function registerBlog');
+  assert.ok(toastSrc.includes('stickyToast'));
+  assert.ok(toastSrc.includes('normalToast'));
+  assert.ok(toastSrc.includes('paintToasts()'));
+  const manifest = fs.readFileSync(new URL('../web/manifest.webmanifest', import.meta.url), 'utf8');
+  assert.ok(manifest.includes('"url": "./library"'), 'manifest shortcut should open Library');
+  assert.ok(!manifest.includes('"url": "./saved"'), 'manifest shortcut should not use legacy ./saved');
+}
+
 console.log('frontend security/data/a11y tests passed');

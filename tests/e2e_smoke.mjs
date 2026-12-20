@@ -207,7 +207,7 @@ async function main() {
       await page.waitForSelector('.hub-pack-card', { state: 'visible', timeout: 10000 });
 
       await page.locator('.hub-pack-btn').first().click();
-      await page.waitForURL((url) => /^\/browse\/packs\/[^/]+$/.test(url.pathname));
+      await page.waitForURL((url) => /^\/discover\/packs\/[^/]+$/.test(url.pathname));
       await page.waitForFunction(
         () => {
           const title = document.getElementById('pack-page-title');
@@ -218,7 +218,7 @@ async function main() {
         { timeout: 10000 }
       );
 
-      await page.goto(`${BASE_URL}/browse/deck`, { waitUntil: 'domcontentloaded' });
+      await page.goto(`${BASE_URL}/discover/deck`, { waitUntil: 'domcontentloaded' });
       await page.waitForSelector('.discovery-subpage-panel', { timeout: 15000 });
       await page.waitForFunction(
         () => {
