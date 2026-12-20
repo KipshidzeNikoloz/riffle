@@ -69,6 +69,9 @@ button {
   top: -100px;
   left: 12px;
   z-index: 9999;
+  min-height: var(--size-touch);
+  display: inline-flex;
+  align-items: center;
   padding: 10px 14px;
   border-radius: var(--radius-pill);
   background: var(--accent);
@@ -181,7 +184,7 @@ button {
 .btn-secondary.is-following {
   background: var(--accent-soft);
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-strong);
 }
 
 .btn-link {
@@ -608,15 +611,6 @@ button {
   color: var(--ink-secondary);
 }
 
-.tune-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 50%;
-  background: var(--accent);
-  display: inline-block;
-  flex-shrink: 0;
-}
-
 .chrome-icon-btn {
   position: relative;
   width: 44px;
@@ -634,14 +628,6 @@ button {
 .chrome-icon-btn:hover {
   background: var(--bg-elevated);
   color: var(--ink-primary);
-}
-
-.chrome-icon-btn .tune-dot {
-  position: absolute;
-  top: 10px;
-  right: 10px;
-  width: 5px;
-  height: 5px;
 }
 
 .chrome-back-btn {
@@ -662,10 +648,11 @@ button {
 }
 
 .chrome-scope-meta {
-  min-width: 0;
+  min-width: var(--size-touch);
+  min-height: var(--size-touch);
   flex: 1;
   display: flex;
-  align-items: baseline;
+  align-items: center;
   gap: 5px;
   overflow: hidden;
 }
@@ -704,7 +691,7 @@ button {
 .chrome-follow-btn.is-following {
   background: var(--accent-soft);
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-strong);
 }
 
 /* ============================================================
@@ -1748,7 +1735,7 @@ button {
 .outtro-more-btn {
   background: var(--accent-soft);
   border-color: transparent;
-  color: var(--accent);
+  color: var(--accent-strong);
   padding: 9px 16px;
 }
 
@@ -3521,7 +3508,7 @@ a.list-row:hover {
 
 .creator-actions .btn-primary.is-following {
   background: var(--accent-soft);
-  color: var(--accent);
+  color: var(--accent-strong);
   border: 1px solid var(--accent);
 }
 
@@ -3664,7 +3651,8 @@ a.list-row:hover {
 }
 
 button.chrome-scope-meta {
-  min-height: 44px;
+  min-width: var(--size-touch);
+  min-height: var(--size-touch);
   padding: 0 4px;
   text-align: start;
   background: transparent;
@@ -4402,7 +4390,7 @@ button.chrome-scope-meta:focus-visible .chrome-scope-title {
 
 .creator-mute-btn.is-muted {
   border-color: var(--accent);
-  color: var(--accent);
+  color: var(--accent-strong);
   background: var(--accent-soft);
 }
 
@@ -4638,18 +4626,29 @@ button.chrome-scope-meta:focus-visible .chrome-scope-title {
 }
 
 @media (max-width: 599px) {
-  .browse-pill {
-    display: none;
-  }
-
   .top-brand .brand-name {
     display: none;
   }
 
   .top-chrome {
     min-height: var(--size-mobile-header);
-    padding-top: 1px;
-    padding-bottom: 1px;
+    flex-wrap: wrap;
+    row-gap: 2px;
+    gap: 3px;
+    padding-top: 2px;
+    padding-bottom: 2px;
+    border-radius: 24px;
+  }
+
+  .stream-mode-tabs {
+    margin-right: auto;
+  }
+
+  .top-chrome-actions {
+    flex: 1 0 100%;
+    margin-left: 0;
+    justify-content: space-around;
+    gap: 4px;
   }
 }
 
@@ -7007,6 +7006,9 @@ html[data-reduce-motion="true"] *::after {
 
 .creator-tabs {
   display: flex;
+  align-items: center;
+  flex-shrink: 0;
+  min-height: var(--size-touch);
   gap: 6px;
   overflow-x: auto;
   padding-bottom: 2px;
@@ -7892,15 +7894,6 @@ html[data-reduce-motion="true"] *::after {
   justify-content: flex-start;
 }
 
-.deck-progress {
-  margin-left: auto;
-  font-family: var(--font-mono);
-  font-size: 0.74rem;
-  font-weight: 500;
-  color: var(--ink-secondary);
-  white-space: nowrap;
-}
-
 .deck-controls {
   display: flex;
   flex-wrap: wrap;
@@ -8376,5 +8369,25 @@ html[data-reduce-motion="true"] *::after {
   .browse-item-top .follow-pill-btn {
     padding-left: 9px;
     padding-right: 9px;
+  }
+}
+
+
+/* Mobile settings section nav wraps so every section stays visible. */
+@media (max-width: 600px) {
+  .settings-nav {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+    overflow-x: visible;
+    padding-bottom: 0;
+  }
+
+  .settings-nav-btn {
+    min-width: 0;
+    justify-content: flex-start;
+    white-space: normal;
+    line-height: 1.2;
+    text-align: left;
   }
 }
