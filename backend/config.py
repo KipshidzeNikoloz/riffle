@@ -15,6 +15,7 @@ import httpx
 DATA_DIR = Path(os.environ.get("RIFFLE_DATA_DIR") or (Path(__file__).resolve().parent.parent / "data"))
 DB_PATH = DATA_DIR / "riffle.db"
 SEED_PATH = Path(__file__).parent / "seed_feeds.json"
+SEED_PACKS_PATH = Path(__file__).parent / "seed_packs.json"
 USER_AGENT = "Riffle/1.0 (+https://github.com/KipshidzeNikoloz/riffle)"
 
 _BLOCKED_HOSTNAMES = frozenset({

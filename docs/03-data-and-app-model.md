@@ -156,6 +156,13 @@ export interface UserTasteProfile {
     readingModeDefault: 'auto' | 'always-carousel' | 'always-full';
   };
 
+  readerPrefs: {
+    fontFamily: 'serif' | 'sans' | 'mono';
+    fontSize: 'sm' | 'md' | 'lg';
+    showCardMeta: boolean;                  // Default true
+    reduceMotion: boolean;                  // Default false
+  };
+
   // Recent history for deduplication & anti-repetition (no unread counter!)
   seenArticleIds: string[];
   recentFeedAppearances: Record<string, string[]>;
@@ -201,6 +208,26 @@ export interface SavedItem {
     feedDomain: string;
   };
 }
+
+export interface ReaderProfile {
+  id: number;
+  username: string;
+  displayName: string;
+  bio: string;                    // Up to 500 chars, stored in users.bio
+  website: string;                // Empty or public http(s) URL, up to 300 chars
+  publicProfile: boolean;         // Opt-in; defaults private
+  showSaved: boolean;             // Public shared shelf default on once public
+  showHighlights: boolean;        // Public shared highlights default on once public
+  isAdmin: boolean;
+  createdAt: string;
+}
+
+// user_follows (follower_id, followed_id, created_at): simple reader-to-reader
+// follow graph with no follower counts/badges exposed by the API.
+// discovery_dismissals (user_id, feed_id, dismissed_at): private, undoable
+// daily discovery deck exclusions.
+// Curated packs are static data in backend/seed_packs.json (id, title,
+// description, topics, feedIds); a missing file degrades to an empty list.
 ```
 
 ### 6. Transparent Background Job State
@@ -291,11 +318,17 @@ Because there is no multi-tenant commercial bloat, the server API stays tiny and
 | `GET /api/feeds/:id/articles` | Paginated creator/archive stream for a blog. |
 | `GET/POST /api/feeds/:id/backfill` | List and queue opt-in sitemap backfill runs for owned/admin feeds. |
 | `POST /api/events` | Batch-ingests interaction signals (dwell, carousel depth, like, save, follow, mute, less-like-this, open-original) atomically into the user's taste. |
-| `PUT /api/taste` | Update Tune Drawer dials, topics, followed/muted feeds (current taste is returned by `/api/bootstrap`). |
+| `PUT /api/taste` | Update Tune Drawer dials, topics, followed/muted feeds, and reader prefs (`fontFamily`, `fontSize`, `showCardMeta`, `reduceMotion`); current taste is returned by `/api/bootstrap`. |
 | `GET /api/saved`, `GET /api/liked`, `GET/POST/PATCH/DELETE /api/highlights` | Saved shelf rows/snapshots (fallback includes feed/body data), liked shelf, and highlights with notes/block anchors. |
+| `PATCH /api/auth/profile` | Update the signed-in reader's `displayName`, `bio`, `website`, `publicProfile`, `showSaved`, and `showHighlights`; returns `{user}` without credential fields. |
+| `GET /api/readers`, `GET /api/readers/:username`, `POST/DELETE /api/readers/:username/follow` | Public reader directory, opt-in public profile (shared saved shelf with snapshot fallback, shared highlights, followed visible blogs; self can always view own profile), and reader-to-reader follow toggle. Private profiles return 404 to others. |
+| `GET /api/packs`, `GET /api/packs/:id`, `POST /api/packs/:id/follow`, `GET /api/packs/:id/opml` | Static curated pack listing/detail (visible feeds only), atomic pack-follow taste update (union follows, clear mutes), and portable OPML export for a pack. |
+| `GET /api/discovery`, `GET /api/discovery/deck`, `POST /api/discovery/deck/dismiss`, `DELETE /api/discovery/deck/dismiss/:feedId` | Algorithmic discovery hub (daily pack story from selected-topic overlap, pick of day, pack summaries), deterministic per-user daily discovery deck (`includeNew`, `boostIndependent`, `topicsOnly`; excludes followed/muted/dismissed feeds; no `readerHtml`, no follower counts), and private undoable dismissals. |
 | `GET/DELETE /api/history` | Recent per-user viewing/opening history and clear (also resets seen-for-recommendations state). |
 | `GET /api/export` | Per-user JSON data export (taste, saved, highlights, reading history, imported feeds). |
 | `POST /api/opml/import` & `GET /api/opml/export` | Import/export OPML subscriptions and blogrolls. |
 | `GET /api/status` & `POST /api/sync/refresh` | Scoped sync state and manual refresh trigger. |
 | `GET /api/image` | SSRF-safe image proxy with magic-byte validation, bounded concurrency, and cache. |
-| `/api/auth/*`, `GET/POST/DELETE /api/users*` | Login/setup/logout/password rotation and admin account management; `/api/auth/status` reports `needsSetup` and `setupTokenRequired`. |
+| `/api/auth/*`, `GET/POST/DELETE /api/users*` | Login/setup/logout/password rotation, profile updates (`PATCH /api/auth/profile`), and admin account management; `/api/auth/status` reports `needsSetup` and `setupTokenRequired`. |
+
+SPA deep links `/articles/:id`, `/feeds/:id`, `/saved/*`, `/profile`, `/settings`, `/browse`, and `/u/:username` all serve `index.html`; new social/pack/discovery API routes inherit the session-cookie authentication and same-origin/JSON CSRF guards under `/api/*`.

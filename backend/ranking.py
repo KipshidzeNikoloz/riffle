@@ -75,6 +75,8 @@ def default_taste() -> dict[str, Any]:
         "readerPrefs": {
             "fontFamily": "serif",
             "fontSize": "md",
+            "showCardMeta": True,
+            "reduceMotion": False,
         },
         "selectedTopics": ["indie-tech", "urbanism", "personal-essays"],
         "topicWeights": {},
@@ -123,8 +125,16 @@ def _merge_taste(taste: dict[str, Any] | None) -> dict[str, Any]:
         merged["dials"]["explorationRatio"] = _clamp(
             _safe_float(merged["dials"].get("explorationRatio"), 0.25), 0.1, 0.5
         )
-    if not isinstance(merged.get("readerPrefs"), dict):
-        merged["readerPrefs"] = deepcopy(base["readerPrefs"])
+    base_prefs = base["readerPrefs"]
+    stored_prefs = merged.get("readerPrefs")
+    if not isinstance(stored_prefs, dict):
+        merged["readerPrefs"] = deepcopy(base_prefs)
+    else:
+        merged["readerPrefs"] = {**deepcopy(base_prefs), **stored_prefs}
+        if not isinstance(merged["readerPrefs"].get("showCardMeta"), bool):
+            merged["readerPrefs"]["showCardMeta"] = base_prefs["showCardMeta"]
+        if not isinstance(merged["readerPrefs"].get("reduceMotion"), bool):
+            merged["readerPrefs"]["reduceMotion"] = base_prefs["reduceMotion"]
     return merged
 
 

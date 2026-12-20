@@ -1,6 +1,6 @@
 # 04 — Discovery & Ranking Engine
 
-> **Implementation status:** This document describes both the shipped deterministic ranking model and planned extensions. Shipped today: the 114-feed curated catalog across 12 topics (not 250–350), local topic/blog weight updates, exploration dial, per-feed caps/cooldowns, blogroll boosts/labels from seeded blogrolls, evergreen time floor, and highlight-trailer previews. Planned/not yet implemented: 15–25 feeds per topic, automatic citation/blogroll crawling, weekly weight decay, NoveltyBonus/10-card chapter composer, frequency dampers beyond the simple >4/week score penalty, session breather cards, and local-model polish.
+> **Implementation status:** This document describes both the shipped deterministic ranking model and planned extensions. Shipped today: the 114-feed curated catalog across 12 topics (not 250–350), local topic/blog weight updates, exploration dial, per-feed caps/cooldowns, blogroll boosts/labels from seeded blogrolls, evergreen time floor, highlight-trailer previews, static curated packs (`backend/seed_packs.json`), an algorithmic daily hub story/pick-of-day, and a deterministic per-user daily discovery deck with private undoable dismissals (no admin/editorial curation). Planned/not yet implemented: 15–25 feeds per topic, automatic citation/blogroll crawling, weekly weight decay, NoveltyBonus/10-card chapter composer, frequency dampers beyond the simple >4/week score penalty, session breather cards, and local-model polish.
 
 ## Plain-Language Overview
 
@@ -94,6 +94,12 @@ Ranking alone creates boring streaks, so the current composer splits candidates 
 The 10-card chapter template, novelty bonus, stronger prolific damper, and gentle session-breather cards remain future design ideas.
 
 ---
+
+## Curated Packs, Algorithmic Hub & Daily Discovery Deck
+
+- **Curated packs** are static JSON categorizations of existing feeds (`backend/seed_packs.json`: `{id, title, description, topics, feedIds}`). Pack detail only exposes visible, non-removed feeds as safe blog summaries; following a pack atomically unions its feeds into `followedFeedIds`, removes them from `mutedFeedIds`, and OPML export stays portable. Missing or malformed pack files degrade to an empty pack list.
+- **Discovery hub** (`GET /api/discovery`): the daily story is generated algorithmically from a pack chosen deterministically by UTC date and the reader's `selectedTopics` overlap; its title/dek come from pack metadata plus the lead feed/article, never an admin editorial queue. Pick of day is scored from visible, non-followed, non-muted feeds.
+- **Daily discovery deck** (`GET /api/discovery/deck`): a deterministic per-user daily queue (max 12) excludes followed, muted, and privately dismissed feeds. Scores combine selected-topic overlap, feed quality, blogroll-neighbor signals from followed blogs, latest-article freshness, optional curated-feed boost (`boostIndependent`), and a stable hash of `(user_id, date, feed_id)` for daily ordering. `topicsOnly` filters to selected-topic overlap; `includeNew=0` excludes feeds with no stored articles. Items expose only safe blog summaries, a `reasonLabel`, and a lean `latestArticle` summary (never `readerHtml`, never follower counts). Dismissals are private per-user rows and undoable.
 
 ## The Secret Weapon: The Blogroll Discovery Graph
 

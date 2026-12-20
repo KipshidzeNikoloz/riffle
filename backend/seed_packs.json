@@ -1,0 +1,70 @@
+{
+  "packs": [
+    {
+      "id": "small-web-selfhost",
+      "title": "Small Web & Self-hosting",
+      "description": "Solar-powered servers, personal sites, and portable subscriptions. Notes from people who keep their own small, legible infrastructure\u2014and the open web that connects it.",
+      "topics": [
+        "indie-tech",
+        "systems",
+        "open-source"
+      ],
+      "feedIds": [
+        "low-tech-magazine",
+        "100-rabbits",
+        "manton-reece",
+        "drew-devault",
+        "xe-iaso",
+        "simon-willison",
+        "macwright",
+        "jim-nielsen",
+        "zach-leat",
+        "robin-rendle"
+      ]
+    },
+    {
+      "id": "quiet-cities-slow-travel",
+      "title": "Quiet Cities & Slow Travel",
+      "description": "Essays on transit rhythms, walkable streets, and the shape of everyday public space. Unhurried dispatches from cities that reward a second look and a slower pace.",
+      "topics": [
+        "urbanism",
+        "transit",
+        "architecture"
+      ],
+      "feedIds": [
+        "strong-towns",
+        "pedestrian-observations",
+        "human-transit",
+        "the-urbanist",
+        "streets-mn",
+        "seattle-transit-blog",
+        "denver-urbanism",
+        "urban-milwaukee",
+        "craig-mod",
+        "macwright"
+      ]
+    },
+    {
+      "id": "field-notes-odd-histories",
+      "title": "Field Notes & Odd Histories",
+      "description": "A quiet cabinet of curiosities for long walks and longer detours: forgotten fruit walls, dragonflies, archival plates, and the odd histories that rarely make the syllabus. Essays and field notes for reading slowly, with room to wander off the path.",
+      "topics": [
+        "books-lit",
+        "weird-history",
+        "science-nature"
+      ],
+      "feedIds": [
+        "low-tech-magazine",
+        "craig-mod",
+        "kottke",
+        "the-marginalian",
+        "public-domain-review",
+        "futility-closet",
+        "atlas-obscura",
+        "history-blog",
+        "messy-nessy-chic",
+        "aeon-essays"
+      ]
+    }
+  ]
+}
