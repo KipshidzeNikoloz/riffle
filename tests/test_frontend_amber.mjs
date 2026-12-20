@@ -129,7 +129,17 @@ for (const marker of [
   "data-action=\"finish-onboarding\" data-skip=\"true\"",
   "data-action=\"toggle-reduce-motion\"",
   "data-action=\"toggle-show-card-meta\"",
-  "data-action=\"toggle-large-reader-text\"",
+  "id=\"profile-save-btn\"",
+  "id=\"create-user-submit-btn\"",
+  "renderProfileFormHtml({ surface: 'profile' })",
+  "profile-show-following",
+  "Show followed blogs",
+  "aria-label=\"Back to stream\"",
+  "id=\"profile-share-url\"",
+  "data-action=\"copy-profile-share-url\"",
+  "Owner preview",
+  "Hub navigation",
+  "renderMobileBottomTabsHtml('saved')",
   "Shared shelf",
   "Continue & History"
 ]) {
@@ -236,5 +246,79 @@ const discoveryBlock = section(js, 'function filteredBrowseFeeds()', 'function c
 assert.ok(!/follower/i.test(discoveryBlock), 'discovery UI must not show follower counts');
 assert.ok(!discoveryBlock.includes('readerHtml'), 'discovery hub/pack/deck should not rely on readerHtml');
 assert.ok(sw.includes("CACHE_NAME = 'riffle-web-v10'"), 'service worker cache version should bump to v10');
+
+// Share profile one-click only shares the profile card; shelves/following stay private.
+const shareProfileFn = section(js, 'async function handleShareProfile()', 'async function openPublicSavedArticle');
+for (const marker of ['publicProfile: true', 'showSaved: false', 'showHighlights: false', 'showFollowing: false', 'profileShareUrl']) {
+  assert.ok(shareProfileFn.includes(marker), `handleShareProfile missing ${marker}`);
+}
+
+// Public shared snapshot opens via sanitized blocks fallback and rejects truly empty bodies.
+const publicSavedFn = section(js, 'async function openPublicSavedArticle', 'function renderPublicHighlightCardHtml');
+for (const marker of ['sharedBlocks.length === 0', 'localBlocks.length === 0', 'sharedBlocks.length > 0 ? sharedBlocks : localBlocks']) {
+  assert.ok(publicSavedFn.includes(marker), `openPublicSavedArticle missing ${marker}`);
+}
+
+// Reading size is a three-way segmented control backed by readerPrefs.fontSize.
+assert.ok(!js.includes('toggle-large-reader-text'), 'binary larger-text switch should be removed');
+const settingsReading = section(js, 'function renderSettingsReadingSectionHtml', 'function renderSettingsFeedsSectionHtml');
+for (const marker of ["['sm', 'Small']", "['md', 'Medium']", "['lg', 'Large']", 'data-action="set-reader-size"']) {
+  assert.ok(settingsReading.includes(marker), `reading settings missing ${marker}`);
+}
+
+// Public profile privacy UI: following toggle, retry offline, owner preview, no private View button.
+const profileHtml = section(js, 'function renderProfilePageHtml', 'function deriveReaderTopics');
+assert.ok(profileHtml.includes('user.publicProfile'), 'profile page should gate public actions on visibility');
+assert.ok(profileHtml.includes('data-action="view-public-profile"'), 'public profile link should remain for public profiles');
+const publicProfileHtml = section(js, 'function renderPublicProfileBodyHtml', 'function renderPublicProfilePageHtml');
+for (const marker of ['followingVisible', 'availableTabs', 'Owner preview', 'profile.isSelf']) {
+  assert.ok(publicProfileHtml.includes(marker), `public profile body missing ${marker}`);
+}
+assert.ok(js.includes('publicProfileErrorStatus !== 404'), 'retry should show for offline/status 0 errors');
+assert.ok(!js.includes('publicProfileErrorStatus && publicProfileErrorStatus !== 404'));
+
+// Form stability: dirty fields restored and profile edit skips full shelf re-renders.
+for (const marker of ['captureDirtySheetFields', 'restoreDirtySheetFields', 'isProfileFormEditing', 'renderSheetForShelfRefresh', 'patchProfileResultsAndCounts']) {
+  assert.ok(js.includes(marker), `form stability helper missing ${marker}`);
+}
+
+// Skip link targets active modal surfaces and reader submodal history restores canonical URL.
+assert.ok(js.includes('skipLinkTargetElement'), 'skip link should resolve active dialog target');
+assert.ok(js.includes("canonicalUrlForHistoryLayer(remainingLayer)"), 'submodal history should use canonical URL');
+const canonicalFn = section(js, 'function canonicalUrlForHistoryLayer', 'function pushOrReplaceUiLayer');
+assert.ok(canonicalFn.includes('/articles/${encodeURIComponent(readerState.articleId)}'));
+
+// Deep links restore after onboarding and don't wait for deck load.
+assert.ok(js.includes('await Promise.all([installRouteRestoreAfterBoot(), loadActiveDeck()])'));
+assert.ok(section(js, "case 'finish-onboarding':", "case 'finish-following-setup':").includes('installRouteRestoreAfterBoot()'));
+assert.ok(section(js, "sheetMount.addEventListener('change'", "sheetMount.addEventListener('submit'").includes('refreshBackfillRuns([feedId])'));
+
+// requestJson dispatches unauthorized for authenticated auth endpoints only.
+const events = [];
+globalThis.CustomEvent = globalThis.CustomEvent || class { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } };
+globalThis.window = { dispatchEvent(ev) { events.push(ev.type); return true; } };
+globalThis.fetch = async () => ({
+  ok: false,
+  status: 401,
+  async json() { return { error: 'nope' }; },
+  async text() { return JSON.stringify({ error: 'nope' }); }
+});
+const apiModule = await import('../web/src/engine/api.js');
+for (const call of [
+  () => apiModule.updateProfile({ bio: 'x' }),
+  () => apiModule.changePassword({ currentPassword: 'old', newPassword: 'newpassword' })
+]) {
+  await assert.rejects(call(), (err) => err.status === 401);
+}
+assert.equal(events.filter((e) => e === 'riffle:unauthorized').length, 2, 'profile/password 401 should dispatch unauthorized');
+for (const call of [
+  () => apiModule.loginAccount({ username: 'u', password: 'p' }),
+  () => apiModule.setupAccount({ username: 'u', password: 'password1' }),
+  () => apiModule.getAuthStatus(),
+  () => apiModule.logoutAccount()
+]) {
+  await assert.rejects(call(), (err) => err.status === 401);
+}
+assert.equal(events.filter((e) => e === 'riffle:unauthorized').length, 2, 'public auth endpoints must not dispatch unauthorized');
 
 console.log('frontend amber foundation tests passed');

@@ -87,6 +87,18 @@ function leanDeckPayload(data) {
   return copy;
 }
 
+const PUBLIC_AUTH_ENDPOINTS = new Set([
+  '/api/auth/login',
+  '/api/auth/setup',
+  '/api/auth/status',
+  '/api/auth/logout'
+]);
+
+function isPublicAuthEndpoint(url) {
+  const path = String(url || '').split('?')[0];
+  return PUBLIC_AUTH_ENDPOINTS.has(path);
+}
+
 async function requestJson(url, options = {}) {
   const providedHeaders = options.headers || {};
   const hasContentType = Object.keys(providedHeaders).some(
@@ -113,7 +125,7 @@ async function requestJson(url, options = {}) {
     } catch {
       err.payload = null;
     }
-    if (res.status === 401 && !url.startsWith('/api/auth/') && typeof window !== 'undefined') {
+    if (res.status === 401 && !isPublicAuthEndpoint(url) && typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('riffle:unauthorized'));
     }
     throw err;

@@ -6396,6 +6396,62 @@ html[data-reduce-motion="true"] *::after {
   color: var(--ink-secondary);
 }
 
+.profile-kicker-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.profile-owner-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 24px;
+  padding: 2px 9px;
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--accent);
+  background: var(--accent-soft);
+  color: var(--accent-strong);
+  font-family: var(--font-sans);
+  font-size: 0.66rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.profile-share-fallback {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 14px;
+  border: 1px solid var(--border-subtle);
+  background: var(--glass-bg-soft);
+  min-width: 0;
+}
+
+.profile-share-fallback .auth-field {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+
+.profile-share-fallback input {
+  width: 100%;
+  min-height: var(--size-touch);
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-subtle);
+  background: var(--glass-bg-strong);
+  color: var(--ink-primary);
+  font-family: var(--font-sans);
+  font-size: 0.82rem;
+}
+
+.profile-share-fallback .btn-secondary {
+  min-height: var(--size-touch);
+}
+
 .profile-stats {
   display: flex;
   flex-wrap: wrap;
