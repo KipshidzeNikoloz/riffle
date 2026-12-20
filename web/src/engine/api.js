@@ -278,6 +278,52 @@ export async function listReaders() {
   return requestJson('/api/readers');
 }
 
+export async function getPacks() {
+  return requestJson('/api/packs');
+}
+
+export async function getPack(packId) {
+  if (!packId) return null;
+  return requestJson(`/api/packs/${encodeURIComponent(packId)}`);
+}
+
+export async function followPack(packId) {
+  return requestJson(`/api/packs/${encodeURIComponent(packId)}/follow`, {
+    method: 'POST',
+    body: JSON.stringify({})
+  });
+}
+
+export async function getDiscovery() {
+  return requestJson('/api/discovery');
+}
+
+export async function getDiscoveryDeck({
+  includeNew = true,
+  boostIndependent = true,
+  topicsOnly = false
+} = {}) {
+  const params = new URLSearchParams();
+  params.set('includeNew', includeNew ? '1' : '0');
+  params.set('boostIndependent', boostIndependent ? '1' : '0');
+  params.set('topicsOnly', topicsOnly ? '1' : '0');
+  return requestJson(`/api/discovery/deck?${params.toString()}`);
+}
+
+export async function dismissDiscoveryFeed(feedId) {
+  return requestJson('/api/discovery/deck/dismiss', {
+    method: 'POST',
+    body: JSON.stringify({ feedId })
+  });
+}
+
+export async function undismissDiscoveryFeed(feedId) {
+  return requestJson(`/api/discovery/deck/dismiss/${encodeURIComponent(feedId)}`, {
+    method: 'DELETE',
+    body: JSON.stringify({})
+  });
+}
+
 export async function listUsers() {
   return requestJson('/api/users');
 }

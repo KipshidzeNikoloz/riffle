@@ -40,8 +40,16 @@ import {
   getReaderProfile,
   followReader,
   unfollowReader,
+  listReaders,
   listUsers,
   deleteUser,
+  getPacks,
+  getPack,
+  followPack,
+  getDiscovery,
+  getDiscoveryDeck,
+  dismissDiscoveryFeed,
+  undismissDiscoveryFeed,
   startBackfill,
   listBackfillRuns,
   clearSessionLocalState
@@ -265,6 +273,40 @@ let creatorProfileError = '';
 let creatorArchiveLoading = false;
 let creatorArchiveError = '';
 let creatorProfileToken = 0;
+let creatorTab = 'latest';
+let moreBlogId = null;
+let moreBlogProfile = null;
+let moreBlogArticles = [];
+let moreBlogRelated = [];
+let moreBlogLoading = false;
+let moreBlogError = '';
+let moreBlogToken = 0;
+let discoveryData = null;
+let discoveryLoading = false;
+let discoveryError = '';
+let discoveryToken = 0;
+let hubReaders = [];
+let hubReadersLoaded = false;
+let hubReadersLoading = false;
+let hubReadersError = '';
+let hubReadersToken = 0;
+let packId = null;
+let packData = null;
+let packLoading = false;
+let packError = '';
+let packErrorStatus = 0;
+let packFollowBusy = false;
+let packToken = 0;
+let discoveryDeckOpen = false;
+let discoveryDeckItems = [];
+let discoveryDeckIndex = 0;
+let discoveryDeckDate = '';
+let discoveryDeckLoading = false;
+let discoveryDeckError = '';
+let discoveryDeckBusy = false;
+let discoveryDeckToken = 0;
+const DISCOVERY_DECK_CONTROLS_KEY = 'riffle_discovery_deck_controls_v1';
+let discoveryDeckControls = loadDiscoveryDeckControls();
 let blogDeckCursor = null;
 let blogDeckLoadingMore = false;
 let tuneFeeds = [];
@@ -1021,8 +1063,32 @@ function isModalOpen() {
       moreSheetArticleId ||
       searchOpen ||
       browseOpen ||
+      packId ||
+      discoveryDeckOpen ||
+      moreBlogId ||
       accountOpen
   );
+}
+
+function loadDiscoveryDeckControls() {
+  try {
+    const raw = localStorage.getItem(DISCOVERY_DECK_CONTROLS_KEY);
+    const parsed = raw ? JSON.parse(raw) : null;
+    if (parsed && typeof parsed === 'object') {
+      return {
+        includeNew: parsed.includeNew !== false,
+        boostIndependent: parsed.boostIndependent !== false,
+        topicsOnly: Boolean(parsed.topicsOnly)
+      };
+    }
+  } catch {}
+  return { includeNew: true, boostIndependent: true, topicsOnly: false };
+}
+
+function saveDiscoveryDeckControls() {
+  try {
+    localStorage.setItem(DISCOVERY_DECK_CONTROLS_KEY, JSON.stringify(discoveryDeckControls));
+  } catch {}
 }
 
 function pauseDwell() {
@@ -1086,11 +1152,15 @@ const OVERLAY_HISTORY_LAYERS = new Set([
   'profile',
   'public-profile',
   'more',
+  'more-blog',
   'search',
   'creator',
   'browse',
+  'pack',
+  'deck',
   'account'
 ]);
+const DISCOVERY_HISTORY_LAYERS = new Set(['browse', 'pack', 'deck']);
 
 function describeFocusContainer(el) {
   for (const selector of FOCUS_CONTAINER_SELECTORS) {
@@ -1166,11 +1236,14 @@ function restoreFocusDescriptor(desc) {
 function layerForOpenModal() {
   if (searchOpen) return 'search';
   if (moreSheetArticleId) return 'more';
+  if (moreBlogId) return 'more-blog';
   if (savedShelfOpen) return 'saved';
   if (tuneDrawerOpen) return 'tune';
   if (settingsOpen) return 'settings';
   if (profileOpen) return 'profile';
   if (publicProfileUsername) return 'public-profile';
+  if (packId) return 'pack';
+  if (discoveryDeckOpen) return 'deck';
   if (browseOpen) return 'browse';
   if (accountOpen) return 'account';
   if (creatorFeedId) return 'creator';
@@ -1183,22 +1256,42 @@ function currentHistoryLayer() {
   return st && typeof st.riffleLayer === 'string' ? st.riffleLayer : 'base';
 }
 
-function pushOrReplaceUiLayer(layer, url = null, { replace = false } = {}) {
+function pushOrReplaceUiLayer(layer, url = null, { replace = false, from = null } = {}) {
   try {
     const cur = currentHistoryLayer();
-    const payload = { riffleLayer: layer };
     const nextUrl = url || '';
+    const targetUrl = nextUrl || location.href;
     if (replace) {
-      history.replaceState(payload, '', nextUrl || location.href);
+      const payload = { riffleLayer: layer, ...(from ? { riffleFrom: from } : {}) };
+      history.replaceState(payload, '', targetUrl);
       return;
     }
+    if (DISCOVERY_HISTORY_LAYERS.has(layer)) {
+      if (cur === layer) {
+        const payload = { riffleLayer: layer, ...(from ? { riffleFrom: from } : {}) };
+        history.replaceState(payload, '', targetUrl);
+      } else {
+        const payload = { riffleLayer: layer, ...(from ? { riffleFrom: from } : {}) };
+        history.pushState(payload, '', targetUrl);
+      }
+      return;
+    }
+    const payload = { riffleLayer: layer };
     if (OVERLAY_HISTORY_LAYERS.has(layer)) {
-      if (OVERLAY_HISTORY_LAYERS.has(cur)) history.replaceState(payload, '', nextUrl);
-      else if (cur === layer) history.replaceState(payload, '', nextUrl);
-      else history.pushState(payload, '', nextUrl);
+      if (DISCOVERY_HISTORY_LAYERS.has(cur)) {
+        payload.riffleUnder = cur;
+        history.pushState(payload, '', targetUrl);
+      } else if (OVERLAY_HISTORY_LAYERS.has(cur)) {
+        if (history.state?.riffleUnder) payload.riffleUnder = history.state.riffleUnder;
+        history.replaceState(payload, '', targetUrl);
+      } else if (cur === layer) {
+        history.replaceState(payload, '', targetUrl);
+      } else {
+        history.pushState(payload, '', targetUrl);
+      }
     } else if (layer === 'blog') {
-      if (OVERLAY_HISTORY_LAYERS.has(cur)) history.replaceState(payload, '', nextUrl);
-      else history.pushState(payload, '', nextUrl);
+      if (OVERLAY_HISTORY_LAYERS.has(cur)) history.replaceState(payload, '', targetUrl);
+      else history.pushState(payload, '', targetUrl);
     }
   } catch {}
 }
@@ -1213,11 +1306,19 @@ function updateLayerUrl(url) {
 
 function syncDocumentTitle() {
   let title = 'Riffle';
-  if (creatorFeedId) {
+  if (moreBlogId) {
+    title = `${blogById.get(moreBlogId)?.title || 'Blog'} · More from blog · Riffle`;
+  } else if (creatorFeedId) {
     title = creatorProfile?.title ? `${creatorProfile.title} · Riffle` : 'Creator · Riffle';
   } else if (readerState) {
     const article = articleById.get(readerState.articleId);
     title = article?.title ? `${article.title} · Riffle` : 'Reader · Riffle';
+  } else if (packId) {
+    title = `${packData?.pack?.title || 'Pack'} · Discover · Riffle`;
+  } else if (discoveryDeckOpen) {
+    title = 'Discovery Deck · Riffle';
+  } else if (browseOpen) {
+    title = 'Discover · Riffle';
   } else if (settingsOpen) {
     title = 'Settings · Riffle';
   } else if (profileOpen) {
@@ -1238,6 +1339,14 @@ function syncDocumentTitle() {
 function popOverlayHistoryLayer() {
   if (suppressHistoryBackOnClose || ignoreNextHistoryPopstate) return;
   if (!OVERLAY_HISTORY_LAYERS.has(currentHistoryLayer())) return;
+  const under = history.state && typeof history.state === 'object' ? history.state.riffleUnder : null;
+  if (DISCOVERY_HISTORY_LAYERS.has(under)) {
+    // Let popstate restore the discovery route underneath instead of swallowing it.
+    try {
+      history.back();
+    } catch {}
+    return;
+  }
   ignoreNextHistoryPopstate = true;
   try {
     history.back();
@@ -2075,6 +2184,9 @@ async function enterBlogStream(blogId, { avoidArticleId = null, replaceHistory =
     moreSheetArticleId ||
     searchOpen ||
     browseOpen ||
+    packId ||
+    discoveryDeckOpen ||
+    moreBlogId ||
     accountOpen
   ) {
     if (readerState) closeReaderState();
@@ -2085,7 +2197,8 @@ async function enterBlogStream(blogId, { avoidArticleId = null, replaceHistory =
     if (publicProfileUsername) closePublicProfileState();
     moreSheetArticleId = null;
     searchOpen = false;
-    browseOpen = false;
+    if (browseOpen || packId || discoveryDeckOpen) clearDiscoveryPageState();
+    if (moreBlogId) clearMoreBlogState();
     accountOpen = false;
     renderSheet();
     syncBackgroundInert();
@@ -2457,8 +2570,15 @@ function closeActiveModal() {
     if (moreBtn instanceof HTMLElement) moreBtn.focus({ preventScroll: true });
     return;
   }
+  if (packId || discoveryDeckOpen) {
+    leaveDiscoverySubroute();
+    return;
+  }
   if (moreSheetArticleId) {
     moreSheetArticleId = null;
+    renderSheet();
+  } else if (moreBlogId) {
+    clearMoreBlogState();
     renderSheet();
   } else if (creatorFeedId) {
     clearCreatorProfileState();
@@ -3005,7 +3125,8 @@ function openTuneDrawer() {
   if (readerState) closeReaderState();
   if (savedShelfOpen) savedShelfOpen = false;
   if (accountOpen) accountOpen = false;
-  if (browseOpen) browseOpen = false;
+  if (browseOpen || packId || discoveryDeckOpen) clearDiscoveryPageState();
+  if (moreBlogId) clearMoreBlogState();
   if (searchOpen) searchOpen = false;
   if (creatorFeedId) clearCreatorProfileState();
   if (profileOpen) closeProfileState();
@@ -3029,10 +3150,99 @@ function clearCreatorProfileState() {
   creatorProfileError = '';
   creatorArchiveLoading = false;
   creatorArchiveError = '';
+  creatorTab = 'latest';
   creatorProfileToken += 1;
 }
 
-async function openCreatorProfile(feedId, { replaceHistory = false } = {}) {
+function clearMoreBlogState() {
+  moreBlogId = null;
+  moreBlogProfile = null;
+  moreBlogArticles = [];
+  moreBlogRelated = [];
+  moreBlogLoading = false;
+  moreBlogError = '';
+  moreBlogToken += 1;
+}
+
+function clearPackState() {
+  packId = null;
+  packData = null;
+  packLoading = false;
+  packError = '';
+  packErrorStatus = 0;
+  packFollowBusy = false;
+  packToken += 1;
+}
+
+function clearDiscoveryDeckState() {
+  discoveryDeckOpen = false;
+  discoveryDeckItems = [];
+  discoveryDeckIndex = 0;
+  discoveryDeckDate = '';
+  discoveryDeckLoading = false;
+  discoveryDeckError = '';
+  discoveryDeckBusy = false;
+  discoveryDeckToken += 1;
+}
+
+function clearDiscoveryPageState() {
+  browseOpen = false;
+  if (packId) clearPackState();
+  if (discoveryDeckOpen) clearDiscoveryDeckState();
+}
+
+function closeExistingSurfacesForDiscovery() {
+  if (readerState) closeReaderState();
+  if (savedShelfOpen) savedShelfOpen = false;
+  if (accountOpen) accountOpen = false;
+  if (searchOpen) {
+    searchOpen = false;
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+    searchRequestToken += 1;
+    searchLoading = false;
+    searchLoadingMore = false;
+    searchBlogsLoadingMore = false;
+  }
+  if (creatorFeedId) clearCreatorProfileState();
+  if (moreSheetArticleId) moreSheetArticleId = null;
+  if (moreBlogId) clearMoreBlogState();
+  if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
+  if (profileOpen) closeProfileState();
+  if (publicProfileUsername) closePublicProfileState();
+}
+
+function leaveDiscoverySubroute() {
+  const canGoBack = Boolean(history.state && history.state.riffleFrom === 'browse');
+  clearDiscoveryPageState();
+  renderSheet();
+  syncBackgroundInert();
+  restoreFocusAfterModal();
+  if (canGoBack) {
+    try {
+      history.back();
+      return;
+    } catch {}
+  }
+  openBrowseHub({ replaceHistory: true });
+}
+
+function applyServerTaste(taste) {
+  if (!taste || typeof taste !== 'object') return;
+  state = normalizeTaste({
+    ...state,
+    ...taste,
+    readerPrefs: { ...state.readerPrefs, ...(taste.readerPrefs || {}) },
+    dials: { ...state.dials, ...(taste.dials || {}) }
+  });
+  saveLocalTaste(state);
+  applyThemeAndReaderVars();
+}
+
+async function openCreatorProfile(
+  feedId,
+  { replaceHistory = false, initialTab = null } = {}
+) {
   if (!feedId) return;
   if (!creatorFeedId) captureFocusForModal();
   if (readerState) closeReaderState();
@@ -3046,8 +3256,9 @@ async function openCreatorProfile(feedId, { replaceHistory = false } = {}) {
     searchBlogsLoadingMore = false;
   }
   if (moreSheetArticleId) moreSheetArticleId = null;
+  if (moreBlogId) clearMoreBlogState();
   if (savedShelfOpen) savedShelfOpen = false;
-  if (browseOpen) browseOpen = false;
+  if (browseOpen || packId || discoveryDeckOpen) clearDiscoveryPageState();
   if (accountOpen) accountOpen = false;
   if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
   if (profileOpen) closeProfileState();
@@ -3063,6 +3274,9 @@ async function openCreatorProfile(feedId, { replaceHistory = false } = {}) {
   creatorProfileError = '';
   creatorArchiveLoading = false;
   creatorArchiveError = '';
+  creatorTab = ['latest', 'archive', 'about', 'related'].includes(initialTab)
+    ? initialTab
+    : 'latest';
   const token = ++creatorProfileToken;
   renderSheet();
   syncBackgroundInert();
@@ -3197,6 +3411,283 @@ function patchCreatorArchiveUi() {
   }
 }
 
+function creatorTopicLabels(profile) {
+  return (profile?.topics || [])
+    .map((id) => topicLabelById(id) || id)
+    .filter(Boolean);
+}
+
+function renderCreatorLinkedCardsHtml() {
+  if (creatorRelatedBlogs.length === 0) {
+    return `<p class="saved-empty">No linked blogs recorded for this blog yet.</p>`;
+  }
+  return `<div class="creator-related-list">
+    ${creatorRelatedBlogs
+      .map((peer) => {
+        const peerFollowing = state.followedFeedIds.includes(peer.id);
+        const peerAccent = safeAccentHex(
+          state.theme === 'dark' ? peer.accentDark : peer.accentLight
+        );
+        return `
+          <div class="creator-related-card">
+            <div class="creator-related-top">
+              <span class="blog-dot" style="background: ${peerAccent};" aria-hidden="true">${esc(
+                (peer.title || '?').trim()[0] || '?'
+              )}</span>
+              <div class="creator-related-text">
+                <div class="discovery-item-title" dir="auto">${esc(peer.title || 'Untitled Blog')}</div>
+                <div class="discovery-item-domain">${esc(peer.domain || '')}</div>
+              </div>
+            </div>
+            ${peer.bio ? `<p class="discovery-item-bio">${esc(peer.bio)}</p>` : ''}
+            <div class="creator-related-actions">
+              <button
+                type="button"
+                class="btn-secondary ${peerFollowing ? 'is-following' : ''}"
+                data-action="follow-blog"
+                data-blog-id="${esc(peer.id)}"
+                aria-pressed="${peerFollowing ? 'true' : 'false'}"
+              >
+                ${icon(peerFollowing ? 'following' : 'follow', { size: 14 })}
+                <span>${peerFollowing ? 'Following' : 'Follow'}</span>
+              </button>
+              <button
+                type="button"
+                class="btn-secondary"
+                data-action="open-creator-profile"
+                data-blog-id="${esc(peer.id)}"
+              >
+                View profile
+              </button>
+            </div>
+          </div>
+        `;
+      })
+      .join('')}
+  </div>`;
+}
+
+function renderCreatorLatestTabHtml(profile) {
+  const lead = creatorArchive[0] || null;
+  if (creatorArchiveLoading && !lead) {
+    return `<p class="saved-empty" role="status">Loading posts…</p>`;
+  }
+  if (creatorArchiveError && !lead) {
+    return `<div class="creator-empty-block">
+      <p class="saved-empty" role="alert">${esc(creatorArchiveError)}</p>
+      <button type="button" class="btn-secondary" data-action="retry-creator-profile">Try again</button>
+    </div>`;
+  }
+  if (!lead) {
+    return `<div class="creator-empty-block">
+      <p class="saved-empty">No posts indexed from this blog yet.</p>
+      ${
+        safeHttpUrl(profile.siteUrl)
+          ? `<a class="btn-secondary" href="${esc(safeHttpUrl(profile.siteUrl))}" target="_blank" rel="noopener noreferrer">Visit site ${icon('external', { size: 14 })}</a>`
+          : ''
+      }
+    </div>`;
+  }
+  const leadMins = Number(lead.estimatedReadMinutes) || 1;
+  const coverUrl = lead.heroImage
+    ? proxiedMediaUrl(lead.heroImage.proxiedUrl || lead.heroImage.url)
+    : '';
+  const rest = creatorArchive.slice(1, 7);
+  const relatedChips = creatorRelatedBlogs.slice(0, 4);
+  return `
+    <section class="creator-featured-card" aria-label="Latest post">
+      ${
+        coverUrl
+          ? `<div class="creator-featured-cover"><img class="creator-featured-cover-img" src="${esc(coverUrl)}" alt="" loading="lazy" decoding="async" /></div>`
+          : ''
+      }
+      <div class="creator-featured-body">
+        <span class="creator-section-title">Latest post</span>
+        <h3 class="creator-featured-title" dir="auto">${esc(lead.title || 'Untitled')}</h3>
+        ${
+          lead.hookExcerpt
+            ? `<p class="creator-featured-excerpt">${esc(trimHeroExcerpt(lead.hookExcerpt, 220))}</p>`
+            : ''
+        }
+        <span class="creator-featured-meta">${esc(formatAge(lead.publishedAt))} · ${leadMins} min read</span>
+        <div class="creator-featured-actions">
+          <button
+            type="button"
+            class="btn-primary"
+            data-action="read-creator-latest"
+            data-article-id="${esc(lead.id)}"
+          >
+            ${icon('arrowRight', { size: 15 })}
+            <span>Read latest</span>
+          </button>
+          <button
+            type="button"
+            class="btn-secondary"
+            data-action="set-creator-tab"
+            data-value="archive"
+          >
+            Browse all posts
+          </button>
+        </div>
+      </div>
+    </section>
+    ${
+      rest.length
+        ? `<section class="creator-recent" aria-label="Recent posts">
+            <div class="creator-section-head">
+              <h3 class="creator-section-title">Recent posts</h3>
+              <span class="creator-archive-count">${creatorArchive.length} loaded</span>
+            </div>
+            <div class="creator-archive-list">
+              ${rest
+                .map((article) => {
+                  const mins = Number(article.estimatedReadMinutes) || 1;
+                  return `
+                    <button
+                      type="button"
+                      class="creator-archive-item"
+                      data-action="open-creator-article"
+                      data-article-id="${esc(article.id)}"
+                    >
+                      <span class="creator-archive-title" dir="auto">${esc(article.title || 'Untitled')}</span>
+                      <span class="creator-archive-meta">${esc(formatAge(article.publishedAt))} · ${mins} min read</span>
+                    </button>`;
+                })
+                .join('')}
+            </div>
+          </section>`
+        : ''
+    }
+    ${
+      relatedChips.length
+        ? `<section class="creator-linked-compact" aria-label="Linked by this blog">
+            <div class="creator-section-head">
+              <h3 class="creator-section-title">Linked by this blog</h3>
+              <button type="button" class="btn-link" data-action="set-creator-tab" data-value="related">See all</button>
+            </div>
+            <div class="creator-linked-chips">
+              ${relatedChips
+                .map(
+                  (peer) => `<button
+                    type="button"
+                    class="creator-linked-chip"
+                    data-action="open-creator-profile"
+                    data-blog-id="${esc(peer.id)}"
+                  >${esc(peer.title || 'Untitled Blog')}</button>`
+                )
+                .join('')}
+            </div>
+          </section>`
+        : ''
+    }
+  `;
+}
+
+function renderCreatorArchiveTabHtml() {
+  return `<section class="creator-archive" aria-label="Archive">
+    <div class="creator-section-head">
+      <h3 class="creator-section-title">All posts</h3>
+      <span class="creator-archive-count">${
+        creatorArchive.length
+          ? `${creatorArchive.length} ${creatorArchive.length === 1 ? 'post' : 'posts'} loaded`
+          : ''
+      }</span>
+    </div>
+    <div id="creator-archive-list">${renderCreatorArchiveItemsHtml()}</div>
+    <div id="creator-archive-more">${renderCreatorArchiveMoreHtml()}</div>
+  </section>`;
+}
+
+function renderCreatorAboutTabHtml(profile) {
+  const isFollowing = state.followedFeedIds.includes(profile.id);
+  const isMuted = state.mutedFeedIds.includes(profile.id);
+  const topicLabels = creatorTopicLabels(profile);
+  const siteUrl = safeHttpUrl(profile.siteUrl);
+  const loadedCount = creatorArchive.length;
+  const postCountLabel =
+    loadedCount === 0
+      ? 'No indexed posts yet'
+      : creatorArchiveCursor
+      ? `${loadedCount}+ posts indexed`
+      : `${loadedCount} ${loadedCount === 1 ? 'post' : 'posts'} indexed`;
+  const updatedLabel = profile.lastFetchedAt
+    ? formatRelativeTime(profile.lastFetchedAt)
+    : 'Not synced yet';
+  return `
+    <section class="creator-about-card" aria-label="About this blog">
+      <span class="creator-section-title">About this blog</span>
+      <p class="creator-bio">${
+        profile.bio ? esc(profile.bio) : 'No bio has been added for this blog yet.'
+      }</p>
+      <dl class="creator-about-facts">
+        <div><dt>Domain</dt><dd>${esc(profile.domain || '—')}</dd></div>
+        ${profile.author ? `<div><dt>Author</dt><dd>${esc(profile.author)}</dd></div>` : ''}
+        <div><dt>Updated</dt><dd>${esc(updatedLabel)}</dd></div>
+        <div><dt>Posts</dt><dd>${esc(postCountLabel)}</dd></div>
+      </dl>
+      ${
+        topicLabels.length
+          ? `<div class="creator-topics" aria-label="Topics">${topicLabels
+              .map((label) => `<span class="creator-topic">${esc(label)}</span>`)
+              .join('')}</div>`
+          : ''
+      }
+      ${
+        siteUrl
+          ? `<a class="creator-about-site" href="${esc(siteUrl)}" target="_blank" rel="noopener noreferrer" data-action="creator-visit-site">Visit ${esc(profile.domain || 'site')} ${icon('external', { size: 13 })}</a>`
+          : ''
+      }
+    </section>
+    <section class="creator-relationship-card" aria-label="Reading relationship">
+      <span class="creator-section-title">Reading relationship</span>
+      <p class="creator-about-note">${
+        isFollowing
+          ? `You follow this blog. New posts can appear in Following and in your ranked stream.`
+          : `You are not following this blog yet. Follow it to keep up with new posts from this blog.`
+      }${isMuted ? ' This blog is muted, so its posts stay out of your stream until you unmute it.' : ''}</p>
+      <div class="creator-related-actions">
+        <button
+          type="button"
+          class="btn-primary ${isFollowing ? 'is-following' : ''}"
+          data-action="follow-blog"
+          data-blog-id="${esc(profile.id)}"
+          aria-pressed="${isFollowing ? 'true' : 'false'}"
+        >
+          ${icon(isFollowing ? 'following' : 'follow', { size: 15 })}
+          <span>${isFollowing ? 'Following' : 'Follow'}</span>
+        </button>
+        <button
+          type="button"
+          class="btn-secondary ${isMuted ? 'is-muted' : ''}"
+          data-action="mute-blog"
+          data-blog-id="${esc(profile.id)}"
+          aria-pressed="${isMuted ? 'true' : 'false'}"
+        >
+          ${icon('mute', { size: 15 })}
+          <span>${isMuted ? 'Unmute' : 'Mute'}</span>
+        </button>
+      </div>
+    </section>`;
+}
+
+function renderCreatorRelatedTabHtml() {
+  return `<section class="creator-related" aria-label="Linked by this blog">
+    <div class="creator-section-head">
+      <h3 class="creator-section-title">Linked by this blog</h3>
+      <span class="creator-archive-count">${creatorRelatedBlogs.length || ''}</span>
+    </div>
+    <p class="creator-about-note">From this blog’s saved blogroll links.</p>
+    ${renderCreatorLinkedCardsHtml()}
+  </section>`;
+}
+
+function renderCreatorTabPanelHtml(profile) {
+  if (creatorTab === 'archive') return renderCreatorArchiveTabHtml();
+  if (creatorTab === 'about') return renderCreatorAboutTabHtml(profile);
+  if (creatorTab === 'related') return renderCreatorRelatedTabHtml();
+  return renderCreatorLatestTabHtml(profile);
+}
+
 function renderCreatorProfileSheetHtml() {
   const profile = creatorProfile;
   if (!profile) {
@@ -3206,7 +3697,7 @@ function renderCreatorProfileSheetHtml() {
           <header class="sheet-header">
             <div class="creator-profile-heading">
               <span class="creator-profile-eyebrow">Blog profile</span>
-              <h2 id="creator-profile-title" class="sheet-title">Loading…</h2>
+              <h2 id="creator-profile-title" class="sheet-title">${creatorProfileError ? 'Blog profile' : 'Loading…'}</h2>
             </div>
             <button type="button" class="sheet-close-btn" data-action="close-creator" aria-label="Close blog profile">
               ${icon('close', { size: 18 })}
@@ -3216,6 +3707,11 @@ function renderCreatorProfileSheetHtml() {
             <p class="saved-empty" role="${creatorProfileError ? 'alert' : 'status'}">${esc(
               creatorProfileError || 'Loading blog profile…'
             )}</p>
+            ${
+              creatorProfileError
+                ? `<div><button type="button" class="btn-secondary" data-action="retry-creator-profile">Try again</button></div>`
+                : ''
+            }
           </div>
         </section>
       </div>
@@ -3226,63 +3722,15 @@ function renderCreatorProfileSheetHtml() {
   const siteUrl = safeHttpUrl(profile.siteUrl);
   const isFollowing = state.followedFeedIds.includes(profile.id);
   const isMuted = state.mutedFeedIds.includes(profile.id);
-  const topicLabels = (profile.topics || [])
-    .map((id) => (topics || []).find((t) => t.id === id)?.label || id)
-    .filter(Boolean);
-  const relatedHtml =
-    creatorRelatedBlogs.length > 0
-      ? `
-        <section class="creator-related" aria-label="Related blogs">
-          <h3 class="creator-section-title">Related blogs</h3>
-          <div class="creator-related-list">
-            ${creatorRelatedBlogs
-              .map((peer) => {
-                const peerFollowing = state.followedFeedIds.includes(peer.id);
-                const peerAccent = safeAccentHex(
-                  state.theme === 'dark' ? peer.accentDark : peer.accentLight
-                );
-                return `
-                  <div class="creator-related-card">
-                    <div class="creator-related-top">
-                      <span class="blog-dot" style="background: ${peerAccent};" aria-hidden="true">${esc(
-                        (peer.title || '?').trim()[0] || '?'
-                      )}</span>
-                      <div class="creator-related-text">
-                        <div class="discovery-item-title">${esc(peer.title)}</div>
-                        <div class="discovery-item-domain">${esc(peer.domain || '')}</div>
-                      </div>
-                    </div>
-                    ${peer.bio ? `<p class="discovery-item-bio">${esc(peer.bio)}</p>` : ''}
-                    <div class="creator-related-actions">
-                      <button
-                        type="button"
-                        class="btn-secondary ${peerFollowing ? 'is-following' : ''}"
-                        data-action="follow-blog"
-                        data-blog-id="${esc(peer.id)}"
-                        aria-pressed="${peerFollowing ? 'true' : 'false'}"
-                      >
-                        ${icon(peerFollowing ? 'following' : 'follow', { size: 14 })}
-                        <span>${peerFollowing ? 'Following' : 'Follow'}</span>
-                      </button>
-                      <button
-                        type="button"
-                        class="btn-secondary"
-                        data-action="open-creator-profile"
-                        data-blog-id="${esc(peer.id)}"
-                      >
-                        View profile
-                      </button>
-                    </div>
-                  </div>
-                `;
-              })
-              .join('')}
-          </div>
-        </section>
-      `
-      : '';
+  const topicLabels = creatorTopicLabels(profile);
+  const tabs = [
+    ['latest', 'Latest'],
+    ['archive', 'Archive'],
+    ['about', 'About'],
+    ['related', 'Related']
+  ];
   return `
-    <div class="sheet-backdrop" data-action="close-backdrop">
+    <div class="sheet-backdrop is-creator-profile" data-action="close-backdrop">
       <section class="sheet-panel creator-profile-panel" role="dialog" aria-modal="true" aria-labelledby="creator-profile-title">
         <header class="sheet-header creator-profile-header">
           <div class="creator-profile-heading">
@@ -3326,10 +3774,19 @@ function renderCreatorProfileSheetHtml() {
                 <button
                   type="button"
                   class="btn-secondary"
+                  data-action="read-creator-latest"
+                  data-article-id="${esc(creatorArchive[0]?.id || '')}"
+                  ${creatorArchive[0] ? '' : 'disabled'}
+                >
+                  Read latest
+                </button>
+                <button
+                  type="button"
+                  class="btn-secondary"
                   data-action="enter-blog-stream"
                   data-blog-id="${esc(profile.id)}"
                 >
-                  Read latest
+                  Read stream
                 </button>
                 ${
                   siteUrl
@@ -3352,19 +3809,295 @@ function renderCreatorProfileSheetHtml() {
             </div>
           </section>
           ${creatorProfileError ? `<p class="creator-inline-error" role="alert">${esc(creatorProfileError)}</p>` : ''}
-          <section class="creator-archive" aria-label="Latest posts">
-            <div class="creator-section-head">
-              <h3 class="creator-section-title">Latest posts</h3>
-              <span class="creator-archive-count">${creatorArchive.length ? `${creatorArchive.length} ${creatorArchive.length === 1 ? 'post' : 'posts'} loaded` : ''}</span>
-            </div>
-            <div id="creator-archive-list">${renderCreatorArchiveItemsHtml()}</div>
-            <div id="creator-archive-more">${renderCreatorArchiveMoreHtml()}</div>
-          </section>
-          ${relatedHtml}
+          <div class="creator-tabs" role="group" aria-label="Blog profile sections">
+            ${tabs
+              .map(
+                ([id, label]) => `<button
+                  type="button"
+                  class="creator-tab-btn"
+                  data-action="set-creator-tab"
+                  data-value="${id}"
+                  aria-pressed="${creatorTab === id ? 'true' : 'false'}"
+                >${label}</button>`
+              )
+              .join('')}
+          </div>
+          <div id="creator-tab-panel" class="creator-tab-panel">
+            ${renderCreatorTabPanelHtml(profile)}
+          </div>
         </div>
       </section>
     </div>
   `;
+}
+
+async function loadMoreBlogData(feedId) {
+  if (!feedId) return;
+  const token = ++moreBlogToken;
+  moreBlogLoading = true;
+  moreBlogError = '';
+  if (moreBlogId === feedId) renderSheet();
+  const [detailRes, articlesRes] = await Promise.allSettled([
+    getFeed(feedId),
+    getFeedArticles(feedId, null, 6)
+  ]);
+  if (token !== moreBlogToken || moreBlogId !== feedId) return;
+  if (detailRes.status === 'fulfilled' && detailRes.value) {
+    const feed = detailRes.value.feed;
+    if (feed) {
+      registerBlog(feed);
+      moreBlogProfile = feed;
+    }
+    if (Array.isArray(detailRes.value.relatedBlogs)) {
+      detailRes.value.relatedBlogs.forEach(registerBlog);
+      moreBlogRelated = detailRes.value.relatedBlogs;
+    }
+  } else {
+    moreBlogError =
+      Number(detailRes.reason?.status || 0) === 404
+        ? 'This blog is not in the directory.'
+        : 'Could not load this blog right now.';
+  }
+  if (articlesRes.status === 'fulfilled' && articlesRes.value) {
+    const items = Array.isArray(articlesRes.value.items) ? articlesRes.value.items : [];
+    items.forEach(registerArticle);
+    moreBlogArticles = items;
+  } else if (!moreBlogProfile) {
+    moreBlogArticles = [];
+  }
+  moreBlogLoading = false;
+  if (moreBlogId === feedId) {
+    renderSheet();
+    if (document.activeElement === document.body) focusInsideModal(sheetMount);
+  }
+}
+
+function openMoreBlogSheet(blogId, { replaceHistory = false } = {}) {
+  if (!blogId || !isAuthenticatedStreamActive()) return;
+  if (!moreBlogId) captureFocusForModal();
+  if (readerState) closeReaderState();
+  if (searchOpen) {
+    searchOpen = false;
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+    searchRequestToken += 1;
+    searchLoading = false;
+    searchLoadingMore = false;
+  }
+  if (moreSheetArticleId) moreSheetArticleId = null;
+  if (creatorFeedId) clearCreatorProfileState();
+  if (savedShelfOpen) savedShelfOpen = false;
+  if (browseOpen || packId || discoveryDeckOpen) clearDiscoveryPageState();
+  if (accountOpen) accountOpen = false;
+  if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
+  if (profileOpen) closeProfileState();
+  if (publicProfileUsername) closePublicProfileState();
+  pushOrReplaceUiLayer('more-blog', null, { replace: replaceHistory });
+  try {
+    const st = history.state && typeof history.state === 'object' ? history.state : {};
+    history.replaceState({ ...st, riffleLayer: 'more-blog', moreBlogId: blogId }, '', location.href);
+  } catch {}
+  moreBlogId = blogId;
+  moreBlogProfile = blogById.get(blogId) || null;
+  moreBlogArticles = Array.isArray(deck)
+    ? deck.filter((card) => card && card.feedId === blogId).slice(0, 5)
+    : [];
+  moreBlogRelated = blogRelatedBlogs
+    .filter((peer) => peer && peer.id && peer.id !== blogId)
+    .slice(0, 6);
+  moreBlogLoading = true;
+  moreBlogError = '';
+  renderSheet();
+  syncBackgroundInert();
+  focusInsideModal(sheetMount);
+  loadMoreBlogData(blogId);
+}
+
+function renderMoreBlogSheetHtml() {
+  const profile = moreBlogProfile || (moreBlogId ? blogById.get(moreBlogId) : null);
+  if (!profile) {
+    return `
+      <div class="sheet-backdrop is-more-blog" data-action="close-backdrop">
+        <section class="sheet-panel more-blog-panel" role="dialog" aria-modal="true" aria-labelledby="more-blog-title">
+          <header class="sheet-header more-blog-header">
+            <div class="creator-profile-heading">
+              <span class="creator-profile-eyebrow">More from this blog</span>
+              <h2 id="more-blog-title" class="sheet-title">${moreBlogError ? 'Blog' : 'Loading…'}</h2>
+            </div>
+            <button type="button" class="sheet-close-btn" data-action="close-more-blog" aria-label="Close more from blog">
+              ${icon('close', { size: 18 })}
+            </button>
+          </header>
+          <div class="sheet-body more-blog-body">
+            <p class="saved-empty" role="${moreBlogError ? 'alert' : 'status'}">${esc(
+              moreBlogError || 'Loading blog…'
+            )}</p>
+            ${
+              moreBlogError
+                ? `<button type="button" class="btn-secondary" data-action="retry-more-blog" data-blog-id="${esc(moreBlogId || '')}">Try again</button>`
+                : ''
+            }
+          </div>
+        </section>
+      </div>
+    `;
+  }
+  const accent = safeAccentHex(state.theme === 'dark' ? profile.accentDark : profile.accentLight);
+  const letter = esc((profile.title || '?').trim()[0] || '?');
+  const siteUrl = safeHttpUrl(profile.siteUrl);
+  const isFollowing = state.followedFeedIds.includes(profile.id);
+  const isMuted = state.mutedFeedIds.includes(profile.id);
+  const topicLabels = creatorTopicLabels(profile);
+  const picks = moreBlogArticles.slice(0, 5);
+  const related = moreBlogRelated.slice(0, 8);
+  return `
+    <div class="sheet-backdrop is-more-blog" data-action="close-backdrop">
+      <section class="sheet-panel more-blog-panel" role="dialog" aria-modal="true" aria-labelledby="more-blog-title">
+        <header class="sheet-header more-blog-header">
+          <div class="creator-profile-heading">
+            <span class="creator-profile-eyebrow">More from this blog</span>
+            <h2 id="more-blog-title" class="sheet-title" dir="auto">${esc(profile.title || 'Blog')}</h2>
+          </div>
+          <button type="button" class="sheet-close-btn" data-action="close-more-blog" aria-label="Close more from blog">
+            ${icon('close', { size: 18 })}
+          </button>
+        </header>
+        <div class="sheet-body more-blog-body">
+          <section class="more-blog-summary" aria-label="${esc(profile.title || 'Blog')}">
+            <div class="more-blog-identity">
+              <span class="blog-monogram creator-avatar" style="background: ${accent};" aria-hidden="true">${letter}</span>
+              <div class="creator-identity">
+                <h3 class="creator-name" dir="auto">${esc(profile.title || 'Untitled Blog')}</h3>
+                <p class="creator-domain">${esc(profile.domain || '')}${profile.author ? ` · ${esc(profile.author)}` : ''}</p>
+              </div>
+            </div>
+            ${profile.bio ? `<p class="creator-bio">${esc(profile.bio)}</p>` : ''}
+            ${
+              topicLabels.length
+                ? `<div class="creator-topics" aria-label="Topics">${topicLabels
+                    .map((label) => `<span class="creator-topic">${esc(label)}</span>`)
+                    .join('')}</div>`
+                : ''
+            }
+            <div class="creator-actions more-blog-actions">
+              <button
+                type="button"
+                class="btn-primary ${isFollowing ? 'is-following' : ''}"
+                data-action="follow-blog"
+                data-blog-id="${esc(profile.id)}"
+                aria-pressed="${isFollowing ? 'true' : 'false'}"
+              >
+                ${icon(isFollowing ? 'following' : 'follow', { size: 15 })}
+                <span>${isFollowing ? 'Following' : 'Follow'}</span>
+              </button>
+              <button
+                type="button"
+                class="btn-secondary ${isMuted ? 'is-muted' : ''}"
+                data-action="mute-blog"
+                data-blog-id="${esc(profile.id)}"
+                aria-pressed="${isMuted ? 'true' : 'false'}"
+              >
+                ${icon('mute', { size: 15 })}
+                <span>${isMuted ? 'Unmute' : 'Mute'}</span>
+              </button>
+              ${
+                siteUrl
+                  ? `<a class="btn-secondary" href="${esc(siteUrl)}" target="_blank" rel="noopener noreferrer">
+                       Visit site ${icon('external', { size: 14 })}
+                     </a>`
+                  : ''
+              }
+              <button
+                type="button"
+                class="btn-secondary"
+                data-action="more-blog-browse"
+                data-blog-id="${esc(profile.id)}"
+              >
+                Browse all posts
+              </button>
+            </div>
+            ${moreBlogError ? `<p class="creator-inline-error" role="alert">${esc(moreBlogError)}</p>` : ''}
+          </section>
+          <section class="more-blog-posts" aria-label="Recent posts">
+            <div class="creator-section-head">
+              <h3 class="creator-section-title">Recent posts</h3>
+              <span class="creator-archive-count">${moreBlogLoading ? 'Loading…' : picks.length ? `${picks.length} loaded` : ''}</span>
+            </div>
+            ${
+              moreBlogLoading && picks.length === 0
+                ? `<p class="saved-empty" role="status">Loading posts…</p>`
+                : picks.length
+                ? `<div class="creator-archive-list">
+                    ${picks
+                      .map((article) => {
+                        const mins = Number(article.estimatedReadMinutes) || 1;
+                        return `<button
+                          type="button"
+                          class="creator-archive-item"
+                          data-action="more-blog-article"
+                          data-article-id="${esc(article.id)}"
+                        >
+                          <span class="creator-archive-title" dir="auto">${esc(article.title || 'Untitled')}</span>
+                          <span class="creator-archive-meta">${esc(formatAge(article.publishedAt))} · ${mins} min read</span>
+                        </button>`;
+                      })
+                      .join('')}
+                  </div>`
+                : `<p class="saved-empty">No indexed posts from this blog yet.</p>`
+            }
+          </section>
+          <section class="more-blog-linked" aria-label="Linked by this blog">
+            <div class="creator-section-head">
+              <h3 class="creator-section-title">Linked by this blog</h3>
+            </div>
+            ${
+              related.length
+                ? `<div class="more-blog-linked-chips">
+                    ${related
+                      .map(
+                        (peer) => `<button
+                          type="button"
+                          class="creator-linked-chip"
+                          data-action="open-creator-profile"
+                          data-blog-id="${esc(peer.id)}"
+                        >${esc(peer.title || 'Untitled Blog')}</button>`
+                      )
+                      .join('')}
+                  </div>`
+                : `<p class="saved-empty">No linked blogs recorded yet.</p>`
+            }
+          </section>
+        </div>
+      </section>
+    </div>
+  `;
+}
+
+async function openSummaryArticle(articleId, { feedId = null } = {}) {
+  if (!articleId) return;
+  let article = articleById.get(articleId) || null;
+  if (!article || !article.readerHtml) {
+    try {
+      const full = await getArticle(articleId);
+      if (full && typeof full === 'object') {
+        if (!full.feedId && feedId) full.feedId = feedId;
+        registerArticle(full);
+        article = articleById.get(articleId) || full;
+      }
+    } catch {
+      showToast('Could not open article');
+      return;
+    }
+  }
+  if (!article) {
+    showToast('Could not open article');
+    return;
+  }
+  if (feedId && !article.feedId) article.feedId = feedId;
+  if (moreBlogId) clearMoreBlogState();
+  if (browseOpen || packId || discoveryDeckOpen) clearDiscoveryPageState();
+  renderSheet();
+  openReaderFor(article, null);
 }
 
 function isNetworkSearchFailure(reason) {
@@ -3762,11 +4495,12 @@ function openSearchSheet(initialQuery = '') {
   captureFocusForModal();
   if (moreSheetArticleId) moreSheetArticleId = null;
   if (creatorFeedId) clearCreatorProfileState();
+  if (moreBlogId) clearMoreBlogState();
   if (savedShelfOpen) savedShelfOpen = false;
   if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
   if (profileOpen) closeProfileState();
   if (publicProfileUsername) closePublicProfileState();
-  if (browseOpen) browseOpen = false;
+  if (browseOpen || packId || discoveryDeckOpen) clearDiscoveryPageState();
   if (accountOpen) accountOpen = false;
   pushOrReplaceUiLayer('search');
   searchOpen = true;
@@ -3958,7 +4692,7 @@ function toggleSave(articleId) {
   }
 }
 
-async function toggleFollowBlog(feedId) {
+async function toggleFollowBlog(feedId, { quiet = false } = {}) {
   if (!feedId) return;
   const blog = blogById.get(feedId);
   const exists = state.followedFeedIds.includes(feedId);
@@ -3973,15 +4707,22 @@ async function toggleFollowBlog(feedId) {
   persistTastePatch({ followedFeedIds: nextFollowed }, { localOnly: true });
   invalidateStreamCaches(['following']);
 
-  if (exists) {
-    showToast(`Unfollowed ${blog?.title || 'blog'}`, {
-      undoLabel: 'Undo',
-      onUndo: () => {
-        toggleFollowBlog(feedId).catch(() => {});
-      }
-    });
-  } else {
-    showToast(`Following ${blog?.title || 'blog'}`);
+  if (!quiet) {
+    if (exists) {
+      showToast(`Unfollowed ${blog?.title || 'blog'}`, {
+        undoLabel: 'Undo',
+        onUndo: () => {
+          toggleFollowBlog(feedId).catch(() => {});
+        }
+      });
+    } else {
+      showToast(`Following ${blog?.title || 'blog'}`, {
+        undoLabel: 'Undo',
+        onUndo: () => {
+          toggleFollowBlog(feedId).catch(() => {});
+        }
+      });
+    }
   }
 
   if (wasPickerVisible) {
@@ -4049,6 +4790,7 @@ async function toggleFollowBlog(feedId) {
   });
   if (isTuneSurfaceOpen()) renderSheet();
   if (creatorFeedId) renderSheet();
+  if (packId) patchPackFollowUi();
 
   try {
     await postEvent({
@@ -4134,7 +4876,13 @@ async function toggleMuteBlog(feedId) {
     renderReader();
   }
   if (!exists && scopedBlogId === feedId) {
-    await exitBlogStream();
+    if (moreBlogId === feedId) {
+      // Keep the scoped blog stream open while its More sheet is showing;
+      // muting hides it from ranked streams and can be undone in place.
+      renderStream();
+    } else {
+      await exitBlogStream();
+    }
   } else if (!exists) {
     deck = deck.filter((c) => c.feedId !== feedId);
     postIndex = Math.min(postIndex, Math.max(0, deck.length - 1));
@@ -4159,6 +4907,7 @@ async function toggleMuteBlog(feedId) {
 
   if (isTuneSurfaceOpen()) renderSheet();
   if (creatorFeedId) renderSheet();
+  if (moreBlogId) renderSheet();
   syncBackgroundInert();
 
   if (!exists) {
@@ -4955,11 +5704,12 @@ function renderSavedResultsHtml() {
 function openSavedPage(view = 'articles', { replaceHistory = false } = {}) {
   captureFocusForModal();
   if (creatorFeedId) clearCreatorProfileState();
+  if (moreBlogId) clearMoreBlogState();
   if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
   if (profileOpen) closeProfileState();
   if (publicProfileUsername) closePublicProfileState();
   if (searchOpen) searchOpen = false;
-  if (browseOpen) browseOpen = false;
+  if (browseOpen || packId || discoveryDeckOpen) clearDiscoveryPageState();
   if (accountOpen) accountOpen = false;
   const nextView = ['articles', 'highlights', 'liked', 'continue', 'history'].includes(view)
     ? view
@@ -4993,19 +5743,54 @@ async function installRouteRestoreAfterBoot() {
   const path = location.pathname.replace(/\/+$/, '') || '/';
   const params = new URLSearchParams(location.search);
   const articleMatch = path.match(/^\/articles\/([^/]+)$/);
-  const feedMatch = !articleMatch ? path.match(/^\/feeds\/([^/]+)$/) : null;
+  const packRouteMatch = !articleMatch ? path.match(/^\/browse\/packs\/([^/]+)$/) : null;
+  const deckRoute = !articleMatch && !packRouteMatch && path === '/browse/deck';
+  const browseRoute = !articleMatch && !packRouteMatch && !deckRoute && path === '/browse';
+  const feedMatch =
+    !articleMatch && !packRouteMatch && !deckRoute && !browseRoute
+      ? path.match(/^\/feeds\/([^/]+)$/)
+      : null;
   const publicProfileMatch =
-    !articleMatch && !feedMatch ? path.match(/^\/u\/([^/]+)$/) : null;
-  const settingsRoute = !articleMatch && !feedMatch && !publicProfileMatch && path === '/settings';
-  const profileRoute = !articleMatch && !feedMatch && !publicProfileMatch && path === '/profile';
+    !articleMatch && !feedMatch && !packRouteMatch && !deckRoute && !browseRoute
+      ? path.match(/^\/u\/([^/]+)$/)
+      : null;
+  const settingsRoute =
+    !articleMatch &&
+    !feedMatch &&
+    !packRouteMatch &&
+    !deckRoute &&
+    !browseRoute &&
+    !publicProfileMatch &&
+    path === '/settings';
+  const profileRoute =
+    !articleMatch &&
+    !feedMatch &&
+    !packRouteMatch &&
+    !deckRoute &&
+    !browseRoute &&
+    !publicProfileMatch &&
+    path === '/profile';
   const savedRoute =
     !articleMatch &&
     !feedMatch &&
+    !packRouteMatch &&
+    !deckRoute &&
+    !browseRoute &&
     !publicProfileMatch &&
     !settingsRoute &&
     !profileRoute &&
     ['/saved', '/saved/highlights', '/saved/liked', '/saved/continue', '/saved/history'].includes(path);
-  if (!articleMatch && !feedMatch && !savedRoute && !settingsRoute && !profileRoute && !publicProfileMatch) {
+  if (
+    !articleMatch &&
+    !feedMatch &&
+    !packRouteMatch &&
+    !deckRoute &&
+    !browseRoute &&
+    !savedRoute &&
+    !settingsRoute &&
+    !profileRoute &&
+    !publicProfileMatch
+  ) {
     return;
   }
 
@@ -5014,6 +5799,30 @@ async function installRouteRestoreAfterBoot() {
   try {
     history.replaceState({ riffleLayer: 'base' }, '', '/');
   } catch {}
+
+  if (browseRoute) {
+    openBrowseHub();
+    return;
+  }
+  if (packRouteMatch) {
+    const packIdValue = safeDecodeRouteSegment(packRouteMatch[1]);
+    if (!packIdValue) {
+      showToast('Pack not found');
+      return;
+    }
+    try {
+      history.pushState({ riffleLayer: 'browse' }, '', '/browse');
+    } catch {}
+    await openPackPage(packIdValue, { from: 'browse' });
+    return;
+  }
+  if (deckRoute) {
+    try {
+      history.pushState({ riffleLayer: 'browse' }, '', '/browse');
+    } catch {}
+    openDiscoveryDeckPage({ from: 'browse' });
+    return;
+  }
 
   if (articleMatch) {
     const articleId = safeDecodeRouteSegment(articleMatch[1]);
@@ -5152,6 +5961,8 @@ function renderAuthScreen(mode = 'login') {
   const isSetup = authView === 'setup';
   readerState = null;
   savedShelfOpen = false;
+  clearDiscoveryPageState();
+  clearMoreBlogState();
   clearCreatorProfileState();
   tuneDrawerOpen = false;
   moreSheetArticleId = null;
@@ -6792,7 +7603,16 @@ function renderStream() {
                   </button>
                   ${
                     scopedBlogId
-                      ? `<span class="blog-more-pill is-static">Reading blog</span>`
+                      ? `<button
+                           type="button"
+                           class="blog-more-pill"
+                           data-action="open-more-blog"
+                           data-blog-id="${esc(blog.id)}"
+                           aria-label="More from ${esc(blog.title)}"
+                         >
+                           <span>More from blog</span>
+                           <span aria-hidden="true">›</span>
+                         </button>`
                       : `<button
                            type="button"
                            class="blog-more-pill"
@@ -8175,15 +8995,41 @@ function filteredBrowseFeeds() {
   });
 }
 
+function filteredHubReaders() {
+  const q = browseQuery.trim().toLowerCase();
+  if (!q) return hubReaders;
+  return hubReaders.filter((reader) => {
+    return [reader.username, reader.displayName, reader.bio]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase()
+      .includes(q);
+  });
+}
+
 function browseCountLabel() {
   const filtered = filteredBrowseFeeds().length;
   const total = browseFeeds.length;
   if (browseFeedsLoading && total === 0) return 'Loading directory…';
   if (total === 0) return '';
-  return `${filtered} of ${total} ${total === 1 ? 'blog' : 'blogs'}`;
+  const q = browseQuery.trim();
+  if (q) return `${filtered} of ${total} ${total === 1 ? 'blog' : 'blogs'}`;
+  if (browseTopic !== 'all') {
+    return `${filtered} ${filtered === 1 ? 'blog' : 'blogs'} in ${browseTopicLabel(browseTopic)}`;
+  }
+  return `${total} ${total === 1 ? 'blog' : 'blogs'}`;
 }
 
-function renderBrowseResultsHtml() {
+function hubReadersCountLabel() {
+  if (hubReadersLoading && hubReaders.length === 0) return 'Loading readers…';
+  const filtered = filteredHubReaders().length;
+  const total = hubReaders.length;
+  if (total === 0) return '';
+  if (browseQuery.trim()) return `${filtered} of ${total} ${total === 1 ? 'reader' : 'readers'}`;
+  return `${total} ${total === 1 ? 'reader' : 'readers'}`;
+}
+
+function renderHubLibraryHtml() {
   if (browseFeedsLoading && browseFeeds.length === 0) {
     return `<p class="saved-empty" role="status">Loading blogs…</p>`;
   }
@@ -8198,7 +9044,7 @@ function renderBrowseResultsHtml() {
         : `No blogs match ${browseQuery.trim() ? `“${esc(browseQuery.trim())}”` : 'this topic'}.`
     }</p>`;
   }
-  return `<div class="browse-list">${items
+  return `<div class="browse-list hub-library-list">${items
     .map((feed) => {
       const accent = safeAccentHex(state.theme === 'dark' ? feed.accentDark : feed.accentLight);
       const letter = esc((feed.title || '?').trim()[0] || '?');
@@ -8207,7 +9053,7 @@ function renderBrowseResultsHtml() {
         .map(browseTopicLabel)
         .filter(Boolean);
       return `
-        <article class="browse-item">
+        <article class="browse-item hub-feed-item">
           <div class="browse-item-top">
             <button
               type="button"
@@ -8253,11 +9099,340 @@ function renderBrowseResultsHtml() {
     .join('')}</div>`;
 }
 
-function patchBrowseResults() {
-  const slot = document.getElementById('browse-results');
-  if (slot) slot.innerHTML = renderBrowseResultsHtml();
-  const countEl = document.getElementById('browse-count');
-  if (countEl) countEl.textContent = browseCountLabel();
+function renderHubReadersHtml() {
+  if (hubReadersLoading && hubReaders.length === 0) {
+    return `<p class="saved-empty" role="status">Loading readers on this server…</p>`;
+  }
+  if (hubReadersError && hubReaders.length === 0) {
+    return `<div class="browse-error"><p class="saved-empty" role="alert">${esc(hubReadersError)}</p><button type="button" class="btn-secondary" data-action="retry-hub-readers">Try again</button></div>`;
+  }
+  if (!hubReadersLoaded) {
+    return `<p class="saved-empty" role="status">Loading readers on this server…</p>`;
+  }
+  const readers = filteredHubReaders();
+  if (readers.length === 0) {
+    return `<p class="saved-empty">No readers match “${esc(browseQuery.trim())}”.</p>`;
+  }
+  const selfUsername = String(authState.user?.username || '');
+  return `<div class="hub-readers-list">${readers
+    .map((reader) => {
+      const name = String(reader.displayName || reader.username || 'Reader');
+      const initial = esc(name.trim()[0] || '?');
+      const isSelf = reader.username === selfUsername;
+      const username = String(reader.username || '');
+      return `<article class="hub-reader-item">
+        <div class="hub-reader-top">
+          <span class="profile-avatar profile-avatar-sm" aria-hidden="true">${initial}</span>
+          <div class="hub-reader-text">
+            <span class="discovery-item-title" dir="auto">${esc(name)}</span>
+            <span class="discovery-item-domain">@${esc(username)}</span>
+          </div>
+        </div>
+        ${reader.bio ? `<p class="discovery-item-bio">${esc(reader.bio)}</p>` : ''}
+        <div class="hub-reader-actions">
+          <a
+            class="btn-secondary"
+            href="/u/${encodeURIComponent(username)}"
+            data-action="open-reader-profile"
+            data-username="${esc(username)}"
+          >${isSelf ? 'Open profile' : 'View profile'}</a>
+        </div>
+      </article>`;
+    })
+    .join('')}</div>`;
+}
+
+function renderHubReadersSectionHtml() {
+  if (hubReadersLoaded && hubReaders.length === 0 && !hubReadersError) return '';
+  return `<section class="hub-readers-section" aria-label="Readers on this server">
+    <div class="hub-section-head">
+      <div><span class="hub-kicker">Community</span><h2>Readers on this server</h2></div>
+      <span id="hub-readers-count" class="browse-count">${esc(hubReadersCountLabel())}</span>
+    </div>
+    <div id="hub-readers">${renderHubReadersHtml()}</div>
+  </section>`;
+}
+
+function renderDiscoveryEditorialHtml() {
+  if (discoveryLoading && !discoveryData) {
+    return `<section class="hub-card hub-loading-card" role="status">
+      <span class="hub-kicker">Discover</span>
+      <h2 class="hub-card-title">Loading today’s story…</h2>
+      <p class="discovery-sub">Gathering independent writing from your topics and packs.</p>
+    </section>`;
+  }
+  let out = '';
+  if (discoveryError) {
+    out += `<section class="hub-card hub-error-card" role="alert">
+      <span class="hub-kicker">Discover</span>
+      <p class="saved-empty">${esc(discoveryError)}</p>
+      <button type="button" class="btn-secondary" data-action="retry-discovery">Try again</button>
+    </section>`;
+  }
+  const data = discoveryData;
+  if (!data) {
+    return out || `<section class="hub-card hub-loading-card" role="status"><p class="saved-empty">Loading Discover…</p></section>`;
+  }
+  const story = data.story || null;
+  const pick = data.pickOfDay || null;
+  const packs = Array.isArray(data.packs) ? data.packs : [];
+
+  let storyHtml = '';
+  if (story) {
+    const topicLabels = (story.topics || []).map(topicLabelById).filter(Boolean);
+    const leadFeed = story.leadFeed || null;
+    const leadArticle = story.leadArticle || null;
+    const leadAccent = leadFeed
+      ? safeAccentHex(state.theme === 'dark' ? leadFeed.accentDark : leadFeed.accentLight)
+      : 'var(--accent)';
+    const leadLetter = esc((leadFeed?.title || '?').trim()[0] || '?');
+    const packExists = story.packId && packs.some((pack) => pack.id === story.packId);
+    storyHtml = `<article class="hub-story-card">
+      <div class="hub-story-head">
+        <span class="hub-kicker">Today’s story</span>
+        <span class="hub-story-date">${esc(data.date || '')}</span>
+      </div>
+      <h2 class="hub-story-title" dir="auto">${esc(story.title || 'Independent writing')}</h2>
+      <p class="hub-story-dek">${esc(story.dek || '')}</p>
+      ${
+        topicLabels.length
+          ? `<div class="creator-topics">${topicLabels
+              .map((label) => `<span class="creator-topic">${esc(label)}</span>`)
+              .join('')}</div>`
+          : ''
+      }
+      ${
+        leadFeed
+          ? `<div class="hub-story-lead">
+              <button type="button" class="browse-identity hub-story-lead-btn" data-action="open-creator-profile" data-blog-id="${esc(leadFeed.id)}">
+                <span class="blog-dot" style="background: ${leadAccent};" aria-hidden="true">${leadLetter}</span>
+                <span class="browse-identity-text">
+                  <span class="discovery-item-title" dir="auto">${esc(leadFeed.title || 'Independent Blog')}</span>
+                  <span class="discovery-item-domain">${esc(leadFeed.domain || '')}</span>
+                </span>
+              </button>
+            </div>`
+          : ''
+      }
+      ${
+        leadArticle
+          ? `<div class="hub-story-article">
+              <span class="creator-section-title">Lead article</span>
+              <span class="hub-story-article-title" dir="auto">${esc(leadArticle.title || 'Untitled')}</span>
+              <span class="creator-archive-meta">${esc(formatAge(leadArticle.publishedAt))} · ${Number(leadArticle.estimatedReadMinutes) || 1} min read</span>
+            </div>`
+          : ''
+      }
+      <div class="hub-story-actions">
+        ${
+          leadArticle
+            ? `<button type="button" class="btn-primary" data-action="open-summary-article" data-article-id="${esc(leadArticle.id)}" data-blog-id="${esc(leadFeed?.id || '')}">Read the story ${icon('arrowRight', { size: 15 })}</button>`
+            : leadFeed
+            ? `<button type="button" class="btn-primary" data-action="open-creator-profile" data-blog-id="${esc(leadFeed.id)}">Open blog</button>`
+            : ''
+        }
+        ${
+          leadFeed && leadArticle
+            ? `<button type="button" class="btn-secondary" data-action="open-creator-profile" data-blog-id="${esc(leadFeed.id)}">View blog</button>`
+            : ''
+        }
+        ${
+          packExists
+            ? `<button type="button" class="btn-secondary" data-action="open-pack" data-pack-id="${esc(story.packId)}">Explore pack</button>`
+            : ''
+        }
+      </div>
+    </article>`;
+  }
+
+  let pickHtml = '';
+  if (pick) {
+    const pickAccent = safeAccentHex(state.theme === 'dark' ? pick.accentDark : pick.accentLight);
+    const pickLetter = esc((pick.title || '?').trim()[0] || '?');
+    const pickFollowing = state.followedFeedIds.includes(pick.id);
+    const pickTopics = (pick.topics || []).map(topicLabelById).filter(Boolean);
+    pickHtml = `<article class="hub-pick-card">
+      <span class="hub-kicker">Pick of the day</span>
+      <p class="hub-pick-reason">${esc(pick.reasonLabel || 'Independent web pick')}</p>
+      <div class="hub-pick-identity">
+        <span class="blog-dot" style="background: ${pickAccent};" aria-hidden="true">${pickLetter}</span>
+        <div class="creator-related-text">
+          <h2 class="hub-pick-title" dir="auto">${esc(pick.title || 'Untitled Blog')}</h2>
+          <span class="discovery-item-domain">${esc(pick.domain || '')}</span>
+        </div>
+      </div>
+      ${pick.bio ? `<p class="discovery-item-bio">${esc(pick.bio)}</p>` : ''}
+      ${
+        pickTopics.length
+          ? `<div class="creator-topics">${pickTopics
+              .map((label) => `<span class="creator-topic">${esc(label)}</span>`)
+              .join('')}</div>`
+          : ''
+      }
+      <div class="hub-pick-actions">
+        <button
+          type="button"
+          class="follow-pill-btn ${pickFollowing ? 'is-following' : ''}"
+          data-action="follow-blog"
+          data-blog-id="${esc(pick.id)}"
+          aria-pressed="${pickFollowing ? 'true' : 'false'}"
+        >
+          ${icon(pickFollowing ? 'following' : 'follow', { size: 14 })}
+          <span>${pickFollowing ? 'Following' : 'Follow'}</span>
+        </button>
+        <button type="button" class="btn-secondary" data-action="open-creator-profile" data-blog-id="${esc(pick.id)}">Open blog</button>
+      </div>
+    </article>`;
+  }
+
+  const deckEntryHtml = `<article class="hub-deck-entry">
+    <span class="hub-kicker">Daily discovery</span>
+    <h2 class="hub-card-title">The Discovery Deck</h2>
+    <p class="hub-deck-copy">A short daily queue of suggested blogs based on your topics and follows. Follow the ones you like and dismiss the rest — dismissals stay private.</p>
+    <button type="button" class="btn-primary" data-action="open-discovery-deck">
+      Open Discovery Deck ${icon('arrowRight', { size: 15 })}
+    </button>
+  </article>`;
+
+  out += `<div class="hub-editorial-grid">${storyHtml}${pickHtml}${deckEntryHtml}</div>`;
+
+  out += `<section class="hub-packs-section" aria-label="Curated packs">
+    <div class="hub-section-head">
+      <div><span class="hub-kicker">Curated packs</span><h2>Explore a theme</h2></div>
+      <span class="browse-count">${packs.length} ${packs.length === 1 ? 'pack' : 'packs'}</span>
+    </div>
+    ${
+      packs.length
+        ? `<div class="hub-packs-grid">${packs
+            .map((pack) => {
+              const packTopics = (pack.topics || []).map(topicLabelById).filter(Boolean);
+              const count = Number(pack.feedCount) || 0;
+              return `<article class="hub-pack-card">
+                <h3 class="hub-pack-title" dir="auto">${esc(pack.title || 'Pack')}</h3>
+                <p class="hub-pack-desc">${esc(pack.description || '')}</p>
+                <div class="hub-pack-meta">
+                  <span class="browse-count">${count} ${count === 1 ? 'blog' : 'blogs'}</span>
+                  ${
+                    packTopics.length
+                      ? `<div class="browse-tags">${packTopics
+                          .map((label) => `<span class="creator-topic">${esc(label)}</span>`)
+                          .join('')}</div>`
+                      : ''
+                  }
+                </div>
+                <button type="button" class="btn-secondary hub-pack-btn" data-action="open-pack" data-pack-id="${esc(pack.id)}">
+                  Explore ${icon('arrowRight', { size: 14 })}
+                </button>
+              </article>`;
+            })
+            .join('')}</div>`
+        : `<p class="saved-empty">No curated packs are available yet. Browse the starter library below to find blogs.</p>`
+    }
+  </section>`;
+  return out;
+}
+
+function renderHubPageHtml() {
+  const topicButtons = [
+    `<button
+      type="button"
+      class="topic-chip"
+      data-action="set-browse-topic"
+      data-topic-id="all"
+      aria-pressed="${browseTopic === 'all' ? 'true' : 'false'}"
+    >${icon('grid', { size: 15 })}<span>All topics</span></button>`
+  ]
+    .concat(
+      (topics || []).map(
+        (topic) => `<button
+          type="button"
+          class="topic-chip"
+          data-action="set-browse-topic"
+          data-topic-id="${esc(topic.id)}"
+          aria-pressed="${browseTopic === topic.id ? 'true' : 'false'}"
+        >${icon(topic.id, { size: 15 })}<span>${esc(topic.label)}</span></button>`
+      )
+    )
+    .join('');
+  return `<div class="sheet-backdrop is-discovery-page" data-action="close-backdrop">
+    <section class="sheet-panel discovery-page-panel" role="dialog" aria-modal="true" aria-labelledby="discovery-page-title">
+      <header class="discovery-topbar">
+        <button type="button" class="chrome-pill discovery-back-btn" data-action="close-browse" aria-label="Back to stream">
+          ${icon('back', { size: 15 })}
+          <span>Stream</span>
+        </button>
+        <span class="discovery-topbar-brand">
+          <span class="brand-orb" aria-hidden="true"></span>
+          <span class="brand-name">Riffle</span>
+          <span class="discovery-topbar-label">Discover</span>
+        </span>
+        <div class="discovery-topbar-actions">
+          <button type="button" class="btn-secondary discovery-import-btn" data-action="import-opml">
+            ${icon('arrowDown', { size: 15 })}
+            <span>Import OPML</span>
+          </button>
+          <button type="button" class="btn-primary discovery-add-btn" data-action="open-add-blog">
+            ${icon('grid', { size: 15 })}
+            <span>Add a blog</span>
+          </button>
+        </div>
+      </header>
+      <div class="discovery-body">
+        <div class="discovery-shell">
+          <section class="discovery-hero">
+            <span class="hub-kicker">Discover</span>
+            <h1 id="discovery-page-title" class="discovery-title">Find your next favorite blog.</h1>
+            <p class="discovery-sub">Independent writing, curated packs, and a calm daily deck of suggestions.</p>
+          </section>
+          <section class="discovery-tools" aria-label="Search and topics">
+            <label class="search-input-wrap">
+              ${icon('search', { size: 17 })}
+              <input
+                id="browse-search"
+                class="search-input"
+                type="search"
+                placeholder="Search blogs, topics, or readers…"
+                value="${esc(browseQuery)}"
+                autocomplete="off"
+                aria-label="Search blogs and readers"
+                aria-controls="hub-library hub-readers"
+              />
+            </label>
+            <span class="hub-kicker hub-topics-kicker">Topics to wander</span>
+            <div class="topic-grid browse-topics hub-topic-chips" role="group" aria-label="Topics to wander">
+              ${topicButtons}
+            </div>
+          </section>
+          <div id="hub-editorial">${renderDiscoveryEditorialHtml()}</div>
+          <section class="hub-library-section" aria-label="Starter library">
+            <div class="hub-section-head">
+              <div><span class="hub-kicker">Starter library</span><h2>Blogs to start with</h2></div>
+              <span id="hub-count" class="browse-count">${esc(browseCountLabel())}</span>
+            </div>
+            <div id="hub-library">${renderHubLibraryHtml()}</div>
+          </section>
+          <div id="hub-readers-section">${renderHubReadersSectionHtml()}</div>
+        </div>
+      </div>
+      ${renderMobileBottomTabsHtml('browse')}
+    </section>
+  </div>`;
+}
+
+function patchHubEditorial() {
+  if (!browseOpen) return;
+  const editorial = document.getElementById('hub-editorial');
+  if (editorial) editorial.innerHTML = renderDiscoveryEditorialHtml();
+}
+
+function patchHubDynamic() {
+  if (!browseOpen) return;
+  const library = document.getElementById('hub-library');
+  if (library) library.innerHTML = renderHubLibraryHtml();
+  const readersSection = document.getElementById('hub-readers-section');
+  if (readersSection) readersSection.innerHTML = renderHubReadersSectionHtml();
+  const count = document.getElementById('hub-count');
+  if (count) count.textContent = browseCountLabel();
   sheetMount.querySelectorAll('[data-action="set-browse-topic"]').forEach((btn) => {
     btn.setAttribute(
       'aria-pressed',
@@ -8266,13 +9441,17 @@ function patchBrowseResults() {
   });
 }
 
+function patchBrowseResults() {
+  patchHubDynamic();
+}
+
 async function loadBrowseFeeds({ refresh = false } = {}) {
   if (browseFeedsLoading) return;
   if (browseLoaded && !refresh) return;
   const token = ++browseToken;
   browseFeedsLoading = true;
   browseFeedsError = '';
-  if (browseOpen) patchBrowseResults();
+  if (browseOpen) patchHubDynamic();
   try {
     const data = await searchFeeds('', 500);
     if (token !== browseToken) return;
@@ -8290,40 +9469,783 @@ async function loadBrowseFeeds({ refresh = false } = {}) {
   } finally {
     if (token === browseToken) {
       browseFeedsLoading = false;
-      if (browseOpen) patchBrowseResults();
+      if (browseOpen) patchHubDynamic();
     }
   }
 }
 
-function openBrowseSheet() {
+async function loadDiscoveryData() {
+  const token = ++discoveryToken;
+  discoveryLoading = true;
+  discoveryError = '';
+  if (browseOpen) patchHubEditorial();
+  try {
+    const data = await getDiscovery();
+    if (token !== discoveryToken) return;
+    discoveryData = data && typeof data === 'object' ? data : null;
+    if (discoveryData?.story) {
+      const story = discoveryData.story;
+      if (story.leadFeed) registerBlog(story.leadFeed);
+      (Array.isArray(story.feeds) ? story.feeds : []).forEach((feed) => {
+        if (feed && feed.id) registerBlog(feed);
+      });
+      if (story.leadArticle?.id) {
+        registerArticle({
+          ...story.leadArticle,
+          feedId: story.leadArticle.feedId || story.leadFeed?.id || '',
+          blog: story.leadFeed || undefined
+        });
+      }
+    }
+    if (discoveryData?.pickOfDay?.id) registerBlog(discoveryData.pickOfDay);
+  } catch (err) {
+    if (token !== discoveryToken) return;
+    discoveryError = errorMessageForAction(
+      err,
+      'Could not load Discover right now. Try again in a moment.'
+    );
+  } finally {
+    if (token === discoveryToken) {
+      discoveryLoading = false;
+      if (browseOpen) patchHubEditorial();
+    }
+  }
+}
+
+async function loadHubReaders({ refresh = false } = {}) {
+  if (hubReadersLoading) return;
+  if (hubReadersLoaded && !refresh) return;
+  const token = ++hubReadersToken;
+  hubReadersLoading = true;
+  hubReadersError = '';
+  if (browseOpen) patchHubDynamic();
+  try {
+    const data = await listReaders();
+    if (token !== hubReadersToken) return;
+    hubReaders = Array.isArray(data?.readers) ? data.readers : [];
+    hubReadersLoaded = true;
+  } catch {
+    if (token !== hubReadersToken) return;
+    if (hubReaders.length === 0) {
+      hubReadersError = 'Could not load public reader profiles right now.';
+    }
+  } finally {
+    if (token === hubReadersToken) {
+      hubReadersLoading = false;
+      if (browseOpen) patchHubDynamic();
+    }
+  }
+}
+
+function openBrowseHub({ replaceHistory = false } = {}) {
   if (!isAuthenticatedStreamActive()) return;
   captureFocusForModal();
-  if (searchOpen) {
-    searchOpen = false;
-    clearTimeout(searchDebounceTimer);
-    searchDebounceTimer = null;
-    searchRequestToken += 1;
-    searchLoading = false;
-    searchBlogsLoadingMore = false;
-  }
-  if (moreSheetArticleId) moreSheetArticleId = null;
-  if (creatorFeedId) clearCreatorProfileState();
-  if (savedShelfOpen) savedShelfOpen = false;
-  if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
-  if (profileOpen) closeProfileState();
-  if (publicProfileUsername) closePublicProfileState();
-  if (accountOpen) accountOpen = false;
-  if (!browseOpen) {
-    pushOrReplaceUiLayer('browse');
-    browseOpen = true;
-    browseQuery = '';
-    browseTopic = 'all';
-  }
+  closeExistingSurfacesForDiscovery();
+  clearDiscoveryPageState();
+  pushOrReplaceUiLayer('browse', '/browse', { replace: replaceHistory });
+  browseOpen = true;
   renderSheet();
   syncBackgroundInert();
   focusInsideModal(sheetMount);
+  loadDiscoveryData();
   if (browseLoaded) loadBrowseFeeds({ refresh: true });
   else loadBrowseFeeds();
+  if (hubReadersLoaded) loadHubReaders({ refresh: true });
+  else loadHubReaders();
+}
+
+function openBrowseSheet() {
+  openBrowseHub();
+}
+
+async function loadPackData(id) {
+  const token = ++packToken;
+  packLoading = true;
+  packError = '';
+  packErrorStatus = 0;
+  if (packId === id) renderSheet();
+  try {
+    const data = await getPack(id);
+    if (token !== packToken || packId !== id) return;
+    const pack = data?.pack || null;
+    if (!pack) {
+      packError = 'This pack could not be found.';
+      packErrorStatus = 404;
+      packData = null;
+      return;
+    }
+    const feeds = Array.isArray(pack.feeds) ? pack.feeds : [];
+    feeds.forEach(registerBlog);
+    const rawArticles = Array.isArray(pack.articles) ? pack.articles : [];
+    const articleByFeed = new Map();
+    if (feeds.length > 0 && rawArticles.length === feeds.length) {
+      feeds.forEach((feed, index) => {
+        const article = rawArticles[index];
+        if (article && article.id) {
+          const withFeed = { ...article, feedId: feed.id, blog: feed };
+          registerArticle(withFeed);
+          articleByFeed.set(feed.id, withFeed);
+        }
+      });
+    } else if (feeds.length > 0) {
+      const results = await Promise.allSettled(
+        feeds.map((feed) => getFeedArticles(feed.id, null, 1))
+      );
+      if (token !== packToken || packId !== id) return;
+      results.forEach((res, index) => {
+        const feed = feeds[index];
+        if (res.status !== 'fulfilled') return;
+        const article = res.value?.items?.[0];
+        if (article && article.id) {
+          const withFeed = { ...article, feedId: feed.id, blog: feed };
+          registerArticle(withFeed);
+          articleByFeed.set(feed.id, withFeed);
+        }
+      });
+    }
+    packData = { pack: { ...pack, feeds }, articleByFeed };
+  } catch (err) {
+    if (token !== packToken || packId !== id) return;
+    packErrorStatus = Number(err?.status || 0);
+    packError =
+      packErrorStatus === 404
+        ? 'This pack could not be found.'
+        : errorMessageForAction(err, 'Could not load this pack. Try again when online.');
+    packData = null;
+  } finally {
+    if (token === packToken && packId === id) {
+      packLoading = false;
+      renderSheet();
+      if (document.activeElement === document.body) focusInsideModal(sheetMount);
+    }
+  }
+}
+
+function openPackPage(id, { replaceHistory = false, from = 'browse' } = {}) {
+  if (!id || !isAuthenticatedStreamActive()) return;
+  captureFocusForModal();
+  closeExistingSurfacesForDiscovery();
+  clearDiscoveryPageState();
+  pushOrReplaceUiLayer('pack', `/browse/packs/${encodeURIComponent(id)}`, {
+    replace: replaceHistory,
+    from
+  });
+  packId = id;
+  packData = null;
+  packLoading = true;
+  packError = '';
+  packErrorStatus = 0;
+  packFollowBusy = false;
+  renderSheet();
+  syncBackgroundInert();
+  focusInsideModal(sheetMount);
+  loadPackData(id);
+}
+
+function renderPackFeedItemHtml(feed, article) {
+  const accent = safeAccentHex(state.theme === 'dark' ? feed.accentDark : feed.accentLight);
+  const letter = esc((feed.title || '?').trim()[0] || '?');
+  const isFollowing = state.followedFeedIds.includes(feed.id);
+  const topicLabels = (feed.topics || []).map(topicLabelById).filter(Boolean);
+  return `<article class="browse-item pack-feed-item">
+    <div class="browse-item-top">
+      <button
+        type="button"
+        class="browse-identity"
+        data-action="open-creator-profile"
+        data-blog-id="${esc(feed.id)}"
+      >
+        <span class="blog-dot" style="background: ${accent};" aria-hidden="true">${letter}</span>
+        <span class="browse-identity-text">
+          <span class="discovery-item-title" dir="auto">${esc(feed.title || 'Untitled Blog')}</span>
+          <span class="discovery-item-domain">${esc(feed.domain || '')}</span>
+          <span class="sr-only">Open blog profile</span>
+        </span>
+      </button>
+      <button
+        type="button"
+        class="follow-pill-btn ${isFollowing ? 'is-following' : ''}"
+        data-action="follow-blog"
+        data-blog-id="${esc(feed.id)}"
+        aria-pressed="${isFollowing ? 'true' : 'false'}"
+      >
+        ${icon(isFollowing ? 'following' : 'follow', { size: 14 })}
+        <span>${isFollowing ? 'Following' : 'Follow'}</span>
+      </button>
+    </div>
+    ${feed.bio ? `<p class="discovery-item-bio">${esc(feed.bio)}</p>` : ''}
+    ${
+      article
+        ? `<button
+            type="button"
+            class="pack-feed-latest"
+            data-action="open-summary-article"
+            data-article-id="${esc(article.id)}"
+            data-blog-id="${esc(feed.id)}"
+          >
+            <span class="creator-section-title">Latest article</span>
+            <span class="pack-feed-latest-title" dir="auto">${esc(article.title || 'Untitled')}</span>
+            <span class="creator-archive-meta">${esc(formatAge(article.publishedAt))} · ${Number(article.estimatedReadMinutes) || 1} min read</span>
+          </button>`
+        : `<span class="pack-feed-no-article">No indexed posts from this blog yet.</span>`
+    }
+    <div class="browse-item-footer">
+      <div class="browse-tags">${topicLabels
+        .map((label) => `<span class="creator-topic">${esc(label)}</span>`)
+        .join('')}</div>
+    </div>
+  </article>`;
+}
+
+function renderPackPageHtml() {
+  const topbar = `<header class="discovery-topbar pack-topbar">
+    <button type="button" class="chrome-pill discovery-back-btn" data-action="back-to-browse" aria-label="Back to Discover">
+      ${icon('back', { size: 15 })}
+      <span>Discover</span>
+    </button>
+    <span class="discovery-topbar-brand">
+      <span class="brand-orb" aria-hidden="true"></span>
+      <span class="discovery-topbar-label">Curated pack</span>
+    </span>
+  </header>`;
+  let body = '';
+  if (packLoading && !packData) {
+    body = `<section class="hub-card hub-loading-card" role="status">
+      <span class="hub-kicker">Curated pack</span>
+      <h1 id="pack-page-title" class="discovery-title">Loading pack…</h1>
+    </section>`;
+  } else if (packError && !packData) {
+    body = `<section class="hub-card hub-error-card" role="alert">
+      <span class="hub-kicker">Curated pack</span>
+      <h1 id="pack-page-title" class="discovery-title">${packErrorStatus === 404 ? 'Pack not found' : 'Could not load this pack'}</h1>
+      <p class="saved-empty">${esc(packError)}</p>
+      <div class="hub-error-actions">
+        ${packErrorStatus === 404 ? '' : `<button type="button" class="btn-primary" data-action="retry-pack" data-pack-id="${esc(packId || '')}">Try again</button>`}
+        <button type="button" class="btn-secondary" data-action="back-to-browse">Back to Discover</button>
+      </div>
+    </section>`;
+  } else if (packData?.pack) {
+    const pack = packData.pack;
+    const feeds = Array.isArray(pack.feeds) ? pack.feeds : [];
+    const topicLabels = (pack.topics || []).map(topicLabelById).filter(Boolean);
+    const allFollowing =
+      feeds.length > 0 && feeds.every((feed) => state.followedFeedIds.includes(feed.id));
+    const opmlUrl = `/api/packs/${encodeURIComponent(pack.id)}/opml`;
+    body = `
+      <nav class="pack-breadcrumb" aria-label="Breadcrumb">
+        <button type="button" class="btn-link" data-action="back-to-browse">Discover</button>
+        <span aria-hidden="true">/</span>
+        <span>Curated pack</span>
+      </nav>
+      <header class="pack-header">
+        <span class="hub-kicker">Curated pack</span>
+        <h1 id="pack-page-title" class="discovery-title" dir="auto">${esc(pack.title || 'Pack')}</h1>
+        <p class="pack-description">${esc(pack.description || '')}</p>
+        ${
+          topicLabels.length
+            ? `<div class="creator-topics">${topicLabels
+                .map((label) => `<span class="creator-topic">${esc(label)}</span>`)
+                .join('')}</div>`
+            : ''
+        }
+        <div class="pack-actions">
+          <button
+            type="button"
+            class="btn-primary pack-follow-btn ${allFollowing ? 'is-following' : ''}"
+            data-action="follow-pack"
+            data-pack-id="${esc(pack.id)}"
+            aria-pressed="${allFollowing ? 'true' : 'false'}"
+            ${packFollowBusy ? 'disabled' : ''}
+          >
+            ${icon(allFollowing ? 'following' : 'follow', { size: 15 })}
+            <span>${packFollowBusy ? 'Following…' : allFollowing ? 'Following' : 'Follow pack'}</span>
+          </button>
+          <a class="btn-secondary pack-opml-link" href="${esc(opmlUrl)}" download>
+            ${icon('arrowDown', { size: 15 })}
+            <span>Import pack as OPML</span>
+          </a>
+        </div>
+        <p id="pack-follow-status" class="pack-follow-status">${
+          feeds.length
+            ? `${feeds.length} ${feeds.length === 1 ? 'blog' : 'blogs'} in this pack${allFollowing ? ' · Following all' : ''}`
+            : 'No visible blogs in this pack yet.'
+        }</p>
+      </header>
+      <section class="pack-feeds-section" aria-label="Blogs in this pack">
+        <div class="hub-section-head">
+          <div><span class="hub-kicker">Blogs</span><h2>In this pack</h2></div>
+          <span class="browse-count">${feeds.length} ${feeds.length === 1 ? 'blog' : 'blogs'}</span>
+        </div>
+        ${
+          feeds.length
+            ? `<div class="pack-feeds-list">${feeds
+                .map((feed) =>
+                  renderPackFeedItemHtml(feed, packData.articleByFeed?.get(feed.id) || null)
+                )
+                .join('')}</div>`
+            : `<p class="saved-empty">No visible blogs in this pack yet.</p>`
+        }
+      </section>
+    `;
+  }
+  return `<div class="sheet-backdrop is-discovery-page" data-action="close-backdrop">
+    <section class="sheet-panel discovery-page-panel discovery-subpage-panel" role="dialog" aria-modal="true" aria-labelledby="pack-page-title">
+      ${topbar}
+      <div class="discovery-body">
+        <div class="discovery-shell pack-shell">${body}</div>
+      </div>
+      ${renderMobileBottomTabsHtml('browse')}
+    </section>
+  </div>`;
+}
+
+function patchPackFollowUi() {
+  if (!packId) return;
+  const pack = packData?.pack;
+  if (!pack) return;
+  const feeds = Array.isArray(pack.feeds) ? pack.feeds : [];
+  const allFollowing =
+    feeds.length > 0 && feeds.every((feed) => state.followedFeedIds.includes(feed.id));
+  sheetMount.querySelectorAll('[data-action="follow-pack"]').forEach((btn) => {
+    btn.setAttribute('aria-pressed', allFollowing ? 'true' : 'false');
+    btn.classList.toggle('is-following', allFollowing);
+    if (btn instanceof HTMLButtonElement) btn.disabled = packFollowBusy;
+    const label = btn.querySelector('span');
+    if (label) {
+      label.textContent = packFollowBusy
+        ? 'Following…'
+        : allFollowing
+        ? 'Following'
+        : 'Follow pack';
+    }
+    const svg = btn.querySelector('svg');
+    if (svg) svg.outerHTML = icon(allFollowing ? 'following' : 'follow', { size: 15 });
+  });
+  const status = document.getElementById('pack-follow-status');
+  if (status) {
+    status.textContent = feeds.length
+      ? `${feeds.length} ${feeds.length === 1 ? 'blog' : 'blogs'} in this pack${allFollowing ? ' · Following all' : ''}`
+      : 'No visible blogs in this pack yet.';
+  }
+}
+
+async function handleFollowPack(targetPackId) {
+  const id = targetPackId || packId;
+  if (!id || packFollowBusy) return;
+  const pack = packData?.pack && packData.pack.id === id ? packData.pack : null;
+  const feeds = Array.isArray(pack?.feeds) ? pack.feeds : [];
+  const allFollowing =
+    feeds.length > 0 && feeds.every((feed) => state.followedFeedIds.includes(feed.id));
+  if (allFollowing) {
+    showToast('You already follow every blog in this pack');
+    return;
+  }
+  packFollowBusy = true;
+  patchPackFollowUi();
+  try {
+    const res = await followPack(id);
+    if (packId !== id) return;
+    applyServerTaste(res?.taste);
+    invalidateStreamCaches();
+    packFollowBusy = false;
+    renderSheet();
+    showToast(`Following ${pack?.title || 'pack'}`);
+  } catch (err) {
+    if (packId !== id) return;
+    packFollowBusy = false;
+    patchPackFollowUi();
+    showToast(errorMessageForAction(err, 'Could not follow this pack. Try again.'));
+  }
+}
+
+function discoveryDeckCurrentItem() {
+  if (!Array.isArray(discoveryDeckItems) || discoveryDeckItems.length === 0) return null;
+  const idx = Math.max(0, Math.min(discoveryDeckIndex, discoveryDeckItems.length - 1));
+  return discoveryDeckItems[idx] || null;
+}
+
+async function loadDiscoveryDeck() {
+  if (!isAuthenticatedStreamActive()) return;
+  const token = ++discoveryDeckToken;
+  discoveryDeckLoading = true;
+  discoveryDeckError = '';
+  discoveryDeckItems = [];
+  discoveryDeckIndex = 0;
+  discoveryDeckBusy = false;
+  if (discoveryDeckOpen) renderSheet();
+  try {
+    const data = await getDiscoveryDeck({ ...discoveryDeckControls });
+    if (token !== discoveryDeckToken || !discoveryDeckOpen) return;
+    discoveryDeckDate = typeof data?.date === 'string' ? data.date : '';
+    const items = Array.isArray(data?.items) ? data.items : [];
+    items.forEach((item) => {
+      if (!item || !item.id) return;
+      registerBlog(item);
+      if (item.latestArticle && item.latestArticle.id) {
+        registerArticle({ ...item.latestArticle, feedId: item.id, blog: item });
+      }
+    });
+    discoveryDeckItems = items.filter((item) => item && item.id);
+    discoveryDeckIndex = 0;
+  } catch (err) {
+    if (token !== discoveryDeckToken) return;
+    discoveryDeckError = errorMessageForAction(
+      err,
+      'Could not load the discovery deck. Try again when online.'
+    );
+  } finally {
+    if (token === discoveryDeckToken) {
+      discoveryDeckLoading = false;
+      if (discoveryDeckOpen) {
+        renderSheet();
+        if (document.activeElement === document.body) focusInsideModal(sheetMount);
+      }
+    }
+  }
+}
+
+function openDiscoveryDeckPage({ replaceHistory = false, from = 'browse' } = {}) {
+  if (!isAuthenticatedStreamActive()) return;
+  captureFocusForModal();
+  closeExistingSurfacesForDiscovery();
+  clearDiscoveryPageState();
+  pushOrReplaceUiLayer('deck', '/browse/deck', { replace: replaceHistory, from });
+  discoveryDeckOpen = true;
+  renderSheet();
+  syncBackgroundInert();
+  focusInsideModal(sheetMount);
+  loadDiscoveryDeck();
+}
+
+function deckOpenCurrentBlog() {
+  const item = discoveryDeckCurrentItem();
+  if (!item) return;
+  openCreatorProfile(item.id);
+}
+
+async function deckFollowCurrent() {
+  if (!discoveryDeckOpen || discoveryDeckBusy) return;
+  const item = discoveryDeckCurrentItem();
+  if (!item) return;
+  const idx = discoveryDeckIndex;
+  const before = [...discoveryDeckItems];
+  const feedId = item.id;
+  const wasFollowing = state.followedFeedIds.includes(feedId);
+  discoveryDeckBusy = true;
+  try {
+    if (!wasFollowing) await toggleFollowBlog(feedId, { quiet: true });
+    if (!discoveryDeckOpen) return;
+    discoveryDeckItems = before.filter((entry) => entry.id !== feedId);
+    discoveryDeckIndex = Math.min(idx, Math.max(0, discoveryDeckItems.length - 1));
+    discoveryDeckBusy = false;
+    renderSheet();
+    if (wasFollowing) {
+      showToast(`Already following ${item.title}`);
+      return;
+    }
+    showToast(`Following ${item.title}`, {
+      undoLabel: 'Undo',
+      onUndo: async () => {
+        try {
+          await toggleFollowBlog(feedId, { quiet: true });
+        } catch {}
+        if (!discoveryDeckOpen) return;
+        if (!discoveryDeckItems.some((entry) => entry.id === feedId)) {
+          const restored = [...discoveryDeckItems];
+          restored.splice(Math.min(idx, restored.length), 0, item);
+          discoveryDeckItems = restored;
+          discoveryDeckIndex = Math.min(idx, Math.max(0, restored.length - 1));
+          renderSheet();
+        }
+      }
+    });
+  } catch {
+    if (!discoveryDeckOpen) return;
+    discoveryDeckBusy = false;
+    renderSheet();
+    showToast('Could not update follow. Try again.');
+  }
+}
+
+async function deckDismissCurrent() {
+  if (!discoveryDeckOpen || discoveryDeckBusy) return;
+  const item = discoveryDeckCurrentItem();
+  if (!item) return;
+  const idx = discoveryDeckIndex;
+  const before = [...discoveryDeckItems];
+  const feedId = item.id;
+  discoveryDeckBusy = true;
+  discoveryDeckItems = before.filter((entry) => entry.id !== feedId);
+  discoveryDeckIndex = Math.min(idx, Math.max(0, discoveryDeckItems.length - 1));
+  renderSheet();
+  try {
+    await dismissDiscoveryFeed(feedId);
+  } catch (err) {
+    if (!discoveryDeckOpen) return;
+    discoveryDeckBusy = false;
+    const restored = [...discoveryDeckItems];
+    if (!restored.some((entry) => entry.id === feedId)) {
+      restored.splice(Math.min(idx, restored.length), 0, item);
+    }
+    discoveryDeckItems = restored;
+    discoveryDeckIndex = Math.min(idx, Math.max(0, restored.length - 1));
+    renderSheet();
+    showToast(errorMessageForAction(err, 'Could not hide that suggestion. Try again.'));
+    return;
+  }
+  if (!discoveryDeckOpen) return;
+  discoveryDeckBusy = false;
+  renderSheet();
+  showToast(`Not for me: ${item.title}`, {
+    undoLabel: 'Undo',
+    onUndo: async () => {
+      try {
+        await undismissDiscoveryFeed(feedId);
+      } catch {
+        showToast('Could not restore that suggestion.');
+        return;
+      }
+      if (!discoveryDeckOpen) return;
+      if (!discoveryDeckItems.some((entry) => entry.id === feedId)) {
+        const restored = [...discoveryDeckItems];
+        restored.splice(Math.min(idx, restored.length), 0, item);
+        discoveryDeckItems = restored;
+        discoveryDeckIndex = Math.min(idx, Math.max(0, restored.length - 1));
+        renderSheet();
+      }
+    }
+  });
+}
+
+function deckJumpTo(index) {
+  if (!discoveryDeckOpen || !Number.isInteger(index)) return;
+  if (index < 0 || index >= discoveryDeckItems.length || index === discoveryDeckIndex) return;
+  discoveryDeckIndex = index;
+  discoveryDeckBusy = false;
+  renderSheet();
+  const item = discoveryDeckCurrentItem();
+  if (item) announce(`Suggestion ${index + 1} of ${discoveryDeckItems.length}: ${item.title}`);
+}
+
+function toggleDiscoveryDeckControl(control) {
+  if (!['includeNew', 'boostIndependent', 'topicsOnly'].includes(control)) return;
+  discoveryDeckControls = {
+    ...discoveryDeckControls,
+    [control]: !discoveryDeckControls[control]
+  };
+  saveDiscoveryDeckControls();
+  loadDiscoveryDeck();
+}
+
+function resetDiscoveryDeckControls() {
+  discoveryDeckControls = { includeNew: true, boostIndependent: true, topicsOnly: false };
+  saveDiscoveryDeckControls();
+  loadDiscoveryDeck();
+}
+
+function renderDiscoveryDeckPageHtml() {
+  const total = discoveryDeckItems.length;
+  const current = discoveryDeckCurrentItem();
+  const idx = total ? Math.max(0, Math.min(discoveryDeckIndex, total - 1)) : 0;
+  const next = total > 1 ? discoveryDeckItems[Math.min(idx + 1, total - 1)] || null : null;
+  const controls = [
+    ['includeNew', 'Include new blogs'],
+    ['boostIndependent', 'Small web boost'],
+    ['topicsOnly', 'Topics I follow only']
+  ];
+  const progressText = discoveryDeckLoading
+    ? 'Loading…'
+    : total
+    ? `${idx + 1} of ${total}`
+    : 'Empty';
+
+  let body = '';
+  if (discoveryDeckLoading && total === 0) {
+    body = `<section class="hub-card hub-loading-card" role="status">
+      <span class="hub-kicker">Discovery deck</span>
+      <h1 id="deck-page-title" class="discovery-title">Shuffling today’s suggestions…</h1>
+      <p class="discovery-sub">Ranking blogs from your topics, follows, and saved blogroll links.</p>
+    </section>`;
+  } else if (discoveryDeckError && total === 0) {
+    body = `<section class="hub-card hub-error-card" role="alert">
+      <span class="hub-kicker">Discovery deck</span>
+      <h1 id="deck-page-title" class="discovery-title">Could not load the deck</h1>
+      <p class="saved-empty">${esc(discoveryDeckError)}</p>
+      <div class="hub-error-actions">
+        <button type="button" class="btn-primary" data-action="refresh-deck">Try again</button>
+        <button type="button" class="btn-secondary" data-action="back-to-browse">Back to Discover</button>
+      </div>
+    </section>`;
+  } else if (!current) {
+    body = `<section class="hub-card deck-empty-card">
+      <span class="hub-kicker">Discovery deck</span>
+      <h1 id="deck-page-title" class="discovery-title">You’re through today’s deck.</h1>
+      <p class="discovery-sub">Fresh suggestions are built each day, and private dismissals stay out of your queue. Change the controls or refresh to look again.</p>
+      <div class="hub-error-actions">
+        <button type="button" class="btn-primary" data-action="refresh-deck">Refresh suggestions</button>
+        <button type="button" class="btn-secondary" data-action="reset-deck-controls">Reset filters</button>
+        <button type="button" class="btn-secondary" data-action="back-to-browse">Back to Discover</button>
+      </div>
+    </section>`;
+  } else {
+    const accent = safeAccentHex(state.theme === 'dark' ? current.accentDark : current.accentLight);
+    const letter = esc((current.title || '?').trim()[0] || '?');
+    const topicLabels = (current.topics || []).map(topicLabelById).filter(Boolean);
+    const latest = current.latestArticle || null;
+    const latestCover = latest?.heroImage
+      ? proxiedMediaUrl(latest.heroImage.proxiedUrl || latest.heroImage.url)
+      : '';
+    const isFollowing = state.followedFeedIds.includes(current.id);
+    body = `
+      <div class="deck-progress-row">
+        <span class="hub-kicker">Today’s deck</span>
+        <span class="deck-progress-text" role="status">${esc(progressText)}</span>
+      </div>
+      <article class="deck-card" aria-label="Suggested blog ${esc(current.title || '')}">
+        <span class="deck-reason">${esc(current.reasonLabel || 'Independent web pick')}</span>
+        <div class="deck-identity">
+          <span class="blog-monogram deck-avatar" style="background: ${accent};" aria-hidden="true">${letter}</span>
+          <div class="deck-identity-text">
+            <h1 id="deck-page-title" class="deck-blog-title" dir="auto">${esc(current.title || 'Untitled Blog')}</h1>
+            <span class="discovery-item-domain">${esc(current.domain || '')}</span>
+          </div>
+        </div>
+        ${current.bio ? `<p class="deck-bio">${esc(current.bio)}</p>` : ''}
+        ${
+          topicLabels.length
+            ? `<div class="creator-topics">${topicLabels
+                .map((label) => `<span class="creator-topic">${esc(label)}</span>`)
+                .join('')}</div>`
+            : ''
+        }
+        ${
+          latest
+            ? `<div class="deck-article">
+                ${
+                  latestCover
+                    ? `<div class="deck-article-cover"><img src="${esc(latestCover)}" alt="" loading="lazy" decoding="async" /></div>`
+                    : ''
+                }
+                <span class="creator-section-title">Latest article</span>
+                <button
+                  type="button"
+                  class="deck-article-title-btn"
+                  data-action="open-summary-article"
+                  data-article-id="${esc(latest.id)}"
+                  data-blog-id="${esc(current.id)}"
+                  dir="auto"
+                >${esc(latest.title || 'Untitled')}</button>
+                ${latest.hookExcerpt ? `<p class="deck-article-excerpt">${esc(trimHeroExcerpt(latest.hookExcerpt, 190))}</p>` : ''}
+                <span class="creator-archive-meta">${esc(formatAge(latest.publishedAt))} · ${Number(latest.estimatedReadMinutes) || 1} min read</span>
+              </div>`
+            : `<p class="deck-no-article">No indexed article yet — open the blog to take a look.</p>`
+        }
+        <div class="deck-actions">
+          <button
+            type="button"
+            class="btn-primary ${isFollowing ? 'is-following' : ''}"
+            data-action="deck-follow"
+            data-blog-id="${esc(current.id)}"
+            aria-pressed="${isFollowing ? 'true' : 'false'}"
+            ${discoveryDeckBusy ? 'disabled' : ''}
+          >
+            ${icon(isFollowing ? 'following' : 'follow', { size: 15 })}
+            <span>${isFollowing ? 'Following' : 'Follow blog'}</span>
+          </button>
+          <button
+            type="button"
+            class="btn-secondary"
+            data-action="deck-dismiss"
+            data-blog-id="${esc(current.id)}"
+            ${discoveryDeckBusy ? 'disabled' : ''}
+          >
+            ${icon('thumbDown', { size: 15 })}
+            <span>Not for me</span>
+          </button>
+          <button
+            type="button"
+            class="btn-secondary"
+            data-action="open-creator-profile"
+            data-blog-id="${esc(current.id)}"
+          >
+            Open blog
+          </button>
+        </div>
+        <p class="deck-key-hints"><kbd>F</kbd> Follow · <kbd>N</kbd> Not for me · <kbd>Enter</kbd> Open blog · <kbd>Esc</kbd> Close</p>
+      </article>
+      <section class="deck-queue-section" aria-label="Queue">
+        <div class="hub-section-head">
+          <div><span class="hub-kicker">Queue</span><h2>Up next</h2></div>
+          <span class="browse-count">${total} ${total === 1 ? 'blog' : 'blogs'}</span>
+        </div>
+        ${
+          next
+            ? `<div class="deck-next-up">
+                <span class="creator-section-title">Next up</span>
+                <span class="deck-next-title" dir="auto">${esc(next.title || 'Untitled Blog')}</span>
+                <span class="discovery-item-domain">${esc(next.domain || '')}</span>
+              </div>`
+            : `<p class="saved-empty">This is the last suggestion in today’s deck.</p>`
+        }
+        <ol class="deck-queue-list">
+          ${discoveryDeckItems
+            .map(
+              (item, index) => `<li>
+                <button
+                  type="button"
+                  class="deck-queue-item ${index === idx ? 'is-current' : ''}"
+                  data-action="deck-jump"
+                  data-index="${index}"
+                  ${index === idx ? 'aria-current="true"' : ''}
+                >
+                  <span class="deck-queue-index">${index + 1}</span>
+                  <span class="deck-queue-text">
+                    <span class="deck-queue-title" dir="auto">${esc(item.title || 'Untitled Blog')}</span>
+                    <span class="deck-queue-domain">${esc(item.domain || '')}</span>
+                  </span>
+                </button>
+              </li>`
+            )
+            .join('')}
+        </ol>
+      </section>
+    `;
+  }
+
+  return `<div class="sheet-backdrop is-discovery-page" data-action="close-backdrop">
+    <section class="sheet-panel discovery-page-panel discovery-subpage-panel" role="dialog" aria-modal="true" aria-labelledby="deck-page-title">
+      <header class="discovery-topbar deck-topbar">
+        <button type="button" class="chrome-pill discovery-back-btn" data-action="back-to-browse" aria-label="Back to Discover">
+          ${icon('back', { size: 15 })}
+          <span>Discover</span>
+        </button>
+        <span class="discovery-topbar-brand">
+          <span class="brand-orb" aria-hidden="true"></span>
+          <span class="discovery-topbar-label">Discovery Deck</span>
+        </span>
+        <span class="deck-progress" role="status">${esc(progressText)}</span>
+      </header>
+      <div class="discovery-body">
+        <div class="discovery-shell deck-shell">
+          <section class="deck-controls" aria-label="Deck settings">
+            ${controls
+              .map(
+                ([id, label]) => `<button
+                  type="button"
+                  class="deck-control-btn"
+                  data-action="toggle-deck-control"
+                  data-control="${id}"
+                  aria-pressed="${discoveryDeckControls[id] ? 'true' : 'false'}"
+                >${icon(discoveryDeckControls[id] ? 'following' : 'follow', { size: 14 })}<span>${label}</span></button>`
+              )
+              .join('')}
+          </section>
+          ${body}
+        </div>
+      </div>
+      ${renderMobileBottomTabsHtml('browse')}
+    </section>
+  </div>`;
 }
 
 function captureTuneUiState() {
@@ -8444,7 +10366,8 @@ function openAccountSheet({ replaceHistory = false } = {}) {
   if (moreSheetArticleId) moreSheetArticleId = null;
   if (savedShelfOpen) savedShelfOpen = false;
   if (creatorFeedId) clearCreatorProfileState();
-  if (browseOpen) browseOpen = false;
+  if (moreBlogId) clearMoreBlogState();
+  if (browseOpen || packId || discoveryDeckOpen) clearDiscoveryPageState();
   if (profileOpen) closeProfileState();
   if (publicProfileUsername) closePublicProfileState();
   if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
@@ -8757,7 +10680,8 @@ function openSettingsPage(section = 'reading', { replaceHistory = false } = {}) 
   if (readerState) closeReaderState();
   if (savedShelfOpen) savedShelfOpen = false;
   if (accountOpen) accountOpen = false;
-  if (browseOpen) browseOpen = false;
+  if (browseOpen || packId || discoveryDeckOpen) clearDiscoveryPageState();
+  if (moreBlogId) clearMoreBlogState();
   if (searchOpen) searchOpen = false;
   if (creatorFeedId) clearCreatorProfileState();
   if (profileOpen) closeProfileState();
@@ -9423,7 +11347,8 @@ function openProfilePage({ replaceHistory = false } = {}) {
   if (readerState) closeReaderState();
   if (savedShelfOpen) savedShelfOpen = false;
   if (accountOpen) accountOpen = false;
-  if (browseOpen) browseOpen = false;
+  if (browseOpen || packId || discoveryDeckOpen) clearDiscoveryPageState();
+  if (moreBlogId) clearMoreBlogState();
   if (searchOpen) searchOpen = false;
   if (creatorFeedId) clearCreatorProfileState();
   if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
@@ -9861,7 +11786,8 @@ async function openPublicProfile(username, { replaceHistory = false } = {}) {
   if (readerState) closeReaderState();
   if (savedShelfOpen) savedShelfOpen = false;
   if (accountOpen) accountOpen = false;
-  if (browseOpen) browseOpen = false;
+  if (browseOpen || packId || discoveryDeckOpen) clearDiscoveryPageState();
+  if (moreBlogId) clearMoreBlogState();
   if (searchOpen) searchOpen = false;
   if (creatorFeedId) clearCreatorProfileState();
   if (profileOpen) closeProfileState();
@@ -10252,6 +12178,10 @@ function renderSheet() {
 }
 
 function renderSheetInner() {
+  if (moreBlogId) {
+    sheetMount.innerHTML = renderMoreBlogSheetHtml();
+    return;
+  }
   if (creatorFeedId) {
     sheetMount.innerHTML = renderCreatorProfileSheetHtml();
     return;
@@ -10268,69 +12198,20 @@ function renderSheetInner() {
     sheetMount.innerHTML = renderPublicProfilePageHtml();
     return;
   }
-  if (accountOpen) {
-    sheetMount.innerHTML = renderAccountSheetHtml();
+  if (packId) {
+    sheetMount.innerHTML = renderPackPageHtml();
+    return;
+  }
+  if (discoveryDeckOpen) {
+    sheetMount.innerHTML = renderDiscoveryDeckPageHtml();
     return;
   }
   if (browseOpen) {
-    sheetMount.innerHTML = `
-      <div class="sheet-backdrop" data-action="close-backdrop">
-        <section class="sheet-panel browse-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-browse-title">
-          <header class="sheet-header">
-            <div class="saved-page-heading">
-              <h2 id="sheet-browse-title" class="sheet-title">Browse blogs</h2>
-              <span id="browse-count" class="browse-count">${esc(browseCountLabel())}</span>
-            </div>
-            <button type="button" class="sheet-close-btn" data-action="close-browse" aria-label="Close blog directory">
-              ${icon('close', { size: 18 })}
-            </button>
-          </header>
-          <div class="sheet-body browse-body">
-            <label class="search-input-wrap">
-              ${icon('search', { size: 17 })}
-              <input
-                id="browse-search"
-                class="search-input"
-                type="search"
-                placeholder="Filter blogs by name, topic, or site…"
-                value="${esc(browseQuery)}"
-                autocomplete="off"
-                aria-label="Filter blogs"
-              />
-            </label>
-            <div class="topic-grid browse-topics" role="group" aria-label="Filter by topic">
-              <button
-                type="button"
-                class="topic-chip"
-                data-action="set-browse-topic"
-                data-topic-id="all"
-                aria-pressed="${browseTopic === 'all' ? 'true' : 'false'}"
-              >
-                ${icon('grid', { size: 15 })}
-                <span>All topics</span>
-              </button>
-              ${(topics || [])
-                .map(
-                  (topic) => `
-                <button
-                  type="button"
-                  class="topic-chip"
-                  data-action="set-browse-topic"
-                  data-topic-id="${esc(topic.id)}"
-                  aria-pressed="${browseTopic === topic.id ? 'true' : 'false'}"
-                >
-                  ${icon(topic.id, { size: 15 })}
-                  <span>${esc(topic.label)}</span>
-                </button>
-              `
-                )
-                .join('')}
-            </div>
-            <div id="browse-results">${renderBrowseResultsHtml()}</div>
-          </div>
-        </section>
-      </div>
-    `;
+    sheetMount.innerHTML = renderHubPageHtml();
+    return;
+  }
+  if (accountOpen) {
+    sheetMount.innerHTML = renderAccountSheetHtml();
     return;
   }
   if (searchOpen) {
@@ -10637,6 +12518,25 @@ window.addEventListener('popstate', async (event) => {
     ignoreNextHistoryPopstate = false;
     return;
   }
+  const normalizedPath = location.pathname.replace(/\/+$/, '') || '/';
+  const targetPackMatch = normalizedPath.match(/^\/browse\/packs\/([^/]+)$/);
+  const targetDiscovery =
+    normalizedPath === '/browse' ||
+    normalizedPath === '/browse/deck' ||
+    Boolean(targetPackMatch);
+  if ((isModalOpen() || aaPopoverOpen) && targetDiscovery) {
+    if (normalizedPath === '/browse') {
+      openBrowseHub({ replaceHistory: true });
+    } else if (normalizedPath === '/browse/deck') {
+      openDiscoveryDeckPage({ replaceHistory: true, from: 'browse' });
+    } else if (targetPackMatch) {
+      const targetPackId = safeDecodeRouteSegment(targetPackMatch[1]);
+      if (targetPackId) {
+        openPackPage(targetPackId, { replaceHistory: true, from: 'browse' });
+      }
+    }
+    return;
+  }
   if (isModalOpen() || aaPopoverOpen) {
     const hadSubmodal = Boolean(aaPopoverOpen || readerMoreOpen || readerLightbox);
     suppressHistoryBackOnClose = true;
@@ -10709,7 +12609,22 @@ window.addEventListener('popstate', async (event) => {
     openSearchSheet();
     return;
   } else if (layer === 'browse') {
-    openBrowseSheet();
+    openBrowseHub({ replaceHistory: true });
+    return;
+  } else if (layer === 'pack') {
+    const packMatch = location.pathname.match(/^\/browse\/packs\/([^/]+)$/);
+    if (packMatch) {
+      const targetPackId = safeDecodeRouteSegment(packMatch[1]);
+      if (targetPackId) {
+        await openPackPage(targetPackId, { replaceHistory: true, from: 'browse' });
+        return;
+      }
+    }
+  } else if (layer === 'deck' && location.pathname === '/browse/deck') {
+    openDiscoveryDeckPage({ replaceHistory: true, from: 'browse' });
+    return;
+  } else if (layer === 'more-blog' && event.state?.moreBlogId) {
+    openMoreBlogSheet(event.state.moreBlogId, { replaceHistory: true });
     return;
   } else if (layer === 'account') {
     openAccountSheet({ replaceHistory: true });
@@ -11247,7 +13162,7 @@ appEl.addEventListener('click', async (e) => {
       openSearchSheet();
       break;
     case 'open-browse':
-      openBrowseSheet();
+      openBrowseHub();
       break;
     case 'retry-deck':
       await loadActiveDeck();
@@ -11257,11 +13172,67 @@ appEl.addEventListener('click', async (e) => {
       break;
     case 'set-browse-topic':
       browseTopic = trigger.getAttribute('data-topic-id') || 'all';
-      patchBrowseResults();
+      patchHubDynamic();
       break;
     case 'retry-browse':
       loadBrowseFeeds({ refresh: true });
       break;
+    case 'retry-discovery':
+      loadDiscoveryData();
+      break;
+    case 'retry-hub-readers':
+      loadHubReaders({ refresh: true });
+      break;
+    case 'open-add-blog':
+      openSettingsPage('feeds');
+      break;
+    case 'open-summary-article':
+      await openSummaryArticle(trigger.getAttribute('data-article-id'), {
+        feedId: trigger.getAttribute('data-blog-id') || null
+      });
+      break;
+    case 'open-pack':
+      openPackPage(trigger.getAttribute('data-pack-id'));
+      break;
+    case 'retry-pack':
+      if (packId) loadPackData(packId);
+      break;
+    case 'back-to-browse':
+      if (packId || discoveryDeckOpen) leaveDiscoverySubroute();
+      else openBrowseHub({ replaceHistory: true });
+      break;
+    case 'follow-pack':
+      await handleFollowPack(trigger.getAttribute('data-pack-id'));
+      break;
+    case 'open-discovery-deck':
+      openDiscoveryDeckPage();
+      break;
+    case 'toggle-deck-control':
+      toggleDiscoveryDeckControl(trigger.getAttribute('data-control'));
+      break;
+    case 'deck-follow':
+      await deckFollowCurrent();
+      break;
+    case 'deck-dismiss':
+      await deckDismissCurrent();
+      break;
+    case 'deck-jump':
+      deckJumpTo(Number(trigger.getAttribute('data-index')));
+      break;
+    case 'refresh-deck':
+      loadDiscoveryDeck();
+      break;
+    case 'reset-deck-controls':
+      resetDiscoveryDeckControls();
+      break;
+    case 'open-reader-profile': {
+      const username = trigger.getAttribute('data-username') || '';
+      e.preventDefault();
+      if (!username) break;
+      if (String(authState.user?.username || '') === username) openProfilePage();
+      else await openPublicProfile(username);
+      break;
+    }
     case 'close-search':
       closeActiveModal();
       break;
@@ -11277,6 +13248,41 @@ appEl.addEventListener('click', async (e) => {
     case 'open-creator-profile':
       await openCreatorProfile(trigger.getAttribute('data-blog-id'));
       break;
+    case 'retry-creator-profile':
+      if (creatorFeedId) {
+        const targetId = creatorFeedId;
+        const tab = creatorTab;
+        clearCreatorProfileState();
+        renderSheet();
+        await openCreatorProfile(targetId, { replaceHistory: true, initialTab: tab });
+      }
+      break;
+    case 'set-creator-tab': {
+      const next = trigger.getAttribute('data-value');
+      if (['latest', 'archive', 'about', 'related'].includes(next)) {
+        creatorTab = next;
+        renderSheet();
+        const body = sheetMount.querySelector('.creator-profile-body');
+        if (body) body.scrollTop = 0;
+      }
+      break;
+    }
+    case 'read-creator-latest': {
+      const articleId = trigger.getAttribute('data-article-id') || creatorArchive[0]?.id;
+      if (!articleId) {
+        showToast('No posts indexed from this blog yet');
+        break;
+      }
+      const article = articleById.get(articleId);
+      if (!article) {
+        showToast('Could not open article');
+        break;
+      }
+      clearCreatorProfileState();
+      renderSheet();
+      openReaderFor(article, null);
+      break;
+    }
     case 'close-creator':
       closeActiveModal();
       break;
@@ -11288,6 +13294,32 @@ appEl.addEventListener('click', async (e) => {
       const article = articleById.get(articleId);
       if (!article) break;
       clearCreatorProfileState();
+      renderSheet();
+      openReaderFor(article, null);
+      break;
+    }
+    case 'open-more-blog':
+      openMoreBlogSheet(trigger.getAttribute('data-blog-id'));
+      break;
+    case 'close-more-blog':
+      closeActiveModal();
+      break;
+    case 'retry-more-blog':
+      if (moreBlogId) loadMoreBlogData(moreBlogId);
+      break;
+    case 'more-blog-browse': {
+      const blogId = trigger.getAttribute('data-blog-id') || moreBlogId;
+      if (blogId) await openCreatorProfile(blogId, { initialTab: 'archive' });
+      break;
+    }
+    case 'more-blog-article': {
+      const articleId = trigger.getAttribute('data-article-id');
+      const article = articleById.get(articleId);
+      if (!article) {
+        showToast('Could not open article');
+        break;
+      }
+      clearMoreBlogState();
       renderSheet();
       openReaderFor(article, null);
       break;
@@ -11692,24 +13724,61 @@ appEl.addEventListener('click', async (e) => {
     case 'profile-bottom-nav': {
       const target = trigger.getAttribute('data-target');
       if (target === 'profile') {
-        const body = sheetMount.querySelector('.profile-body');
-        if (body) body.scrollTo({ top: 0, behavior: scrollBehavior() });
+        if (profileOpen) {
+          const body = sheetMount.querySelector('.profile-body');
+          if (body) body.scrollTo({ top: 0, behavior: scrollBehavior() });
+          break;
+        }
+        openProfilePage();
         break;
       }
       if (target === 'browse') {
-        closeProfileState();
-        try {
-          history.replaceState({ riffleLayer: 'base' }, '', '/');
-        } catch {}
-        openBrowseSheet();
+        if (browseOpen && !packId && !discoveryDeckOpen) {
+          const body = sheetMount.querySelector('.discovery-body');
+          if (body) body.scrollTo({ top: 0, behavior: scrollBehavior() });
+          break;
+        }
+        if (packId || discoveryDeckOpen) {
+          leaveDiscoverySubroute();
+          break;
+        }
+        if (profileOpen) {
+          closeProfileState();
+          openBrowseHub({ replaceHistory: true });
+          break;
+        }
+        openBrowseHub();
         break;
       }
       if (target === 'saved') {
-        closeProfileState();
         openSavedPage('articles');
         break;
       }
-      closeActiveModal();
+      // Feed tab: clear sheet surfaces and return to the stream root.
+      if (readerState) closeReaderState();
+      if (savedShelfOpen) savedShelfOpen = false;
+      if (accountOpen) accountOpen = false;
+      if (searchOpen) {
+        searchOpen = false;
+        clearTimeout(searchDebounceTimer);
+        searchDebounceTimer = null;
+        searchRequestToken += 1;
+        searchLoading = false;
+        searchLoadingMore = false;
+      }
+      if (creatorFeedId) clearCreatorProfileState();
+      if (moreSheetArticleId) moreSheetArticleId = null;
+      if (moreBlogId) clearMoreBlogState();
+      if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
+      if (profileOpen) closeProfileState();
+      if (publicProfileUsername) closePublicProfileState();
+      clearDiscoveryPageState();
+      renderSheet();
+      syncBackgroundInert();
+      try {
+        history.replaceState({ riffleLayer: 'base' }, '', '/');
+      } catch {}
+      syncDocumentTitle();
       break;
     }
     case 'close-public-profile':
@@ -12058,7 +14127,7 @@ sheetMount.addEventListener('input', (e) => {
   }
   if (target.id === 'browse-search') {
     browseQuery = target.value;
-    patchBrowseResults();
+    patchHubDynamic();
     return;
   }
   if (
@@ -12116,6 +14185,28 @@ window.addEventListener('keydown', (e) => {
   openSearchSheet();
 });
 
+window.addEventListener('keydown', (e) => {
+  if (!discoveryDeckOpen || e.metaKey || e.ctrlKey || e.altKey) return;
+  if (
+    e.target instanceof Element &&
+    e.target.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]')
+  ) {
+    return;
+  }
+  const key = e.key.toLowerCase();
+  if (key === 'f') {
+    e.preventDefault();
+    deckFollowCurrent();
+  } else if (key === 'n') {
+    e.preventDefault();
+    deckDismissCurrent();
+  } else if (e.key === 'Enter') {
+    if (e.target instanceof Element && e.target.closest('button, a, summary')) return;
+    e.preventDefault();
+    deckOpenCurrentBlog();
+  }
+});
+
 opmlFileInput.addEventListener('change', async (e) => {
   const file = e.target.files?.[0];
   if (!file) return;
@@ -12167,6 +14258,10 @@ opmlFileInput.addEventListener('change', async (e) => {
     } else {
       await loadActiveDeck();
       if (isTuneSurfaceOpen()) await refreshTuneFeeds();
+      if (browseOpen) {
+        loadBrowseFeeds({ refresh: true });
+        loadDiscoveryData();
+      }
     }
   } catch (err) {
     const message = errorMessageForAction(err, 'Could not import that OPML file.');

@@ -174,6 +174,67 @@ for (const marker of [
   assert.ok(css.includes(marker), `app.css missing ${marker}`);
 }
 assert.ok(!css.includes('.river-footer'));
-assert.ok(sw.includes("CACHE_NAME = 'riffle-web-v9'"), 'service worker cache version should bump to v9');
+
+// Page 05 blog profile and page 06 discovery hub/pack/deck markers.
+for (const marker of [
+  "['latest', 'Latest']",
+  "['archive', 'Archive']",
+  "['about', 'About']",
+  "['related', 'Related']",
+  'Linked by this blog',
+  'Reading relationship',
+  'Browse all posts',
+  'data-action="open-more-blog"',
+  'More from this blog',
+  "pushOrReplaceUiLayer('pack'",
+  "pushOrReplaceUiLayer('deck'",
+  "pushOrReplaceUiLayer('browse', '/browse'",
+  'Find your next favorite blog.',
+  'Readers on this server',
+  "renderMobileBottomTabsHtml('browse')",
+  'data-action="deck-follow"',
+  'data-action="deck-dismiss"',
+  'data-action="toggle-deck-control"',
+  'data-action="follow-pack"',
+  '/api/packs/',
+  'data-action="open-discovery-deck"',
+  'data-action="open-reader-profile"',
+  'discoveryDeckControls'
+]) {
+  assert.ok(js.includes(marker), `app.js missing discovery/blog marker ${marker}`);
+}
+for (const exported of [
+  'getPacks',
+  'getPack',
+  'followPack',
+  'getDiscovery',
+  'getDiscoveryDeck',
+  'dismissDiscoveryFeed',
+  'undismissDiscoveryFeed'
+]) {
+  assert.ok(api.includes(`export async function ${exported}`), `api.js missing ${exported}`);
+}
+for (const marker of [
+  '.creator-tab-btn',
+  '.creator-featured-card',
+  '.creator-about-card',
+  '.more-blog-panel',
+  '.is-more-blog',
+  '.discovery-page-panel',
+  '.discovery-topbar',
+  '.hub-editorial-grid',
+  '.hub-packs-grid',
+  '.hub-story-card',
+  '.deck-card',
+  '.deck-queue-list',
+  '.pack-feeds-list'
+]) {
+  assert.ok(css.includes(marker), `app.css missing discovery/blog ${marker}`);
+}
+// Discovery surfaces do not display follower counts.
+const discoveryBlock = section(js, 'function filteredBrowseFeeds()', 'function captureTuneUiState()');
+assert.ok(!/follower/i.test(discoveryBlock), 'discovery UI must not show follower counts');
+assert.ok(!discoveryBlock.includes('readerHtml'), 'discovery hub/pack/deck should not rely on readerHtml');
+assert.ok(sw.includes("CACHE_NAME = 'riffle-web-v10'"), 'service worker cache version should bump to v10');
 
 console.log('frontend amber foundation tests passed');
