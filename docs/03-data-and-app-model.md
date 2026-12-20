@@ -218,9 +218,13 @@ export interface ReaderProfile {
   publicProfile: boolean;         // Opt-in; defaults private
   showSaved: boolean;             // Public shared shelf default on once public
   showHighlights: boolean;        // Public shared highlights default on once public
-  isAdmin: boolean;
   createdAt: string;
+  isSelf?: boolean;               // Present on GET /api/readers/:username
+  isFollowing?: boolean;          // Reader-to-reader follow state (never follower counts)
 }
+// Public shared shelf responses only include saved/highlighted items whose
+// feeds are visible to the viewer and omit saved article bodies/blocks/slides.
+// Private imported feeds are never exposed; private profiles return 404 to others.
 
 // user_follows (follower_id, followed_id, created_at): simple reader-to-reader
 // follow graph with no follower counts/badges exposed by the API.
@@ -331,4 +335,4 @@ Because there is no multi-tenant commercial bloat, the server API stays tiny and
 | `GET /api/image` | SSRF-safe image proxy with magic-byte validation, bounded concurrency, and cache. |
 | `/api/auth/*`, `GET/POST/DELETE /api/users*` | Login/setup/logout/password rotation, profile updates (`PATCH /api/auth/profile`), and admin account management; `/api/auth/status` reports `needsSetup` and `setupTokenRequired`. |
 
-SPA deep links `/articles/:id`, `/feeds/:id`, `/saved/*`, `/profile`, `/settings`, `/browse`, and `/u/:username` all serve `index.html`; new social/pack/discovery API routes inherit the session-cookie authentication and same-origin/JSON CSRF guards under `/api/*`.
+SPA deep links `/articles/:id`, `/feeds/:id`, `/saved/*`, `/profile`, `/settings`, `/browse`, `/browse/packs/:id`, `/browse/deck`, and `/u/:username` all serve `index.html`; new social/pack/discovery API routes inherit the session-cookie authentication and same-origin/JSON CSRF guards under `/api/*`.
