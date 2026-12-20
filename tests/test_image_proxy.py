@@ -136,6 +136,20 @@ def test_fetch_image_guardrails_with_mock_transport(monkeypatch):
             return httpx.Response(
                 200, headers={"content-type": "image/png"}, content=b"not really a png"
             )
+        if request.url.path == "/missing-type":
+            return httpx.Response(200, content=b"\x89PNG\r\n\x1a\nPNGDATA")
+        if request.url.path == "/octet-type":
+            return httpx.Response(
+                200,
+                headers={"content-type": "application/octet-stream"},
+                content=b"\xff\xd8\xffJPEGDATA",
+            )
+        if request.url.path == "/octet-fake":
+            return httpx.Response(
+                200,
+                headers={"content-type": "application/octet-stream"},
+                content=b"not an image",
+            )
         return httpx.Response(
             200,
             headers={"content-type": "image/png; charset=binary"},
@@ -145,6 +159,13 @@ def test_fetch_image_guardrails_with_mock_transport(monkeypatch):
     data, ctype = run(ok_handler)
     assert data == b"\x89PNG\r\n\x1a\nPNGDATA"
     assert ctype == "image/png"
+
+    sniffed_png, sniffed_ctype = run(ok_handler, url="https://allowed.example/missing-type")
+    assert sniffed_png == b"\x89PNG\r\n\x1a\nPNGDATA"
+    assert sniffed_ctype == "image/png"
+    sniffed_jpg, sniffed_jpg_ctype = run(ok_handler, url="https://allowed.example/octet-type")
+    assert sniffed_jpg == b"\xff\xd8\xffJPEGDATA"
+    assert sniffed_jpg_ctype == "image/jpeg"
 
     redirected, ctype = run(ok_handler, url="https://allowed.example/redirect")
     assert redirected == b"\x89PNG\r\n\x1a\nPNGDATA"
@@ -167,6 +188,7 @@ def test_fetch_image_guardrails_with_mock_transport(monkeypatch):
         ("/svg", 415),
         ("/empty", 502),
         ("/fake-png", 415),
+        ("/octet-fake", 415),
     ):
         with pytest.raises(images.ImageProxyError) as exc:
             run(ok_handler, url=f"https://allowed.example{path}")

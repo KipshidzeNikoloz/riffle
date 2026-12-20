@@ -134,7 +134,12 @@ async def fetch_image(
                     content_type = (
                         (response.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
                     )
-                    if content_type not in ALLOWED_IMAGE_TYPES:
+                    flexible_type = content_type in (
+                        "",
+                        "application/octet-stream",
+                        "binary/octet-stream",
+                    )
+                    if content_type not in ALLOWED_IMAGE_TYPES and not flexible_type:
                         raise ImageProxyError(415, "Unsupported image content type")
                     if content_type == "image/jpg":
                         content_type = "image/jpeg"
@@ -151,7 +156,12 @@ async def fetch_image(
                     data = b"".join(chunks)
                     if not data:
                         raise ImageProxyError(502, "Empty image response")
-                    if _sniff_image_type(data) != content_type:
+                    sniffed = _sniff_image_type(data)
+                    if sniffed is None:
+                        raise ImageProxyError(415, "Unsupported image content type")
+                    if flexible_type:
+                        content_type = sniffed
+                    elif sniffed != content_type:
                         raise ImageProxyError(415, "Image bytes do not match declared type")
                     return data, content_type
     except ImageProxyError:
