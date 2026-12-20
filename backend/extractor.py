@@ -193,6 +193,41 @@ SENTENCE_END_RE = re.compile(r"[.!?][\"'”’)\]]*(?=\s|$)")
 NUMERIC_HOST_PART_RE = re.compile(r"(?:0x[0-9a-f]+|[0-9]+)", re.IGNORECASE)
 
 
+def _parse_html(markup: str) -> BeautifulSoup:
+    return BeautifulSoup(markup, "lxml")
+
+
+def _content_root(soup: BeautifulSoup) -> BeautifulSoup | Tag:
+    return soup.body if soup.body else soup
+
+
+def _serialize_fragment(soup: BeautifulSoup) -> str:
+    return _content_root(soup).decode_contents()
+
+
+def _smooth_soup(soup: BeautifulSoup) -> None:
+    """Iteratively merge adjacent NavigableStrings (iterative Tag.smooth)."""
+    stack = [soup]
+    while stack:
+        node = stack.pop()
+        if not isinstance(node, Tag):
+            continue
+        for child in list(node.contents):
+            if isinstance(child, Tag):
+                stack.append(child)
+        contents = node.contents
+        marked = [
+            i
+            for i in range(len(contents) - 1)
+            if type(contents[i]) is NavigableString and type(contents[i + 1]) is NavigableString
+        ]
+        for i in reversed(marked):
+            a = node.contents[i]
+            b = node.contents[i + 1]
+            b.extract()
+            a.replace_with(NavigableString(a + b))
+
+
 def _scrub_text(text: Any) -> str:
     if not isinstance(text, str):
         return ""
@@ -417,28 +452,32 @@ def _promote_and_resolve_images(soup: BeautifulSoup, base_url: str = "") -> None
                 img["src"] = chosen
 
 
+def _resolve_relative_urls_in_soup(soup: BeautifulSoup, base_url: str) -> None:
+    _promote_and_resolve_images(soup, base_url)
+    if not _validate_url(base_url):
+        return
+    for tag in soup.find_all("a"):
+        val = tag.get("href")
+        if not isinstance(val, str):
+            continue
+        stripped = val.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        low = stripped.lower()
+        if low.startswith(("http://", "https://", "data:", "javascript:", "vbscript:", "mailto:")):
+            continue
+        joined = _safe_urljoin(base_url, stripped)
+        if joined:
+            tag["href"] = joined
+
+
 def _resolve_relative_urls(raw_html: str, base_url: str) -> str:
     """Resolve relative href/src URLs and promote lazy-loaded image attributes."""
     if not raw_html:
         return raw_html
-    soup = BeautifulSoup(raw_html, "html.parser")
-    _promote_and_resolve_images(soup, base_url)
-    if _validate_url(base_url):
-        for tag in soup.find_all("a"):
-            val = tag.get("href")
-            if not isinstance(val, str):
-                continue
-            stripped = val.strip()
-            if not stripped or stripped.startswith("#"):
-                continue
-            low = stripped.lower()
-            if low.startswith(("http://", "https://", "data:", "javascript:", "vbscript:", "mailto:")):
-                continue
-            joined = _safe_urljoin(base_url, stripped)
-            if joined:
-                tag["href"] = joined
-    body = soup.body
-    return body.decode_contents() if body else soup.decode_contents()
+    soup = _parse_html(raw_html)
+    _resolve_relative_urls_in_soup(soup, base_url)
+    return _serialize_fragment(soup)
 
 
 def _extract_language(tag: Tag) -> str:
@@ -458,14 +497,7 @@ def _extract_language(tag: Tag) -> str:
     return ""
 
 
-def sanitize_html(raw_html: str) -> str:
-    """Strict allowlist HTML sanitizer preserving semantic reading markup and resume anchors."""
-    raw_html = _scrub_text(raw_html)
-    if not raw_html.strip():
-        return ""
-
-    soup = BeautifulSoup(raw_html, "html.parser")
-
+def _sanitize_soup(soup: BeautifulSoup) -> None:
     for comment in soup.find_all(string=lambda s: isinstance(s, Comment)):
         comment.extract()
 
@@ -566,9 +598,15 @@ def sanitize_html(raw_html: str) -> str:
 
         tag.attrs = new_attrs
 
-    body = soup.body
-    out = body.decode_contents() if body else soup.decode_contents()
-    return out.strip()
+
+def sanitize_html(raw_html: str) -> str:
+    """Strict allowlist HTML sanitizer preserving semantic reading markup and resume anchors."""
+    raw_html = _scrub_text(raw_html)
+    if not raw_html.strip():
+        return ""
+    soup = _parse_html(raw_html)
+    _sanitize_soup(soup)
+    return _serialize_fragment(soup).strip()
 
 
 def _is_meta_opener(text: str) -> bool:
@@ -791,29 +829,31 @@ def _strip_boilerplate_text(text: str) -> str:
     return cleaned
 
 
-def _strip_boilerplate_from_html(reader_html: str) -> str:
-    if not reader_html:
-        return reader_html
-    soup = BeautifulSoup(reader_html, "html.parser")
+def _strip_boilerplate_in_soup(soup: BeautifulSoup) -> bool:
     changed = False
-    for tag in soup.find_all(["p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote"]):
+    for tag in _content_root(soup).find_all(["p", "h1", "h2", "h3", "h4", "h5", "h6", "blockquote"]):
         if tag.find_parent("blockquote") is not None and tag.name != "blockquote":
             continue
         text = _normalize_ws(tag.get_text(" "))
         if text and not _strip_boilerplate_text(text):
             tag.decompose()
             changed = True
-    return soup.decode_contents().strip() if changed else reader_html
+    return changed
 
 
-def _html_to_blocks_with_nodes(clean_html: str) -> tuple[list[dict[str, Any]], int, list[Tag], BeautifulSoup | None]:
-    clean_html = _scrub_text(clean_html)
-    if not clean_html.strip():
-        return [], 0, [], None
+def _strip_boilerplate_from_html(reader_html: str) -> str:
+    if not reader_html:
+        return reader_html
+    soup = _parse_html(reader_html)
+    changed = _strip_boilerplate_in_soup(soup)
+    return _serialize_fragment(soup).strip() if changed else reader_html
 
-    soup = BeautifulSoup(clean_html, "html.parser")
+
+def _blocks_and_nodes_from_soup(
+    soup: BeautifulSoup,
+) -> tuple[list[dict[str, Any]], int, list[Tag], BeautifulSoup | None]:
     _promote_and_resolve_images(soup, "")
-    root = soup.body if soup.body else soup
+    root = _content_root(soup)
 
     blocks: list[dict[str, Any]] = []
     node_refs: list[Tag] = []
@@ -1060,6 +1100,13 @@ def _html_to_blocks_with_nodes(clean_html: str) -> tuple[list[dict[str, Any]], i
             blocks[anchor_idx]["isResumeAnchor"] = True
 
     return blocks, total_word_count, node_refs, soup
+
+
+def _html_to_blocks_with_nodes(clean_html: str) -> tuple[list[dict[str, Any]], int, list[Tag], BeautifulSoup | None]:
+    clean_html = _scrub_text(clean_html)
+    if not clean_html.strip():
+        return [], 0, [], None
+    return _blocks_and_nodes_from_soup(_parse_html(clean_html))
 
 
 def html_to_blocks(clean_html: str) -> tuple[list[dict[str, Any]], int]:
@@ -1310,17 +1357,16 @@ def _extract_hero_image(
     return None
 
 
-def _strip_duplicate_hero_image(
-    reader_html: str,
+def _strip_duplicate_hero_image_from_soup(
     blocks: list[dict[str, Any]],
     node_refs: list[Tag],
     ast_soup: BeautifulSoup | None,
     hero_url: str,
     base_url: str,
-) -> tuple[str, list[dict[str, Any]], list[Tag]]:
+) -> tuple[list[dict[str, Any]], list[Tag]]:
     target = _resolve_candidate_url(hero_url, base_url)
     if not target:
-        return reader_html, blocks, node_refs
+        return blocks, node_refs
 
     if ast_soup is not None:
         for img in list(ast_soup.find_all("img")):
@@ -1349,8 +1395,6 @@ def _strip_duplicate_hero_image(
                 and not parent_p.find(["img", "br"])
             ):
                 parent_p.decompose()
-        body = ast_soup.body
-        reader_html = (body.decode_contents() if body else ast_soup.decode_contents()).strip()
 
     kept_blocks: list[dict[str, Any]] = []
     kept_refs: list[Tag] = []
@@ -1360,24 +1404,21 @@ def _strip_duplicate_hero_image(
         kept_blocks.append(block)
         if idx < len(node_refs):
             kept_refs.append(node_refs[idx])
-    return reader_html, kept_blocks, kept_refs
+    return kept_blocks, kept_refs
 
 
-def _extract_outbound_domains(reader_html: str, article_url: str) -> list[str]:
-    if not reader_html:
-        return []
+def _host_of(value: str) -> str:
+    try:
+        return (urlparse(value).hostname or "").lower().removeprefix("www.")
+    except ValueError:
+        return ""
 
-    def _host_of(value: str) -> str:
-        try:
-            return (urlparse(value).hostname or "").lower().removeprefix("www.")
-        except ValueError:
-            return ""
 
+def _extract_outbound_domains_from_soup(soup: BeautifulSoup, article_url: str) -> list[str]:
     own_host = _host_of(article_url)
-    soup = BeautifulSoup(reader_html, "html.parser")
     domains: list[str] = []
     seen: set[str] = set()
-    for a in soup.find_all("a", href=True):
+    for a in _content_root(soup).find_all("a", href=True):
         host = _host_of(a["href"])
         if not host or host == own_host:
             continue
@@ -1387,6 +1428,12 @@ def _extract_outbound_domains(reader_html: str, article_url: str) -> list[str]:
             seen.add(host)
             domains.append(host)
     return domains
+
+
+def _extract_outbound_domains(reader_html: str, article_url: str) -> list[str]:
+    if not reader_html:
+        return []
+    return _extract_outbound_domains_from_soup(_parse_html(reader_html), article_url)
 
 
 def _basic_body_fallback(raw_html: str) -> str:
@@ -1399,18 +1446,21 @@ def _basic_body_fallback(raw_html: str) -> str:
     return container.decode_contents() if isinstance(container, Tag) else str(container)
 
 
-def _restore_code_languages(extracted_html: str, raw_soup: BeautifulSoup) -> str:
-    """Preserve language-* classes lost by Trafilatura on matching <pre> blocks."""
+def _raw_code_languages(raw_soup: BeautifulSoup) -> list[tuple[str, str]]:
     raw_langs: list[tuple[str, str]] = []
     for pre in raw_soup.find_all("pre"):
         lang = _extract_language(pre)
         if lang:
             raw_langs.append((_normalize_ws(pre.get_text()), lang))
-    if not raw_langs:
-        return extracted_html
+    return raw_langs
 
-    soup = BeautifulSoup(extracted_html, "html.parser")
-    for pre in soup.find_all("pre"):
+
+def _restore_code_languages_in_soup(
+    extracted_soup: BeautifulSoup, raw_langs: list[tuple[str, str]]
+) -> None:
+    if not raw_langs:
+        return
+    for pre in extracted_soup.find_all("pre"):
         if _extract_language(pre):
             continue
         norm = _normalize_ws(pre.get_text())
@@ -1418,8 +1468,16 @@ def _restore_code_languages(extracted_html: str, raw_soup: BeautifulSoup) -> str
             if norm and norm == raw_text:
                 pre["class"] = [f"language-{lang}"]
                 break
-    body = soup.body
-    return body.decode_contents() if body else soup.decode_contents()
+
+
+def _restore_code_languages(extracted_html: str, raw_soup: BeautifulSoup) -> str:
+    """Preserve language-* classes lost by Trafilatura on matching <pre> blocks."""
+    raw_langs = _raw_code_languages(raw_soup)
+    if not raw_langs:
+        return extracted_html
+    soup = _parse_html(extracted_html)
+    _restore_code_languages_in_soup(soup, raw_langs)
+    return _serialize_fragment(soup)
 
 
 def _build_slides(blocks: list[dict[str, Any]], carousel_mode: str, estimated_minutes: int) -> list[dict[str, Any]]:
@@ -1533,18 +1591,27 @@ def _detect_language_info(soup: BeautifulSoup) -> tuple[str, str]:
     return lang, direction
 
 
-def _apply_root_lang_dir(reader_html: str, lang: str, direction: str) -> str:
-    if not reader_html or not (lang or direction):
-        return reader_html
-    soup = BeautifulSoup(reader_html, "html.parser")
-    top = next((child for child in soup.contents if isinstance(child, Tag)), None)
+def _apply_root_lang_dir_in_soup(soup: BeautifulSoup, lang: str, direction: str) -> None:
+    if not (lang or direction):
+        return
+    top = next(
+        (child for child in _content_root(soup).contents if isinstance(child, Tag)),
+        None,
+    )
     if top is None:
-        return reader_html
+        return
     if lang and not top.get("lang"):
         top["lang"] = lang
     if direction and not top.get("dir"):
         top["dir"] = direction
-    return soup.decode_contents().strip()
+
+
+def _apply_root_lang_dir(reader_html: str, lang: str, direction: str) -> str:
+    if not reader_html or not (lang or direction):
+        return reader_html
+    soup = _parse_html(reader_html)
+    _apply_root_lang_dir_in_soup(soup, lang, direction)
+    return _serialize_fragment(soup).strip()
 
 
 def extract_article_from_html(
@@ -1560,7 +1627,7 @@ def extract_article_from_html(
     fallback_title = _scrub_text(fallback_title)
     fallback_html = _scrub_text(fallback_html)
     fallback_hero_image = _scrub_text(fallback_hero_image) if fallback_hero_image else fallback_hero_image
-    raw_soup = BeautifulSoup(raw_html or "", "html.parser")
+    raw_soup = _parse_html(raw_html or "")
     detected_lang, detected_dir = _detect_language_info(raw_soup)
     _promote_and_resolve_images(raw_soup, url)
 
@@ -1586,23 +1653,44 @@ def extract_article_from_html(
         except Exception:
             extracted = None
 
-    extracted_words = _word_count(BeautifulSoup(extracted, "html.parser").get_text(" ")) if extracted else 0
-    fallback_words = _word_count(BeautifulSoup(fallback_html, "html.parser").get_text(" ")) if fallback_html else 0
+    extracted_soup = _parse_html(extracted) if extracted else None
+    extracted_words = (
+        _word_count(extracted_soup.get_text(" ")) if extracted_soup is not None else 0
+    )
 
+    content_soup: BeautifulSoup | None = None
     if not extracted or extracted_words < 25:
+        fallback_soup = _parse_html(fallback_html) if fallback_html else None
+        fallback_words = (
+            _word_count(fallback_soup.get_text(" ")) if fallback_soup is not None else 0
+        )
         if fallback_html and fallback_words >= extracted_words:
-            chosen_html = fallback_html
+            content_soup = fallback_soup
         else:
             body_fb = _basic_body_fallback(raw_html)
-            body_words = _word_count(BeautifulSoup(body_fb, "html.parser").get_text(" "))
-            chosen_html = body_fb if body_words > extracted_words else (extracted or fallback_html or "")
+            body_soup = _parse_html(body_fb)
+            body_words = _word_count(body_soup.get_text(" "))
+            if body_words > extracted_words:
+                content_soup = body_soup
+            else:
+                content_soup = extracted_soup if extracted_soup is not None else fallback_soup
     else:
-        chosen_html = _restore_code_languages(extracted, raw_soup)
+        content_soup = extracted_soup
+        _restore_code_languages_in_soup(content_soup, _raw_code_languages(raw_soup))
 
-    resolved_html = _resolve_relative_urls(chosen_html, url)
-    reader_html = _strip_boilerplate_from_html(sanitize_html(resolved_html))
+    reader_soup = content_soup
+    if reader_soup is not None:
+        _resolve_relative_urls_in_soup(reader_soup, url)
+        _sanitize_soup(reader_soup)
+        # Reparsing a serialized soup merges adjacent text nodes; smooth() keeps
+        # the in-place pipeline equivalent without another parse.
+        _smooth_soup(reader_soup)
+        _strip_boilerplate_in_soup(reader_soup)
+        _smooth_soup(reader_soup)
+        blocks, word_count, node_refs, ast_soup = _blocks_and_nodes_from_soup(reader_soup)
+    else:
+        blocks, word_count, node_refs, ast_soup = [], 0, [], None
 
-    blocks, word_count, node_refs, ast_soup = _html_to_blocks_with_nodes(reader_html)
     carousel_mode = "highlight-trailer" if word_count >= 1400 else "complete"
 
     hook_excerpt = _extract_hook_excerpt(blocks, title=title)
@@ -1610,12 +1698,12 @@ def extract_article_from_html(
     hero_image = _extract_hero_image(raw_soup, blocks, url, fallback_hero_image=fallback_hero_image)
     hero_archetype = classify_hero(blocks, title, bool(hero_image), code_preview)
     if hero_image:
-        reader_html, blocks, node_refs = _strip_duplicate_hero_image(
-            reader_html, blocks, node_refs, ast_soup, hero_image["url"], url
+        blocks, node_refs = _strip_duplicate_hero_image_from_soup(
+            blocks, node_refs, ast_soup, hero_image["url"], url
         )
         word_count = sum(b.get("wordCount", 0) for b in blocks)
 
-    if carousel_mode == "highlight-trailer" and ast_soup is not None and 'data-resume-anchor="true"' not in reader_html:
+    if carousel_mode == "highlight-trailer" and ast_soup is not None and ast_soup.find(attrs={"data-resume-anchor": "true"}) is None:
         anchor_idx = next((i for i, b in enumerate(blocks) if b.get("isResumeAnchor")), None)
         if anchor_idx is not None and anchor_idx < len(node_refs):
             target_node = node_refs[anchor_idx]
@@ -1623,11 +1711,14 @@ def extract_article_from_html(
                 marker = ast_soup.new_tag("span")
                 marker["data-resume-anchor"] = "true"
                 target_node.insert_before(marker)
-                body = ast_soup.body
-                reader_html = (body.decode_contents() if body else ast_soup.decode_contents()).strip()
 
-    reader_html = _apply_root_lang_dir(reader_html, detected_lang, detected_dir)
-    outbound_domains = _extract_outbound_domains(reader_html, url)
+    if reader_soup is not None:
+        _apply_root_lang_dir_in_soup(reader_soup, detected_lang, detected_dir)
+        reader_html = _serialize_fragment(reader_soup).strip()
+        outbound_domains = _extract_outbound_domains_from_soup(reader_soup, url)
+    else:
+        reader_html = ""
+        outbound_domains = []
     estimated_read_minutes = max(1, round(word_count / 210))
 
     # Strip internal ranking hints before returning clean Block AST

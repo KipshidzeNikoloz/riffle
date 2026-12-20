@@ -529,3 +529,54 @@ def test_highlight_trailer_slides_skip_ctas_and_hero_preview_and_pair_headings()
         slide for slide in content_slides if any(blk.get("text") == "tweets" for blk in slide["blocks"])
     )
     assert any(blk.get("type") == "paragraph" for blk in tweets_slide["blocks"])
+
+
+def test_extract_article_multiblock_fixture_reuses_single_content_parse(monkeypatch):
+    paragraphs = "".join(
+        f'<p>Section {i} explores slow reading with <a href="/posts/{i}">a relative link</a>, '
+        f"<em>emphasis</em>, and careful sentences about open publishing, attention, and "
+        f"independent writing without algorithmic noise or inbox guilt.</p>"
+        for i in range(12)
+    )
+    raw_html = f"""
+    <html><head><title>Multiblock Fixture</title>
+      <meta property="og:image" content="https://example.com/hero/cover.jpg">
+      <script>window.pwned = true;</script>
+    </head><body><article>
+      <h1>Multiblock Fixture</h1>
+      {paragraphs}
+      <h2>Lists and media</h2>
+      <ul><li>First list item with useful detail.</li><li>Second list item with useful detail.</li></ul>
+      <figure><img src="/img/photo.jpg" alt="Scene caption" width="800" height="600">
+        <figcaption>A caption for the scene.</figcaption></figure>
+      <pre><code class="language-python">def hello():\n    return 'world'\n\nprint(hello())</code></pre>
+      <blockquote><p>A river does not ask you to drink every gallon that passes.</p></blockquote>
+      <p>By Jane Doe</p>
+      <p>Subscribe to our newsletter</p>
+    </article></body></html>
+    """
+
+    parses = []
+    real_soup = extractor.BeautifulSoup
+
+    def counting_soup(*args, **kwargs):
+        parses.append(args[1] if len(args) > 1 else kwargs.get("features"))
+        return real_soup(*args, **kwargs)
+
+    monkeypatch.setattr(extractor, "BeautifulSoup", counting_soup)
+    result = extractor.extract_article_from_html(raw_html, "https://example.com/essay")
+
+    # One lxml parse for the raw page + one for the extracted content; sanitize,
+    # boilerplate stripping, block walking, and serialization reuse the soup.
+    assert len(parses) <= 3, parses
+    assert set(parses) == {"lxml"}
+    block_types = {block["type"] for block in result["blocks"]}
+    assert {"heading", "list", "image", "code", "blockquote"} <= block_types
+    code_block = next(block for block in result["blocks"] if block["type"] == "code")
+    assert code_block["language"] == "python"
+    assert any(block["type"] == "image" and block["url"] == "https://example.com/img/photo.jpg"
+               for block in result["blocks"])
+    assert 'href="https://example.com/posts/0"' in result["readerHtml"]
+    assert "<script" not in result["readerHtml"].lower()
+    assert "By Jane Doe" not in result["readerHtml"]
+    assert "Subscribe to our newsletter" not in result["readerHtml"]
