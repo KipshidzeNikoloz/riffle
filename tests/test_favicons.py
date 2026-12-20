@@ -215,6 +215,10 @@ def test_feed_icon_endpoint_auth_cache_fallback_and_ssrf(tmp_path, monkeypatch):
         summary = app_mod._safe_blog_summary(directory_feed)
         assert summary["iconUrl"] == directory_feed["iconUrl"]
         assert summary["iconEndpoint"] == f"/api/feeds/{feed['id']}/icon"
+        listed = client.get("/api/feeds?q=Icon").json()["feeds"]
+        listed_feed = next(item for item in listed if item["id"] == feed["id"])
+        assert listed_feed["iconUrl"] == directory_feed["iconUrl"]
+        assert listed_feed["iconEndpoint"] == f"/api/feeds/{feed['id']}/icon"
 
         calls = []
 

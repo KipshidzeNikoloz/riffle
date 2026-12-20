@@ -1,5 +1,10 @@
 import assert from 'node:assert/strict';
-import { paginateArticle } from '../web/src/engine/paginator.js';
+import {
+  paginateArticle,
+  getLayoutMetrics,
+  readerLayoutKey,
+  imageBlockKey
+} from '../web/src/engine/paginator.js';
 
 const LONE_SURROGATE_RE =
   /(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])/;
@@ -134,6 +139,176 @@ const compact = (text) => String(text).replace(/\s+/g, '');
     ]
   });
   assert.equal(already.filter((s) => s.kind === 'outtro').length, 1);
+}
+
+
+function contentSlides(article, options) {
+  return paginateArticle(article, options).filter((slide) => slide.kind === 'content');
+}
+
+const CARD = { viewportHeight: 620, viewportWidth: 390, contentBudget: 459, contentWidth: 342, fontSize: 'md' };
+
+// Headings never float alone on a slide; consecutive short headings pair with content.
+{
+  const slides = contentSlides(
+    {
+      blocks: [
+        { type: 'paragraph', text: 'Intro paragraph '.repeat(26) },
+        { type: 'heading', text: 'Section heading' },
+        { type: 'heading', text: 'tweets' },
+        { type: 'paragraph', text: 'Following content that belongs with the heading. '.repeat(8) },
+        { type: 'heading', text: 'Next heading' },
+        { type: 'paragraph', text: 'More body copy for the next section. '.repeat(9) }
+      ]
+    },
+    CARD
+  );
+  assert.ok(slides.length >= 2);
+  for (const slide of slides) {
+    assert.ok(slide.blocks.some((block) => block.type !== 'heading'), 'slide must not be heading-only');
+    assert.notEqual(slide.blocks[slide.blocks.length - 1].type, 'heading', 'heading must not trail a slide');
+  }
+  const tweetsSlide = slides.find((slide) => slide.blocks.some((b) => b.text === 'tweets'));
+  assert.ok(tweetsSlide.blocks.some((b) => b.type === 'heading' && b.text === 'Section heading'));
+}
+
+// Paragraph after a heading is split to fill the remaining space; only the first
+// chunk shares the heading page and continuation chunks are not shrunk.
+{
+  const longBody =
+    'A very long continuation paragraph with plenty of carefully written sentences so it needs multiple slides. '.repeat(18);
+  const slides = contentSlides(
+    {
+      blocks: [
+        { type: 'paragraph', text: 'Short opener '.repeat(14) },
+        { type: 'heading', text: 'Heading before long body' },
+        { type: 'paragraph', text: longBody }
+      ]
+    },
+    CARD
+  );
+  const headingSlideIndex = slides.findIndex((slide) =>
+    slide.blocks.some((b) => b.type === 'heading')
+  );
+  assert.ok(headingSlideIndex >= 0);
+  const headingSlide = slides[headingSlideIndex];
+  assert.ok(headingSlide.blocks.some((b) => b.type === 'paragraph' && b.text.length > 80));
+  const following = slides[headingSlideIndex + 1];
+  assert.ok(following, 'long paragraph continues on the next slide');
+  assert.equal(following.blocks.some((b) => b.type === 'heading'), false);
+  const followingChars = following.blocks.reduce((n, b) => n + String(b.text || '').length, 0);
+  assert.ok(followingChars > 350, 'continuation chunk should use full page budget');
+  const joined = slides
+    .flatMap((slide) => slide.blocks)
+    .filter((b) => b.type === 'paragraph' && !(b.text || '').startsWith('Short opener'))
+    .map((b) => b.text)
+    .join(' ')
+    .replace(/\s+/g, '');
+  assert.equal(joined, longBody.replace(/\s+/g, ''));
+}
+
+// Global rebalance merges over-split pages and avoids sparse single-paragraph slides.
+{
+  const p1 = { type: 'paragraph', text: 'Alpha beta gamma delta epsilon. '.repeat(10) };
+  const p2 = { type: 'paragraph', text: 'Zeta eta theta iota kappa. '.repeat(8) };
+  const slides = contentSlides({ blocks: [p1, p2] }, CARD);
+  assert.equal(slides.length, 1, 'two pages that fit in the budget merge');
+
+  const many = Array.from({ length: 7 }, (_, i) => ({
+    type: 'paragraph',
+    text: `Paragraph ${i + 1} with enough words to take up space on the page for balancing checks. `.repeat(4)
+  }));
+  const balanced = contentSlides({ blocks: many }, CARD);
+  assert.ok(balanced.length >= 2);
+  for (const slide of balanced.slice(0, -1)) {
+    const paragraphs = slide.blocks.filter((b) => b.type === 'paragraph');
+    assert.ok(paragraphs.length >= 2 || paragraphs[0].text.length > 250, 'no sparse one-paragraph slide');
+  }
+}
+
+// Ordered lists keep their numbering when split; no fabricated extra list items.
+{
+  const items = Array.from({ length: 12 }, (_, i) => `Numbered entry ${i + 1} with a reasonably long sentence inside it.`);
+  const listSlides = contentSlides(
+    { blocks: [{ type: 'list', ordered: true, items }] },
+    { ...CARD, contentBudget: 300 }
+  );
+  assert.ok(listSlides.length > 1);
+  let expected = 1;
+  let count = 0;
+  for (const slide of listSlides) {
+    for (const block of slide.blocks) {
+      assert.equal(block.start, expected);
+      assert.ok(block.items.every((item) => item.startsWith('Numbered entry ')));
+      expected += block.items.length;
+      count += block.items.length;
+    }
+  }
+  assert.equal(count, items.length);
+}
+
+// Font family, line height, column width and CJK width change layout metrics and cache keys.
+{
+  const base = readerLayoutKey(CARD);
+  const mono = readerLayoutKey({ ...CARD, fontFamily: 'mono' });
+  const tall = readerLayoutKey({ ...CARD, lineHeight: '1.92' });
+  const narrow = readerLayoutKey({ ...CARD, columnWidth: '58ch' });
+  assert.notEqual(base, mono);
+  assert.notEqual(base, tall);
+  assert.notEqual(base, narrow);
+  const serifMetrics = getLayoutMetrics({ ...CARD, fontFamily: 'serif', contentWidth: 320 });
+  const monoMetrics = getLayoutMetrics({ ...CARD, fontFamily: 'mono', contentWidth: 320 });
+  assert.ok(monoMetrics.charsPerLine < serifMetrics.charsPerLine);
+  assert.ok(
+    getLayoutMetrics({ ...CARD, fontSize: '3xl' }).sizePx >
+      getLayoutMetrics({ ...CARD, fontSize: 'xs' }).sizePx
+  );
+
+  const latinText = 'Quiet reading on the open web with measured type and calm pages. '.repeat(16);
+  const cjkText = '静かな読書と丁寧な文章組版のための長い段落です。'.repeat(28);
+  const latinSlides = contentSlides({ blocks: [{ type: 'paragraph', text: latinText }] }, CARD);
+  const cjkSlides = contentSlides({ blocks: [{ type: 'paragraph', text: cjkText }] }, CARD);
+  assert.ok(cjkSlides.length > latinSlides.length, 'wide CJK glyphs consume more lines');
+
+  const compact = contentSlides({ blocks: [{ type: 'paragraph', text: latinText }] }, { ...CARD, lineHeight: '1.52' });
+  const relaxed = contentSlides({ blocks: [{ type: 'paragraph', text: latinText }] }, { ...CARD, lineHeight: '1.92' });
+  assert.ok(relaxed.length >= compact.length);
+}
+
+// Hero excerpted blocks are skipped so Slide 1 does not repeat the cover verbatim.
+{
+  const p1 = { type: 'paragraph', text: 'Opening block already shown in the hero excerpt for readers.' };
+  const p2 = { type: 'paragraph', text: 'Second preview block that is also shown in the hero excerpt.' };
+  const p3 = { type: 'paragraph', text: 'Actual carousel content that follows the hero preview.' };
+  const slides = contentSlides({ blocks: [p1, p2, p3] }, { ...CARD, skipBlockIndexes: [0, 1] });
+  const allText = slides.flatMap((slide) => slide.blocks).map((b) => b.text).join(' ');
+  assert.ok(allText.includes('Actual carousel content'));
+  assert.ok(!allText.includes('Opening block'));
+  assert.ok(!allText.includes('Second preview block'));
+}
+
+// Failed image blocks are excluded and pagination reflows without a blank slide.
+{
+  const imageA = { type: 'image', id: 'img-a', url: 'https://example.org/a.jpg' };
+  const imageB = { type: 'image', id: 'img-b', url: 'https://example.org/b.jpg' };
+  const slides = contentSlides(
+    {
+      blocks: [
+        { type: 'heading', text: 'Photo section' },
+        imageA,
+        imageB,
+        { type: 'paragraph', text: 'Caption-adjacent text that remains readable after failures. '.repeat(6) }
+      ]
+    },
+    { ...CARD, failedImageKeys: [imageBlockKey(imageA)] }
+  );
+  assert.ok(slides.length >= 1);
+  for (const slide of slides) {
+    assert.ok(slide.blocks.length > 0);
+    assert.equal(slide.blocks.some((b) => b.id === 'img-a'), false);
+  }
+  const withHeading = slides.find((slide) => slide.blocks.some((b) => b.type === 'heading'));
+  assert.ok(withHeading.blocks.some((b) => b.type === 'paragraph' || b.type === 'image'));
 }
 
 console.log('frontend paginator tests passed');

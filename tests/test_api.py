@@ -201,6 +201,9 @@ def test_mute_persistence_and_put_taste_validation(tmp_path, monkeypatch):
         assert saved_taste["readerPrefs"] == {
             "fontFamily": "sans",
             "fontSize": "lg",
+            "lineHeight": "1.72",
+            "columnWidth": "66ch",
+            "paperTint": "paper",
             "showCardMeta": True,
             "reduceMotion": False,
         }

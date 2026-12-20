@@ -630,7 +630,7 @@ def _merged_taste(database: db_mod.Database, user_id: int) -> dict[str, Any]:
     stored = database.get_taste(user_id) or {}
     base = ranking.default_taste()
     merged = {**base, **stored}
-    merged["readerPrefs"] = {**base["readerPrefs"], **(stored.get("readerPrefs") or {})}
+    merged["readerPrefs"] = ranking.normalize_reader_prefs(stored.get("readerPrefs"))
     merged["dials"] = {**base["dials"], **(stored.get("dials") or {})}
     merged["savedIds"] = database.get_saved_ids(user_id) or merged.get("savedIds", [])
     return merged
@@ -639,8 +639,7 @@ def _merged_taste(database: db_mod.Database, user_id: int) -> dict[str, Any]:
 def _taste_in_conn(conn: sqlite3.Connection, user_id: int, stored: dict[str, Any]) -> dict[str, Any]:
     base = ranking.default_taste()
     merged = {**base, **stored}
-    stored_prefs = stored.get("readerPrefs") if isinstance(stored.get("readerPrefs"), dict) else {}
-    merged["readerPrefs"] = {**base["readerPrefs"], **stored_prefs}
+    merged["readerPrefs"] = ranking.normalize_reader_prefs(stored.get("readerPrefs"))
     stored_dials = stored.get("dials") if isinstance(stored.get("dials"), dict) else {}
     merged["dials"] = {**base["dials"], **stored_dials}
     rows = conn.execute(
@@ -1087,18 +1086,7 @@ async def api_bootstrap(request: Request) -> JSONResponse:
                 feed_order.get(f["id"], 9999),
             ),
         )[:8]
-        starter_blogs = [
-            {
-                "id": f["id"],
-                "title": f["title"],
-                "domain": f["domain"],
-                "bio": f.get("bio", ""),
-                "topics": f.get("topics", []),
-                "accentLight": f.get("accentLight", "#A33E1E"),
-                "accentDark": f.get("accentDark", "#E2835F"),
-            }
-            for f in starter_feeds
-        ]
+        starter_blogs = [_safe_blog_summary(f) for f in starter_feeds]
         return {
             "topics": topics,
             "taste": taste,
@@ -1776,16 +1764,7 @@ async def api_put_taste(request: Request) -> JSONResponse:
     if patch.get("theme") in ("light", "dark"):
         updates["theme"] = patch["theme"]
     if isinstance(patch.get("readerPrefs"), dict):
-        rp = patch["readerPrefs"]
-        prefs: dict[str, Any] = {}
-        if rp.get("fontFamily") in ("serif", "sans", "mono"):
-            prefs["fontFamily"] = rp["fontFamily"]
-        if rp.get("fontSize") in ("sm", "md", "lg"):
-            prefs["fontSize"] = rp["fontSize"]
-        if isinstance(rp.get("showCardMeta"), bool):
-            prefs["showCardMeta"] = rp["showCardMeta"]
-        if isinstance(rp.get("reduceMotion"), bool):
-            prefs["reduceMotion"] = rp["reduceMotion"]
+        prefs = ranking.clean_reader_prefs_patch(patch["readerPrefs"])
         if prefs:
             updates["readerPrefs"] = prefs
     if isinstance(patch.get("selectedTopics"), list):

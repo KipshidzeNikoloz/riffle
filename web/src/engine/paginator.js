@@ -1,14 +1,78 @@
-const FONT_METRICS = {
-  sm: { fontScale: 0.9, charsPerLine: 48, lineHeight: 25 },
-  md: { fontScale: 1.0, charsPerLine: 42, lineHeight: 28 },
-  lg: { fontScale: 1.15, charsPerLine: 36, lineHeight: 32 }
+const FONT_SIZE_PX = {
+  xs: 14,
+  sm: 16,
+  md: 18,
+  lg: 20,
+  xl: 22,
+  '2xl': 24,
+  '3xl': 26
 };
 
+const FONT_FAMILY_METRICS = {
+  serif: { charFactor: 0.48, headingFactor: 1.24 },
+  book: { charFactor: 0.5, headingFactor: 1.24 },
+  sans: { charFactor: 0.465, headingFactor: 1.2 },
+  mono: { charFactor: 0.6, headingFactor: 1.2 },
+  hyperlegible: { charFactor: 0.54, headingFactor: 1.22 }
+};
+
+const FONT_FAMILY_ALIASES = {
+  newsreader: 'serif',
+  charter: 'book',
+  georgia: 'book',
+  inter: 'sans',
+  'inter-tight': 'sans',
+  system: 'sans',
+  plex: 'mono',
+  atkinson: 'hyperlegible'
+};
+
+const LINE_HEIGHT_VALUES = { compact: 1.52, default: 1.72, relaxed: 1.92 };
 const BLOCK_GAP = 12;
 const CODE_OVERHEAD = 38;
+const WIDE_GLYPH_RE = /[\u1100-\u115F\u2E80-\uA4CF\uAC00-\uD7A3\uF900-\uFAFF\uFE30-\uFE4F\uFF00-\uFF60\uFFE0-\uFFE6]/;
+const EMOJI_RE = /[\u{1F000}-\u{1FAFF}\u{2600}-\u{27BF}]/u;
+let splitCounter = 0;
 
-function getMetrics(fontSize, viewportWidth, contentWidth = null) {
-  const base = FONT_METRICS[fontSize] || FONT_METRICS.md;
+function parseLineHeight(raw) {
+  if (typeof raw === 'string' && LINE_HEIGHT_VALUES[raw.toLowerCase()]) {
+    return LINE_HEIGHT_VALUES[raw.toLowerCase()];
+  }
+  const value = Number(raw);
+  if (Number.isFinite(value) && value >= 1.2 && value <= 2.4) return value;
+  return 1.72;
+}
+
+function parseColumnWidthCh(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return raw;
+  const match = String(raw ?? '').trim().match(/^(\d{2,3})(?:ch)?$/i);
+  if (match) {
+    const value = Number(match[1]);
+    if (value >= 40 && value <= 100) return value;
+  }
+  return 66;
+}
+
+/**
+ * Exported so callers/tests can inspect font-aware layout metrics. Width and
+ * line height here mirror the reader/carousel CSS variables.
+ */
+export function getLayoutMetrics({
+  fontSize = 'md',
+  fontFamily = 'serif',
+  lineHeight = '1.72',
+  columnWidth = '66ch',
+  viewportWidth = 420,
+  contentWidth = null
+} = {}) {
+  const rawFamily = String(fontFamily || 'serif').trim().toLowerCase();
+  const family = FONT_FAMILY_METRICS[rawFamily]
+    ? rawFamily
+    : FONT_FAMILY_ALIASES[rawFamily] || 'serif';
+  const familyMetrics = FONT_FAMILY_METRICS[family] || FONT_FAMILY_METRICS.serif;
+  const sizePx = FONT_SIZE_PX[fontSize] || FONT_SIZE_PX.md;
+  const lineHeightRatio = parseLineHeight(lineHeight);
+  const lineHeightPx = sizePx * lineHeightRatio;
   const vw = Number.isFinite(Number(viewportWidth)) && Number(viewportWidth) > 0
     ? Number(viewportWidth)
     : 420;
@@ -17,12 +81,46 @@ function getMetrics(fontSize, viewportWidth, contentWidth = null) {
     Number.isFinite(measuredWidth) && measuredWidth > 0
       ? measuredWidth
       : Math.max(240, Math.min(vw, 500) - 40);
-  const charsPerLine = Math.max(18, Math.floor(cardTextWidth / (7.9 * base.fontScale)));
+  const chUnits = parseColumnWidthCh(columnWidth);
+  // CSS `ch` is close to half an em for these reading faces.
+  const measureCapPx = chUnits * sizePx * 0.5;
+  const effectiveWidth = Math.max(200, Math.min(cardTextWidth, measureCapPx));
+  const avgCharPx = Math.max(4, sizePx * familyMetrics.charFactor);
+  const charsPerLine = Math.max(16, Math.floor(effectiveWidth / avgCharPx));
   return {
-    fontScale: base.fontScale,
-    lineHeight: base.lineHeight,
-    charsPerLine
+    fontSize,
+    fontFamily: family,
+    sizePx,
+    lineHeight: lineHeightRatio,
+    lineHeightPx,
+    headingLineHeight: sizePx * familyMetrics.headingFactor,
+    charsPerLine,
+    columnWidth: `${chUnits}ch`,
+    chUnits,
+    contentWidth: effectiveWidth
   };
+}
+
+export function readerLayoutKey(options = {}) {
+  const metrics = getLayoutMetrics(options);
+  const vh = Number(options.viewportHeight) || 800;
+  const budget = options.contentBudget ?? 'auto';
+  const width = options.contentWidth ?? 'auto';
+  return [
+    metrics.fontSize,
+    metrics.fontFamily,
+    metrics.lineHeight.toFixed(2),
+    metrics.columnWidth,
+    `${Math.round(Number(options.viewportWidth) || 420)}x${Math.round(vh)}`,
+    `b:${budget}`,
+    `w:${width}`
+  ].join(':');
+}
+
+export function imageBlockKey(block, cardId = '') {
+  const base = String(block?.id || block?.url || block?.proxiedUrl || '').trim();
+  if (!base) return '';
+  return cardId ? `${cardId}|${base}` : base;
 }
 
 function getContentBudget(viewportHeight) {
@@ -33,45 +131,59 @@ function getContentBudget(viewportHeight) {
   return Math.max(180, effectiveViewport - 210);
 }
 
-function getCodeCharsPerLine(metrics) {
-  return Math.max(20, Math.round(metrics.charsPerLine * 1.05));
+function getCodeMetrics(metrics) {
+  const codeFontPx = metrics.sizePx * 0.84;
+  const codeLineHeight = codeFontPx * 1.42;
+  const cpl = Math.max(20, Math.floor(metrics.contentWidth / Math.max(4, codeFontPx * 0.6)));
+  return { codeFontPx, codeLineHeight, cpl };
+}
+
+function countUnits(text) {
+  let units = 0;
+  for (const ch of splitGraphemes(String(text ?? ''))) {
+    if (/\s/.test(ch)) units += 0.55;
+    else if (WIDE_GLYPH_RE.test(ch) || EMOJI_RE.test(ch)) units += 2;
+    else units += 1;
+  }
+  return units;
+}
+
+function wrappedLines(text, charsPerLine) {
+  const capacity = Math.max(8, charsPerLine);
+  const units = countUnits(text);
+  return Math.max(1, Math.ceil(units / capacity));
 }
 
 function estimateCodeHeight(code, metrics) {
-  const cpl = getCodeCharsPerLine(metrics);
+  const { cpl, codeLineHeight } = getCodeMetrics(metrics);
   const rawLines = String(code || '').split('\n');
   let visualLines = 0;
   for (const line of rawLines) {
-    visualLines += Math.max(1, Math.ceil(String(line).length / cpl));
+    visualLines += Math.max(1, Math.ceil(countUnits(line) / cpl));
   }
-  return Math.max(1, visualLines) * (19 * metrics.fontScale) + CODE_OVERHEAD;
+  return Math.max(1, visualLines) * codeLineHeight + CODE_OVERHEAD;
 }
 
-function estimateBlockHeight(block, metrics, viewportHeight) {
+function estimateBlockHeight(block, metrics, viewportHeight, { dropCap = false } = {}) {
   if (!block || typeof block !== 'object') return 0;
   const effectiveVp = Math.min(Number(viewportHeight) || 800, 860);
 
   switch (block.type) {
     case 'heading': {
-      const len = String(block.text || '').length;
-      const cpl = Math.max(18, metrics.charsPerLine - 8);
-      const lines = Math.max(1, Math.ceil(len / cpl));
-      return lines * (24 * metrics.fontScale) + 8;
+      const lines = wrappedLines(block.text, Math.max(12, metrics.charsPerLine - 8));
+      return lines * metrics.headingLineHeight + 8;
     }
     case 'paragraph': {
-      const len = String(block.text || '').length;
-      const lines = Math.max(1, Math.ceil(len / metrics.charsPerLine));
-      return lines * metrics.lineHeight;
+      const lines = wrappedLines(block.text, metrics.charsPerLine);
+      // A floated drop cap narrows the opening lines; reserve a small fixed amount.
+      return lines * metrics.lineHeightPx + (dropCap ? metrics.lineHeightPx * 0.12 : 0);
     }
     case 'blockquote': {
-      const len = String(block.text || '').length;
-      const cpl = Math.max(18, metrics.charsPerLine - 5);
-      const lines = Math.max(1, Math.ceil(len / cpl));
-      return lines * (metrics.lineHeight * 0.94) + 26;
+      const lines = wrappedLines(block.text, Math.max(14, metrics.charsPerLine - 5));
+      return lines * (metrics.lineHeightPx * 0.94) + 26;
     }
-    case 'code': {
+    case 'code':
       return estimateCodeHeight(block.code, metrics);
-    }
     case 'image': {
       const compact = Number(block.compactHeight);
       const imgH = Number.isFinite(compact) && compact > 0
@@ -81,17 +193,16 @@ function estimateBlockHeight(block, metrics, viewportHeight) {
     }
     case 'list': {
       const items = Array.isArray(block.items) ? block.items : [];
-      const cpl = Math.max(18, metrics.charsPerLine - 2);
-      const listLineHeight = metrics.lineHeight * 0.89;
+      const listLineHeight = metrics.lineHeightPx * 0.89;
       const linesHeight = items.reduce(
         (sum, item) =>
-          sum + Math.max(1, Math.ceil(String(item || '').length / cpl)) * listLineHeight,
+          sum + wrappedLines(item, Math.max(14, metrics.charsPerLine - 2)) * listLineHeight,
         0
       );
       return linesHeight + Math.max(0, items.length - 1) * 6;
     }
     default:
-      return metrics.lineHeight * 2;
+      return metrics.lineHeightPx * 2;
   }
 }
 
@@ -107,8 +218,23 @@ function splitGraphemes(text) {
 
 const SENTENCE_ABBREVIATIONS = new Set([
   'mr', 'mrs', 'ms', 'dr', 'prof', 'sr', 'jr', 'st', 'vs', 'etc', 'fig', 'no',
-  'dept', 'approx', 'inc', 'ltd', 'co', 'e.g', 'i.e'
+  'dept', 'approx', 'inc', 'ltd', 'co'
 ]);
+
+function endsWithAbbreviation(beforeLower) {
+  const text = String(beforeLower || '');
+  if (/(?:^|[^a-z])(?:e\.g|i\.e|etc|vs|approx|dept|fig)\.$/.test(text)) return true;
+  if (/(?:[a-z]\.){2,}$/.test(text)) return true;
+  const match = text.match(/([a-z]+)\.$/);
+  return Boolean(match && SENTENCE_ABBREVIATIONS.has(match[1]));
+}
+
+function isAbbreviationPeriodAt(value, periodIndex) {
+  const before = value.slice(Math.max(0, periodIndex - 16), periodIndex + 1).toLowerCase();
+  if (endsWithAbbreviation(before)) return true;
+  // Single initial like "J." before a name.
+  return /(?:^|[^a-z])[a-z]\.$/.test(before);
+}
 
 function splitSentenceText(text) {
   const value = String(text || '');
@@ -117,16 +243,7 @@ function splitSentenceText(text) {
   const boundaryRe = /[.!?]+["'”’)\]]*\s+/g;
   let match;
   while ((match = boundaryRe.exec(value)) !== null) {
-    const dotPos = match.index;
-    const before = value.slice(Math.max(0, dotPos - 12), dotPos + 1).toLowerCase();
-    const abbrevMatch = before.match(/([a-z]+)\.$/);
-    const endsWithInitialSeries = /(?:[a-z]\.){2,}$/.test(before);
-    if (
-      (abbrevMatch && SENTENCE_ABBREVIATIONS.has(abbrevMatch[1])) ||
-      endsWithInitialSeries
-    ) {
-      continue;
-    }
+    if (isAbbreviationPeriodAt(value, match.index)) continue;
     const end = match.index + match[0].length;
     const piece = value.slice(start, end).trim();
     if (piece) sentences.push(piece);
@@ -137,73 +254,70 @@ function splitSentenceText(text) {
   return sentences;
 }
 
-function sliceTextToFit(text, fits) {
-  const cleaned = String(text || '').trim();
-  if (!cleaned) return [];
-  if (fits(cleaned)) return [cleaned];
-
-  const chunks = [];
-  let remaining = cleaned;
-  let guard = 0;
-  while (remaining && guard < 5000) {
-    guard += 1;
-    if (fits(remaining)) {
-      chunks.push(remaining);
-      remaining = '';
-      break;
+/**
+ * Take the largest prefix of text that fits, preferring a real sentence end and
+ * then a word boundary. Used for oversized sentences / long words.
+ */
+function takeFittingPrefix(text, fits) {
+  const units = splitGraphemes(text);
+  if (units.length === 0) return { piece: '', rest: '' };
+  let lo = 1;
+  let hi = units.length;
+  let bestUnits = 0;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (fits(units.slice(0, mid).join(''))) {
+      bestUnits = mid;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
     }
-    const units = splitGraphemes(remaining);
-    if (units.length === 0) break;
-    let lo = 1;
-    let hi = units.length;
-    let bestUnits = 0;
-    while (lo <= hi) {
-      const mid = (lo + hi) >> 1;
-      if (fits(units.slice(0, mid).join(''))) {
-        bestUnits = mid;
-        lo = mid + 1;
-      } else {
-        hi = mid - 1;
-      }
-    }
-    if (bestUnits <= 0) bestUnits = 1;
-    let cut = bestUnits;
-    const minUnits = Math.max(1, Math.floor(bestUnits * 0.5));
-    let sentenceCut = -1;
-    for (let i = bestUnits - 1; i >= minUnits; i -= 1) {
-      if (/[.!?]/.test(units[i])) {
-        sentenceCut = i + 1;
+  }
+  if (bestUnits <= 0) bestUnits = 1;
+  let cut = bestUnits;
+  const minUnits = Math.max(1, Math.floor(bestUnits * 0.5));
+  for (let i = bestUnits - 1; i >= minUnits; i -= 1) {
+    if (/[.!?]/.test(units[i])) {
+      const prefix = units.slice(0, i + 1).join('');
+      if (!isAbbreviationPeriodAt(prefix, prefix.length - 1)) {
+        cut = i + 1;
         break;
       }
     }
-    if (sentenceCut > 0) {
-      cut = sentenceCut;
-    } else {
-      let wordCut = -1;
-      for (let i = bestUnits - 1; i >= minUnits; i -= 1) {
-        if (/^\s+$/.test(units[i])) {
-          wordCut = i;
-          break;
-        }
-      }
-      if (wordCut > 0) cut = wordCut;
-    }
-    const piece = units.slice(0, cut).join('').trim();
-    chunks.push(piece || units.slice(0, cut).join(''));
-    remaining = units.slice(cut).join('').replace(/^\s+/, '');
   }
-  if (remaining) chunks.push(remaining.trim());
-  return chunks.filter(Boolean);
+  if (cut === bestUnits) {
+    let wordCut = -1;
+    for (let i = bestUnits - 1; i >= minUnits; i -= 1) {
+      if (/^\s+$/.test(units[i])) {
+        wordCut = i;
+        break;
+      }
+    }
+    if (wordCut > 0) cut = wordCut;
+  }
+  let piece = units.slice(0, cut).join('').trim();
+  // Never let a chunk end on a known abbreviation or single initial.
+  if (endsWithAbbreviation(piece.toLowerCase())) {
+    const spaceIdx = piece.lastIndexOf(' ');
+    if (spaceIdx > 0) {
+      const nextCut = splitGraphemes(piece.slice(0, spaceIdx)).length;
+      cut = Math.max(1, Math.min(cut, nextCut));
+      piece = units.slice(0, cut).join('').trim();
+    }
+  }
+  const rest = units.slice(cut).join('').replace(/^\s+/, '');
+  return { piece: piece || units.slice(0, cut).join(''), rest };
 }
 
-function splitLongTextBlock(block, metrics, limit, viewportHeight) {
+function splitLongTextBlock(block, metrics, firstLimit, viewportHeight, restLimit = firstLimit) {
   const text = String(block.text || '').trim();
   if (!text) return [];
-  if (estimateBlockHeight(block, metrics, viewportHeight) <= limit) return [block];
+  const heightOf = (t) =>
+    estimateBlockHeight({ ...block, text: t }, metrics, viewportHeight);
+  if (heightOf(text) <= firstLimit) return [block];
 
-  const fitLimit = limit * 0.98;
-  const fits = (t) => estimateBlockHeight({ ...block, text: t }, metrics, viewportHeight) <= fitLimit;
-  const sentences = splitSentenceText(text);
+  let limit = firstLimit;
+  const effectiveLimit = () => Math.max(metrics.lineHeightPx, limit * 0.98);
 
   const chunks = [];
   let acc = '';
@@ -211,127 +325,179 @@ function splitLongTextBlock(block, metrics, limit, viewportHeight) {
     if (acc) {
       chunks.push(acc);
       acc = '';
+      if (limit !== restLimit) limit = restLimit;
     }
   };
 
-  for (const sentence of sentences) {
-    if (fits(sentence)) {
-      const candidate = acc ? `${acc} ${sentence}` : sentence;
-      if (acc && !fits(candidate)) {
+  for (const sentence of splitSentenceText(text)) {
+    let remaining = sentence;
+    let guard = 0;
+    while (remaining && guard < 5000) {
+      guard += 1;
+      const currentFits = (t) => heightOf(t) <= effectiveLimit();
+      if (acc) {
+        const candidate = `${acc} ${remaining}`;
+        if (currentFits(candidate)) {
+          acc = candidate;
+          remaining = '';
+          break;
+        }
+        // Fill the remaining space on this page with a prefix of the next sentence.
+        const { piece, rest } = takeFittingPrefix(
+          remaining,
+          (t) => currentFits(`${acc} ${t}`)
+        );
+        if (piece && rest && piece.trim().length >= 20) {
+          acc = `${acc} ${piece}`.trim();
+          flush();
+          remaining = rest;
+          continue;
+        }
         flush();
-        acc = sentence;
-      } else {
-        acc = candidate;
+        continue;
       }
-    } else {
-      flush();
-      // Oversized sentence: split at sentence/word/char boundaries; each piece gets its own slide
-      // so unbroken tokens are not altered by inserted spaces.
-      for (const piece of sliceTextToFit(sentence, fits)) chunks.push(piece);
+      if (currentFits(remaining)) {
+        acc = remaining;
+        remaining = '';
+        break;
+      }
+      const { piece, rest } = takeFittingPrefix(remaining, currentFits);
+      if (!piece) break;
+      chunks.push(piece);
+      if (limit !== restLimit) limit = restLimit;
+      if (!rest || rest === remaining) {
+        remaining = '';
+        break;
+      }
+      remaining = rest;
     }
   }
   flush();
-  return chunks.filter(Boolean).map((chunkText) => ({ ...block, text: chunkText }));
+  const chunksOut = chunks.filter(Boolean);
+  if (chunksOut.length <= 1) return chunksOut.map((chunkText) => ({ ...block, text: chunkText }));
+  const splitKey = block._splitKey || `split-${++splitCounter}`;
+  return chunksOut.map((chunkText) => ({ ...block, text: chunkText, _splitKey: splitKey }));
 }
 
-function splitLongList(block, metrics, limit, viewportHeight) {
+function splitLongList(block, metrics, firstLimit, viewportHeight, restLimit = firstLimit) {
   const rawItems = Array.isArray(block.items) ? block.items.map((item) => String(item ?? '')) : [];
   if (rawItems.length === 0) return [block];
-  if (estimateBlockHeight(block, metrics, viewportHeight) <= limit) return [block];
+  const heightFor = (items) => estimateBlockHeight({ ...block, items }, metrics, viewportHeight);
+  if (heightFor(rawItems) <= firstLimit) return [block];
 
-  const itemLimit = limit * 0.9;
-  const itemFits = (t) =>
-    estimateBlockHeight({ ...block, items: [t] }, metrics, viewportHeight) <= itemLimit;
-  const expanded = [];
-  for (const item of rawItems) {
-    if (itemFits(item)) expanded.push(item);
-    else expanded.push(...sliceTextToFit(item, itemFits));
-  }
-
-  const packLimit = limit * 0.94;
-  const fitsPack = (items) =>
-    estimateBlockHeight({ ...block, items }, metrics, viewportHeight) <= packLimit;
+  let limit = firstLimit;
   const chunks = [];
   let acc = [];
-  for (const item of expanded) {
-    const candidate = [...acc, item];
-    if (acc.length > 0 && !fitsPack(candidate)) {
+  const flush = () => {
+    if (acc.length > 0) {
       chunks.push(acc);
-      acc = [item];
-    } else {
-      acc = candidate;
+      acc = [];
+      if (limit !== restLimit) limit = restLimit;
     }
+  };
+  for (const item of rawItems) {
+    const packLimit = () => Math.max(metrics.lineHeightPx * 2, limit * 0.94);
+    if (acc.length > 0) {
+      const candidate = [...acc, item];
+      if (heightFor(candidate) > packLimit()) flush();
+    }
+    if (acc.length === 0 && heightFor([item]) > packLimit()) {
+      // Never fabricate list items/numbers; keep an oversized item intact on its own page.
+      chunks.push([item]);
+      if (limit !== restLimit) limit = restLimit;
+      continue;
+    }
+    acc.push(item);
   }
-  if (acc.length > 0) chunks.push(acc);
+  flush();
+
   const baseStart =
     Number.isInteger(Number(block.start)) && Number(block.start) > 0 ? Number(block.start) : 1;
   let itemOffset = 0;
+  const numbered = Boolean(block.ordered || block.start != null);
+  if (chunks.length > 1) {
+    const splitKey = block._splitKey || `split-${++splitCounter}`;
+    return chunks.map((items) => {
+      const out = { ...block, items, _splitKey: splitKey };
+      if (numbered) out.start = baseStart + itemOffset;
+      itemOffset += items.length;
+      return out;
+    });
+  }
   return chunks.map((items) => {
     const out = { ...block, items };
-    if (block.ordered || block.start != null) out.start = baseStart + itemOffset;
+    if (numbered) out.start = baseStart + itemOffset;
     itemOffset += items.length;
     return out;
   });
 }
 
-function splitLongCode(block, metrics, limit, viewportHeight) {
+function splitLongCode(block, metrics, firstLimit, viewportHeight, restLimit = firstLimit) {
   const code = String(block.code || '');
-  if (estimateBlockHeight(block, metrics, viewportHeight) <= limit) return [block];
+  const heightFor = (value) => estimateCodeHeight(value, metrics);
+  if (heightFor(code) <= firstLimit) return [block];
 
-  const maxHeight = Math.max(60, limit * 0.94);
-  const cpl = getCodeCharsPerLine(metrics);
-  const lineHeight = 19 * metrics.fontScale;
-  const maxVisualLines = Math.max(1, Math.floor(Math.max(lineHeight, maxHeight - CODE_OVERHEAD) / lineHeight));
-  const maxLineChars = Math.max(1, maxVisualLines * cpl);
+  let limit = firstLimit;
+  const maxHeightFor = () => Math.max(60, limit * 0.94);
+  const { cpl, codeLineHeight } = getCodeMetrics(metrics);
 
   const lines = [];
   for (const rawLine of code.split('\n')) {
-    if (estimateCodeHeight(rawLine, metrics) <= maxHeight) {
+    const maxLineChars = Math.max(1, Math.max(1, Math.floor(Math.max(codeLineHeight, maxHeightFor() - CODE_OVERHEAD) / codeLineHeight)) * cpl);
+    if (heightFor(rawLine) <= maxHeightFor()) {
       lines.push(rawLine);
-    } else {
-      const lineUnits = splitGraphemes(String(rawLine));
-      let current = '';
-      let currentUnits = 0;
-      for (const unit of lineUnits) {
-        const unitLen = unit.length;
-        if (current && currentUnits + unitLen > maxLineChars) {
-          lines.push(current);
-          current = '';
-          currentUnits = 0;
-        }
-        current += unit;
-        currentUnits += unitLen;
-      }
-      if (current) lines.push(current);
-      if (lineUnits.length === 0) lines.push('');
+      continue;
     }
+    let current = '';
+    let currentUnits = 0;
+    for (const unit of splitGraphemes(String(rawLine))) {
+      const unitLen = countUnits(unit);
+      if (current && currentUnits + unitLen > maxLineChars) {
+        lines.push(current);
+        current = '';
+        currentUnits = 0;
+      }
+      current += unit;
+      currentUnits += unitLen;
+    }
+    if (current || splitGraphemes(String(rawLine)).length === 0) lines.push(current);
   }
 
   const chunks = [];
   let acc = [];
+  const flush = () => {
+    if (acc.length > 0) {
+      chunks.push(acc.join('\n'));
+      acc = [];
+      if (limit !== restLimit) limit = restLimit;
+    }
+  };
   for (const line of lines) {
     const candidate = acc.length > 0 ? [...acc, line] : [line];
-    if (acc.length > 0 && estimateCodeHeight(candidate.join('\n'), metrics) > maxHeight) {
-      chunks.push(acc.join('\n'));
-      acc = [line];
-    } else {
-      acc = candidate;
+    if (acc.length > 0 && heightFor(candidate.join('\n')) > maxHeightFor()) flush();
+    if (acc.length === 0 && heightFor(line) > maxHeightFor()) {
+      chunks.push(line);
+      if (limit !== restLimit) limit = restLimit;
+      continue;
     }
+    acc.push(line);
   }
-  if (acc.length > 0) chunks.push(acc.join('\n'));
-  return chunks.map((codeChunk) => ({ ...block, code: codeChunk }));
+  flush();
+  if (chunks.length <= 1) return chunks.map((codeChunk) => ({ ...block, code: codeChunk }));
+  const splitKey = block._splitKey || `split-${++splitCounter}`;
+  return chunks.map((codeChunk) => ({ ...block, code: codeChunk, _splitKey: splitKey }));
 }
 
-function splitBlockToFit(block, metrics, limit, viewportHeight) {
+function splitBlockToFit(block, metrics, firstLimit, viewportHeight, restLimit = firstLimit) {
   if (!block || typeof block !== 'object') return [];
   if (block.type === 'paragraph' || block.type === 'blockquote') {
-    return splitLongTextBlock(block, metrics, limit, viewportHeight);
+    return splitLongTextBlock(block, metrics, firstLimit, viewportHeight, restLimit);
   }
   if (block.type === 'list') {
-    return splitLongList(block, metrics, limit, viewportHeight);
+    return splitLongList(block, metrics, firstLimit, viewportHeight, restLimit);
   }
   if (block.type === 'code') {
-    return splitLongCode(block, metrics, limit, viewportHeight);
+    return splitLongCode(block, metrics, firstLimit, viewportHeight, restLimit);
   }
   return [block];
 }
@@ -340,8 +506,6 @@ const SPLITTABLE_TYPES = new Set(['paragraph', 'blockquote', 'list', 'code']);
 
 function normalizeBlocks(blocks, metrics, budget, viewportHeight) {
   const out = [];
-  const singleLimit = budget * 0.99;
-
   for (let i = 0; i < blocks.length; i += 1) {
     const block = blocks[i];
     if (!block || typeof block !== 'object') continue;
@@ -349,67 +513,93 @@ function normalizeBlocks(blocks, metrics, budget, viewportHeight) {
     if (block.type === 'heading') {
       const next = blocks[i + 1];
       const headingHeight = estimateBlockHeight(block, metrics, viewportHeight);
-      const nextHeight = next ? estimateBlockHeight(next, metrics, viewportHeight) : 0;
-      if (next && SPLITTABLE_TYPES.has(next.type)) {
-        out.push(block);
+      if (next && next.type === 'image') {
+        const nextHeight = estimateBlockHeight(next, metrics, viewportHeight);
         if (headingHeight + BLOCK_GAP + nextHeight > budget) {
-          // Keep the heading with its first content chunk instead of orphaning it.
-          const reducedLimit = Math.max(80, budget - headingHeight - BLOCK_GAP);
-          out.push(...splitBlockToFit(next, metrics, reducedLimit, viewportHeight));
+          const available = budget - headingHeight - BLOCK_GAP;
+          const captionHeight = next.caption ? 34 : 0;
+          const compactHeight = Math.min(220, Math.floor(available - captionHeight - 6));
+          out.push(block, {
+            ...next,
+            compactHeight: Math.max(60, compactHeight)
+          });
           i += 1;
+          continue;
         }
-        continue;
-      }
-      if (next && next.type === 'image' && headingHeight + BLOCK_GAP + nextHeight > budget) {
-        const available = budget - headingHeight - BLOCK_GAP;
-        const captionHeight = next.caption ? 34 : 0;
-        const compactHeight = Math.min(220, Math.floor(available - captionHeight - 6));
-        out.push(block, {
-          ...next,
-          compactHeight: Math.max(60, compactHeight)
-        });
-        i += 1;
-        continue;
       }
       out.push(block);
       continue;
     }
 
-    out.push(...splitBlockToFit(block, metrics, singleLimit, viewportHeight));
+    if (block.type === 'image') {
+      const imgSrc = block.proxiedUrl || block.url;
+      if (!imgSrc) continue;
+      if (estimateBlockHeight(block, metrics, viewportHeight) > budget * 0.99) {
+        const captionHeight = block.caption ? 34 : 0;
+        const compactHeight = Math.max(60, Math.floor(budget * 0.9 - captionHeight - 6));
+        out.push({ ...block, compactHeight: Math.min(220, compactHeight) });
+      } else {
+        out.push(block);
+      }
+      continue;
+    }
+
+    out.push(block);
   }
   return out;
 }
 
-function pageHeight(blocks, metrics, viewportHeight) {
+function pageHeight(blocks, metrics, viewportHeight, dropCapFirst = false) {
   if (!blocks || blocks.length === 0) return 0;
-  return blocks.reduce(
-    (sum, block, idx) =>
-      sum + estimateBlockHeight(block, metrics, viewportHeight) + (idx > 0 ? BLOCK_GAP : 0),
-    0
-  );
+  let seenParagraph = false;
+  return blocks.reduce((sum, block, idx) => {
+    const dropCap = dropCapFirst && !seenParagraph && block.type === 'paragraph';
+    if (block.type === 'paragraph') seenParagraph = true;
+    return sum +
+      estimateBlockHeight(block, metrics, viewportHeight, { dropCap }) +
+      (idx > 0 ? BLOCK_GAP : 0);
+  }, 0);
 }
 
-function rebalancePages(pages, metrics, budget, viewportHeight) {
-  if (pages.length < 2) return pages;
-  const last = pages[pages.length - 1];
-  const prev = pages[pages.length - 2];
-  let lastHeight = pageHeight(last, metrics, viewportHeight);
-
-  while (
-    prev.length > 1 &&
-    lastHeight < budget * 0.5
-  ) {
-    const moved = prev[prev.length - 1];
-    const prevWithout = prev.slice(0, -1);
-    if (prevWithout[prevWithout.length - 1]?.type === 'heading') break;
-    const nextLast = [moved, ...last];
-    const nextLastHeight = pageHeight(nextLast, metrics, viewportHeight);
-    if (nextLastHeight > budget * 0.95) break;
-    prev.pop();
-    last.unshift(moved);
-    lastHeight = nextLastHeight;
+function joinSplitBlocks(blocks) {
+  const out = [];
+  for (const block of blocks) {
+    const prev = out[out.length - 1];
+    if (prev && block && prev._splitKey && prev._splitKey === block._splitKey) {
+      if (prev.type === 'paragraph' || prev.type === 'blockquote') {
+        out[out.length - 1] = { ...prev, text: `${prev.text} ${block.text}`.trim() };
+        continue;
+      }
+      if (prev.type === 'code') {
+        out[out.length - 1] = { ...prev, code: `${prev.code}\n${block.code}` };
+        continue;
+      }
+      if (prev.type === 'list') {
+        out[out.length - 1] = { ...prev, items: [...(prev.items || []), ...(block.items || [])] };
+        continue;
+      }
+    }
+    out.push(block);
   }
-  return pages;
+  return out;
+}
+
+function minContentHeight(block, metrics, viewportHeight, minSplitFill) {
+  if (!block) return 0;
+  if (SPLITTABLE_TYPES.has(block.type)) {
+    return Math.min(estimateBlockHeight(block, metrics, viewportHeight), minSplitFill);
+  }
+  return estimateBlockHeight(block, metrics, viewportHeight);
+}
+
+function leadingHeadingRunHeight(queue, metrics, viewportHeight) {
+  let idx = 0;
+  let height = 0;
+  while (idx < queue.length && queue[idx]?.type === 'heading') {
+    height += estimateBlockHeight(queue[idx], metrics, viewportHeight) + (idx > 0 ? BLOCK_GAP : 0);
+    idx += 1;
+  }
+  return { idx, height };
 }
 
 function packBlocksIntoPages(rawBlocks, metrics, budget, viewportHeight) {
@@ -418,56 +608,261 @@ function packBlocksIntoPages(rawBlocks, metrics, budget, viewportHeight) {
 
   const pages = [];
   const queue = [...blocks];
-  const minSplitFill = Math.max(metrics.lineHeight * 2.4, budget * 0.16);
+  const minSplitFill = Math.max(metrics.lineHeightPx * 2.4, budget * 0.16);
 
   while (queue.length > 0) {
     const page = [];
-    let pageHeight = 0;
+    let height = 0;
     let guard = 0;
 
-    while (queue.length > 0 && guard < 2000) {
+    while (queue.length > 0 && guard < 4000) {
       guard += 1;
       const block = queue[0];
-      const blockHeight = estimateBlockHeight(block, metrics, viewportHeight);
       const gap = page.length > 0 ? BLOCK_GAP : 0;
+      const dropCap =
+        pages.length === 0 && !page.some((b) => b.type === 'paragraph') && block.type === 'paragraph';
+      const blockHeight = estimateBlockHeight(block, metrics, viewportHeight, { dropCap });
 
-      // Never orphan a heading at the bottom of a page without its following block.
-      if (block.type === 'heading' && queue.length > 1 && page.length > 0) {
-        const nextHeight = estimateBlockHeight(queue[1], metrics, viewportHeight);
-        if (pageHeight + gap + blockHeight + BLOCK_GAP + nextHeight > budget) break;
+      if (block.type === 'heading') {
+        const run = leadingHeadingRunHeight(queue, metrics, viewportHeight);
+        const nextBlock = queue[run.idx];
+        if (page.length > 0 && nextBlock) {
+          const minNext = minContentHeight(nextBlock, metrics, viewportHeight, minSplitFill);
+          if (height + gap + run.height + BLOCK_GAP + minNext > budget) break;
+        }
+        if (height + gap + blockHeight <= budget || page.length === 0) {
+          page.push(block);
+          height += gap + blockHeight;
+          queue.shift();
+          continue;
+        }
+        break;
       }
 
-      if (pageHeight + gap + blockHeight <= budget) {
+      if (height + gap + blockHeight <= budget) {
         page.push(block);
-        pageHeight += gap + blockHeight;
+        height += gap + blockHeight;
         queue.shift();
         continue;
       }
 
-      // Fill leftover space by splitting the next text/list/code block across pages.
-      const remaining = budget - pageHeight - gap;
-      if (page.length > 0 && remaining >= minSplitFill && SPLITTABLE_TYPES.has(block.type)) {
-        const pieces = splitBlockToFit(block, metrics, remaining, viewportHeight);
+      const remaining = budget - height - gap;
+      const headingOnlyPage = page.length > 0 && page.every((b) => b.type === 'heading');
+      const canSplit =
+        SPLITTABLE_TYPES.has(block.type) &&
+        (remaining >= minSplitFill ||
+          (headingOnlyPage && remaining >= Math.max(metrics.lineHeightPx, 24)));
+      if (canSplit) {
+        const firstLimit = Math.max(metrics.lineHeightPx, remaining);
+        const pieces = splitBlockToFit(block, metrics, firstLimit, viewportHeight, budget * 0.99);
         if (pieces.length > 1) {
-          const firstHeight = estimateBlockHeight(pieces[0], metrics, viewportHeight);
-          if (firstHeight <= remaining + 0.5) {
+          const firstHeight = estimateBlockHeight(pieces[0], metrics, viewportHeight, { dropCap });
+          if (firstHeight <= remaining + 0.5 || headingOnlyPage) {
             page.push(pieces[0]);
-            pageHeight += gap + firstHeight;
+            height += gap + firstHeight;
             queue.splice(0, 1, ...pieces.slice(1));
             break;
           }
         }
       }
+      if (page.length === 0) page.push(queue.shift());
       break;
     }
 
-    if (page.length === 0) {
-      page.push(queue.shift());
-    }
+    if (page.length === 0 && queue.length > 0) page.push(queue.shift());
     pages.push(page);
   }
 
   return rebalancePages(pages, metrics, budget, viewportHeight);
+}
+
+function pageHasOnlyHeadings(page) {
+  return page.length > 0 && page.every((block) => block?.type === 'heading');
+}
+
+function rebalancePages(pages, metrics, budget, viewportHeight) {
+  if (pages.length < 2) {
+    return pages.map((page) => page.map((block) => stripInternal(block)));
+  }
+  const heightOf = (page, index) => pageHeight(page, metrics, viewportHeight, index === 0);
+
+  let changed = true;
+  let pass = 0;
+  while (changed && pass < 24) {
+    changed = false;
+    pass += 1;
+
+    // 1. Merge pages whenever two adjacent pages would fit on one slide.
+    for (let i = 0; i < pages.length - 1; i += 1) {
+      const merged = joinSplitBlocks([...pages[i], ...pages[i + 1]]);
+      if (!pageHasOnlyHeadings(merged) && heightOf(merged, i) <= budget * 0.99) {
+        pages.splice(i, 2, merged);
+        changed = true;
+        break;
+      }
+    }
+    if (changed) continue;
+
+    // 2. Move whole blocks out of sparse pages or from the following page.
+    for (let i = 0; i < pages.length; i += 1) {
+      const currentHeight = heightOf(pages[i], i);
+      if (currentHeight >= budget * 0.55) continue;
+
+      if (i + 1 < pages.length) {
+        const next = pages[i + 1];
+        let take = 1;
+        if (next[0]?.type === 'heading') {
+          const run = leadingHeadingRunHeight(next, metrics, viewportHeight);
+          take = Math.min(next.length, run.idx + 1);
+        }
+        const remainingNext = next.slice(take);
+        if (
+          remainingNext.length > 0 &&
+          !pageHasOnlyHeadings(remainingNext) &&
+          remainingNext[remainingNext.length - 1]?.type !== 'heading'
+        ) {
+          const candidate = joinSplitBlocks([...pages[i], ...next.slice(0, take)]);
+          if (heightOf(candidate, i) <= budget * 0.97) {
+            pages[i] = candidate;
+            pages[i + 1] = remainingNext;
+            changed = true;
+            break;
+          }
+        }
+      }
+
+      if (i > 0) {
+        const prev = pages[i - 1];
+        if (prev.length > 1) {
+          const moved = prev[prev.length - 1];
+          const prevWithout = prev.slice(0, -1);
+          if (
+            moved?.type !== 'heading' &&
+            prevWithout[prevWithout.length - 1]?.type !== 'heading' &&
+            !pageHasOnlyHeadings(prevWithout)
+          ) {
+            const candidate = joinSplitBlocks([moved, ...pages[i]]);
+            if (
+              heightOf(candidate, i) <= budget * 0.97 &&
+              heightOf(prevWithout, i - 1) >= budget * 0.3
+            ) {
+              pages[i - 1] = prevWithout;
+              pages[i] = candidate;
+              changed = true;
+              break;
+            }
+          }
+        }
+      }
+    }
+    if (changed) continue;
+
+    // 3. Rebalance adjacent pages that share a split paragraph chunk when one is sparse.
+    for (let i = 0; i < pages.length - 1; i += 1) {
+      const a = pages[i];
+      const b = pages[i + 1];
+      if (a.length === 0 || b.length === 0) continue;
+      const aHeight = heightOf(a, i);
+      const bHeight = heightOf(b, i + 1);
+      if (Math.min(aHeight, bHeight) >= budget * 0.55) continue;
+      const lastA = a[a.length - 1];
+      const firstB = b[0];
+      if (!lastA || !firstB || !lastA._splitKey || lastA._splitKey !== firstB._splitKey) continue;
+      if (!SPLITTABLE_TYPES.has(lastA.type)) continue;
+      const prefix = a.slice(0, -1);
+      const suffix = b.slice(1);
+      const combined = joinSplitBlocks([{ ...lastA }, { ...firstB }])[0];
+      const prefixHeight = prefix.length
+        ? pageHeight(prefix, metrics, viewportHeight, i === 0) + BLOCK_GAP
+        : 0;
+      const suffixHeight = suffix.length
+        ? pageHeight(suffix, metrics, viewportHeight, i + 1 === 0) + BLOCK_GAP
+        : 0;
+      const availA = Math.max(metrics.lineHeightPx * 2, budget * 0.95 - prefixHeight);
+      const availB = Math.max(metrics.lineHeightPx * 2, budget * 0.95 - suffixHeight);
+      const totalH = estimateBlockHeight(combined, metrics, viewportHeight);
+      const targetA = Math.max(
+        metrics.lineHeightPx,
+        Math.min(availA, totalH * (availA / Math.max(1, availA + availB)))
+      );
+      const pieces = splitBlockToFit(combined, metrics, targetA, viewportHeight, availB);
+      if (pieces.length === 2) {
+        const h0 = estimateBlockHeight(pieces[0], metrics, viewportHeight);
+        const h1 = estimateBlockHeight(pieces[1], metrics, viewportHeight);
+        if (h0 <= availA + 0.5 && h1 <= availB + 0.5) {
+          pages[i] = [...prefix, pieces[0]];
+          pages[i + 1] = [pieces[1], ...suffix];
+          changed = true;
+          break;
+        }
+      }
+    }
+    if (changed) continue;
+
+    // 4. Split the first block of a full next page into leftover space.
+    for (let i = 0; i < pages.length - 1; i += 1) {
+      const currentHeight = heightOf(pages[i], i);
+      if (currentHeight > budget * 0.62) continue;
+      const next = pages[i + 1];
+      if (!next || next.length === 0) continue;
+      const first = next[0];
+      if (!first || first.type === 'heading' || !SPLITTABLE_TYPES.has(first.type)) continue;
+      const remaining = budget - currentHeight - BLOCK_GAP;
+      if (remaining < Math.max(metrics.lineHeightPx * 2, budget * 0.2)) continue;
+      const pieces = splitBlockToFit(
+        first,
+        metrics,
+        remaining,
+        viewportHeight,
+        Math.max(budget, estimateBlockHeight(first, metrics, viewportHeight))
+      );
+      if (pieces.length > 1) {
+        const firstHeight = estimateBlockHeight(pieces[0], metrics, viewportHeight);
+        if (firstHeight <= remaining + 0.5) {
+          pages[i] = joinSplitBlocks([...pages[i], pieces[0]]);
+          pages[i + 1] = [...pieces.slice(1), ...next.slice(1)];
+          changed = true;
+          break;
+        }
+      }
+    }
+  }
+
+  // Final orphan-heading repairs.
+  for (let i = pages.length - 1; i >= 0; i -= 1) {
+    const page = pages[i];
+    if (pageHasOnlyHeadings(page)) {
+      if (i > 0) {
+        pages[i - 1] = [...pages[i - 1], ...page];
+        pages.splice(i, 1);
+      } else if (pages.length > 1) {
+        pages[1] = [...page, ...pages[1]];
+        pages.splice(0, 1);
+      }
+    } else if (i > 0 && page.length > 1 && page[page.length - 1]?.type === 'heading') {
+      let k = page.length - 1;
+      while (k >= 0 && page[k].type === 'heading') k -= 1;
+      if (k >= 0) {
+        const trailing = page.slice(k + 1);
+        pages[i] = page.slice(0, k + 1);
+        if (i + 1 < pages.length) {
+          pages[i + 1] = [...trailing, ...pages[i + 1]];
+        } else {
+          pages[i] = [...pages[i], ...trailing];
+        }
+      }
+    }
+  }
+
+  return pages
+    .map((page) => page.map((block) => stripInternal(block)).filter(Boolean))
+    .filter((page) => page.length > 0);
+}
+
+function stripInternal(block) {
+  if (!block || !block._splitKey) return block;
+  const { _splitKey, ...rest } = block;
+  return rest;
 }
 
 /**
@@ -480,14 +875,20 @@ export function paginateArticle(
     viewportHeight = 800,
     viewportWidth = 420,
     fontSize = 'md',
+    fontFamily = 'serif',
+    lineHeight = '1.72',
+    columnWidth = '66ch',
     contentBudget = null,
-    contentWidth = null
+    contentWidth = null,
+    skipLeadingBlocks = 0,
+    skipBlockIndexes = [],
+    failedImageKeys = null
   } = {}
 ) {
   if (!article) return [];
 
-  const blocks = Array.isArray(article.blocks) ? article.blocks : [];
-  if (blocks.length === 0 && Array.isArray(article.slides) && article.slides.length > 0) {
+  const rawBlocks = Array.isArray(article.blocks) ? article.blocks : [];
+  if (rawBlocks.length === 0 && Array.isArray(article.slides) && article.slides.length > 0) {
     const slides = article.slides.map((s, idx) => ({ ...s, index: s.index ?? idx + 1 }));
     if (!slides.some((s) => s && s.kind === 'outtro')) {
       slides.push({ index: slides.length + 1, kind: 'outtro', blocks: [] });
@@ -495,7 +896,38 @@ export function paginateArticle(
     return slides;
   }
 
-  const metrics = getMetrics(fontSize, viewportWidth, contentWidth);
+  const skipIndexes = new Set(
+    Array.isArray(skipBlockIndexes) ? skipBlockIndexes.map((n) => Number(n)) : []
+  );
+  const leadingSkip = Math.max(0, Number(skipLeadingBlocks) || 0);
+  const failedSet =
+    failedImageKeys instanceof Set
+      ? failedImageKeys
+      : new Set(Array.isArray(failedImageKeys) ? failedImageKeys : []);
+  const blocks = [];
+  rawBlocks.forEach((block, index) => {
+    if (!block || typeof block !== 'object') return;
+    if (index < leadingSkip || skipIndexes.has(index)) return;
+    if (block.type === 'image') {
+      const key = imageBlockKey(block);
+      if (failedSet.has(key) || failedSet.has(imageBlockKey(block, article.id || ''))) return;
+      if (!block.proxiedUrl && !block.url) return;
+    }
+    blocks.push(block);
+  });
+
+  if (blocks.length === 0) {
+    return [{ index: 1, kind: 'outtro', blocks: [] }];
+  }
+
+  const metrics = getLayoutMetrics({
+    fontSize,
+    fontFamily,
+    lineHeight,
+    columnWidth,
+    viewportWidth,
+    contentWidth
+  });
   const measuredBudget = Number(contentBudget);
   const budget =
     Number.isFinite(measuredBudget) && measuredBudget > 0

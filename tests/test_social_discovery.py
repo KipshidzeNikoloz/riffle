@@ -100,8 +100,15 @@ def test_profile_update_validation_and_reader_preferences_roundtrip(tmp_path, mo
         assert client.patch("/api/auth/profile", json={}, headers=HEADERS).status_code == 401
         _setup_admin(client)
         defaults = client.get("/api/bootstrap").json()["taste"]["readerPrefs"]
-        assert defaults["showCardMeta"] is True
-        assert defaults["reduceMotion"] is False
+        assert defaults == {
+            "fontFamily": "serif",
+            "fontSize": "md",
+            "lineHeight": "1.72",
+            "columnWidth": "66ch",
+            "paperTint": "paper",
+            "showCardMeta": True,
+            "reduceMotion": False,
+        }
 
         updated = client.patch(
             "/api/auth/profile",
@@ -175,6 +182,9 @@ def test_profile_update_validation_and_reader_preferences_roundtrip(tmp_path, mo
         assert prefs == {
             "fontFamily": "sans",
             "fontSize": "lg",
+            "lineHeight": "1.72",
+            "columnWidth": "66ch",
+            "paperTint": "paper",
             "showCardMeta": False,
             "reduceMotion": True,
         }
@@ -187,6 +197,55 @@ def test_profile_update_validation_and_reader_preferences_roundtrip(tmp_path, mo
         ).json()["taste"]["readerPrefs"]
         assert ignored["showCardMeta"] is False
         assert ignored["reduceMotion"] is True
+        tuned = client.put(
+            "/api/taste",
+            json={
+                "readerPrefs": {
+                    "fontFamily": "charter",
+                    "fontSize": "3xl",
+                    "lineHeight": 1.92,
+                    "columnWidth": "76",
+                    "paperTint": "Sepia",
+                }
+            },
+            headers=HEADERS,
+        ).json()["taste"]["readerPrefs"]
+        assert tuned["fontFamily"] == "book"
+        assert tuned["fontSize"] == "3xl"
+        assert tuned["lineHeight"] == "1.92"
+        assert tuned["columnWidth"] == "76ch"
+        assert tuned["paperTint"] == "sepia"
+        aliases = client.put(
+            "/api/taste",
+            json={
+                "readerPrefs": {
+                    "fontFamily": "atkinson",
+                    "fontSize": "bogus",
+                    "lineHeight": "2.4",
+                    "columnWidth": "12ch",
+                    "paperTint": "neon",
+                }
+            },
+            headers=HEADERS,
+        ).json()["taste"]["readerPrefs"]
+        assert aliases["fontFamily"] == "hyperlegible"
+        assert aliases["fontSize"] == "3xl"
+        assert aliases["lineHeight"] == "1.92"
+        assert aliases["columnWidth"] == "76ch"
+        assert aliases["paperTint"] == "sepia"
+        newsreader = client.put(
+            "/api/taste",
+            json={"readerPrefs": {"fontFamily": "newsreader", "fontSize": "xs"}},
+            headers=HEADERS,
+        ).json()["taste"]["readerPrefs"]
+        assert newsreader["fontFamily"] == "serif"
+        assert newsreader["fontSize"] == "xs"
+        reloaded_tuned = client.get("/api/bootstrap").json()["taste"]["readerPrefs"]
+        assert reloaded_tuned["fontFamily"] == "serif"
+        assert reloaded_tuned["fontSize"] == "xs"
+        assert reloaded_tuned["lineHeight"] == "1.92"
+        assert reloaded_tuned["columnWidth"] == "76ch"
+        assert reloaded_tuned["paperTint"] == "sepia"
         assert (
             client.put("/api/taste", json={"selectedTopics": []}, headers=HEADERS).status_code
             == 400

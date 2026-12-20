@@ -54,7 +54,11 @@ import {
   listBackfillRuns,
   clearSessionLocalState
 } from './engine/api.js';
-import { paginateArticle } from './engine/paginator.js';
+import {
+  paginateArticle,
+  readerLayoutKey,
+  imageBlockKey
+} from './engine/paginator.js';
 import { attachGestures } from './ui/gestures.js';
 import { icon } from './ui/icons.js';
 
@@ -121,16 +125,81 @@ const DEFAULT_TOPICS = [
 
 const LOCAL_STATE_KEY = 'riffle_web_taste_v1';
 
+const READER_FONTS = [
+  ['serif', 'Newsreader'],
+  ['book', 'Book'],
+  ['sans', 'Sans'],
+  ['hyperlegible', 'Hyperlegible'],
+  ['mono', 'Mono']
+];
+const READER_FONT_ALIASES = {
+  newsreader: 'serif',
+  charter: 'book',
+  georgia: 'book',
+  inter: 'sans',
+  'inter-tight': 'sans',
+  system: 'sans',
+  plex: 'mono',
+  atkinson: 'hyperlegible'
+};
+const READER_SIZES = ['xs', 'sm', 'md', 'lg', 'xl', '2xl', '3xl'];
+const READER_SIZE_REM = {
+  xs: '0.875rem',
+  sm: '1rem',
+  md: '1.125rem',
+  lg: '1.25rem',
+  xl: '1.375rem',
+  '2xl': '1.5rem',
+  '3xl': '1.625rem'
+};
+const READER_SIZE_PX = { xs: 14, sm: 16, md: 18, lg: 20, xl: 22, '2xl': 24, '3xl': 26 };
+const READER_LINE_HEIGHTS = ['1.52', '1.72', '1.92'];
+const READER_COLUMN_WIDTHS = ['58ch', '66ch', '76ch'];
+const READER_PAPER_TINTS = [
+  ['paper', 'Paper'],
+  ['sepia', 'Sepia'],
+  ['espresso', 'Espresso']
+];
+
+function normalizeReaderPrefs(raw) {
+  const base = {
+    fontFamily: 'serif',
+    fontSize: 'md',
+    lineHeight: '1.72',
+    columnWidth: '66ch',
+    paperTint: 'paper',
+    showCardMeta: true,
+    reduceMotion: false
+  };
+  if (!raw || typeof raw !== 'object') return base;
+  const rawFamily = String(raw.fontFamily || '').trim().toLowerCase();
+  const fontFamily = READER_FONT_ALIASES[rawFamily] || rawFamily;
+  const fontSize = String(raw.fontSize || '').trim();
+  const lineHeightText = typeof raw.lineHeight === 'number' || typeof raw.lineHeight === 'string'
+    ? String(raw.lineHeight).trim()
+    : '';
+  const lineHeight = READER_LINE_HEIGHTS.includes(lineHeightText) ? lineHeightText : base.lineHeight;
+  const colRaw = String(raw.columnWidth ?? '').trim().toLowerCase();
+  const colNum = colRaw.replace(/ch$/, '');
+  const columnWidth = READER_COLUMN_WIDTHS.includes(`${colNum}ch`) ? `${colNum}ch` : base.columnWidth;
+  const paperRaw = String(raw.paperTint || '').trim().toLowerCase();
+  const paperTint = READER_PAPER_TINTS.some(([val]) => val === paperRaw) ? paperRaw : base.paperTint;
+  return {
+    fontFamily: READER_FONTS.some(([val]) => val === fontFamily) ? fontFamily : base.fontFamily,
+    fontSize: READER_SIZES.includes(fontSize) ? fontSize : base.fontSize,
+    lineHeight,
+    columnWidth,
+    paperTint,
+    showCardMeta: typeof raw.showCardMeta === 'boolean' ? raw.showCardMeta : base.showCardMeta,
+    reduceMotion: typeof raw.reduceMotion === 'boolean' ? raw.reduceMotion : base.reduceMotion
+  };
+}
+
 function createDefaultTaste() {
   return {
     onboardingComplete: false,
     theme: 'light',
-    readerPrefs: {
-      fontFamily: 'serif',
-      fontSize: 'md',
-      showCardMeta: true,
-      reduceMotion: false
-    },
+    readerPrefs: normalizeReaderPrefs(null),
     selectedTopics: ['indie-tech', 'urbanism', 'personal-essays'],
     followedFeedIds: [],
     mutedFeedIds: [],
@@ -151,22 +220,7 @@ function normalizeTaste(raw) {
   return {
     onboardingComplete: Boolean(raw.onboardingComplete),
     theme: raw.theme === 'dark' ? 'dark' : 'light',
-    readerPrefs: {
-      fontFamily: ['serif', 'sans', 'mono'].includes(raw.readerPrefs?.fontFamily)
-        ? raw.readerPrefs.fontFamily
-        : base.readerPrefs.fontFamily,
-      fontSize: ['sm', 'md', 'lg'].includes(raw.readerPrefs?.fontSize)
-        ? raw.readerPrefs.fontSize
-        : base.readerPrefs.fontSize,
-      showCardMeta:
-        typeof raw.readerPrefs?.showCardMeta === 'boolean'
-          ? raw.readerPrefs.showCardMeta
-          : base.readerPrefs.showCardMeta,
-      reduceMotion:
-        typeof raw.readerPrefs?.reduceMotion === 'boolean'
-          ? raw.readerPrefs.reduceMotion
-          : base.readerPrefs.reduceMotion
-    },
+    readerPrefs: normalizeReaderPrefs(raw.readerPrefs),
     selectedTopics: Array.isArray(raw.selectedTopics) ? raw.selectedTopics : base.selectedTopics,
     followedFeedIds: Array.isArray(raw.followedFeedIds) ? raw.followedFeedIds : [],
     mutedFeedIds: Array.isArray(raw.mutedFeedIds) ? raw.mutedFeedIds : [],
@@ -204,6 +258,13 @@ const blogById = new Map();
 const articleById = new Map();
 const slideCache = new Map();
 const failedImageIds = new Set();
+const failedImageBlockKeys = new Set();
+const failedFeedIconKeys = new Set();
+let failedImageVersion = 0;
+let pendingSlideAnchor = null;
+let lastRenderedCardId = null;
+let lastRenderedSlides = null;
+let lastRenderedSlideIndex = 0;
 const actionTokens = new Map();
 
 let streamMode = 'for-you'; // 'for-you' | 'following'
@@ -296,6 +357,13 @@ function clearInMemorySessionState() {
   blogById.clear();
   slideCache.clear();
   failedImageIds.clear();
+  failedImageBlockKeys.clear();
+  failedFeedIconKeys.clear();
+  failedImageVersion += 1;
+  pendingSlideAnchor = null;
+  lastRenderedCardId = null;
+  lastRenderedSlides = null;
+  lastRenderedSlideIndex = 0;
   actionTokens.clear();
   preloadedImages.clear();
   sessionEmitted.clear();
@@ -667,6 +735,26 @@ function safeAccentHex(raw, fallback = 'var(--accent)') {
   return /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$/.test(raw.trim()) ? raw.trim() : fallback;
 }
 
+function feedIconSrc(feed) {
+  if (!feed) return '';
+  const endpoint = safeMediaUrl(feed.iconEndpoint || '');
+  if (endpoint && endpoint.startsWith('/')) return endpoint;
+  return feed.iconUrl ? proxiedMediaUrl(feed.iconUrl) : '';
+}
+
+function renderFeedMark(feed, { className = 'blog-monogram', fallbackTitle = '' } = {}) {
+  const title = String(feed?.title || fallbackTitle || '?').trim();
+  const letter = esc(Array.from(title)[0] || '?');
+  const accent = safeAccentHex(
+    feed ? (state.theme === 'dark' ? feed.accentDark : feed.accentLight) : null
+  );
+  const src = feedIconSrc(feed);
+  if (!src || failedFeedIconKeys.has(src)) {
+    return `<span class="${className}" style="background: ${accent};" aria-hidden="true">${letter}</span>`;
+  }
+  return `<span class="${className} feed-mark" data-feed-icon-src="${esc(src)}" style="background: ${accent};" aria-hidden="true"><span class="feed-mark-fallback">${letter}</span><img class="feed-mark-img" src="${esc(src)}" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-feed-icon="true" /></span>`;
+}
+
 function languageDirection(lang) {
   const base = String(lang || '').trim().toLowerCase().split('-')[0];
   return ['ar', 'fa', 'he', 'ur', 'ps', 'sd', 'yi', 'dv', 'ku', 'ckb'].includes(base)
@@ -730,7 +818,12 @@ function showToast(msg, { undoLabel = null, onUndo = null, sticky = false } = {}
 function registerBlog(blog) {
   if (!blog || !blog.id) return;
   const existing = blogById.get(blog.id);
-  blogById.set(blog.id, existing ? { ...existing, ...blog } : blog);
+  const merged = existing ? { ...existing, ...blog } : { ...blog };
+  if (existing) {
+    if (!merged.iconUrl && existing.iconUrl) merged.iconUrl = existing.iconUrl;
+    if (!merged.iconEndpoint && existing.iconEndpoint) merged.iconEndpoint = existing.iconEndpoint;
+  }
+  blogById.set(blog.id, merged);
 }
 
 function registerArticle(article) {
@@ -769,8 +862,15 @@ let measuredSlideBudgetKey = '';
 function slideBudgetCacheKey() {
   const vh = typeof window !== 'undefined' ? window.innerHeight || 800 : 800;
   const vw = typeof window !== 'undefined' ? window.innerWidth || 420 : 420;
-  const fontSize = state.readerPrefs?.fontSize || 'md';
-  return `${Math.round(vw)}x${Math.round(vh)}:${fontSize}`;
+  const prefs = normalizeReaderPrefs(state.readerPrefs);
+  return readerLayoutKey({
+    fontSize: prefs.fontSize,
+    fontFamily: prefs.fontFamily,
+    lineHeight: prefs.lineHeight,
+    columnWidth: prefs.columnWidth,
+    viewportWidth: vw,
+    viewportHeight: vh
+  }) + `:${failedImageVersion}`;
 }
 
 function getCachedSlideLayout() {
@@ -779,12 +879,50 @@ function getCachedSlideLayout() {
   return { budget: measuredSlideBudget, width: measuredSlideWidth };
 }
 
+function slideAnchorFrom(slides, idx) {
+  if (!slides || idx <= 0) return { kind: 'cover' };
+  const slide = slides[idx - 1];
+  if (!slide) return { kind: 'cover' };
+  if (slide.kind === 'outtro') return { kind: 'outtro' };
+  if (slide.kind === 'reader-handoff') return { kind: 'handoff' };
+  return { kind: 'content', page: Math.max(1, slideContentPageNumber(slides, idx)) };
+}
+
+function slideIndexForAnchor(slides, anchor) {
+  const list = Array.isArray(slides) ? slides : [];
+  const total = 1 + list.length;
+  if (!anchor || anchor.kind === 'cover') return 0;
+  if (anchor.kind === 'outtro') {
+    const idx = list.findIndex((slide) => slide?.kind === 'outtro');
+    return idx >= 0 ? idx + 1 : Math.max(0, total - 1);
+  }
+  if (anchor.kind === 'handoff') {
+    const idx = list.findIndex((slide) => slide?.kind === 'reader-handoff');
+    return idx >= 0 ? idx + 1 : Math.max(0, total - 1);
+  }
+  const contentCount = list.filter((slide) => slide?.kind === 'content').length;
+  if (contentCount === 0) return 0;
+  const page = Math.max(1, Math.min(contentCount, Number(anchor.page) || 1));
+  return page;
+}
+
+function captureCurrentSlideAnchor() {
+  const card = currentCard();
+  if (!card) return null;
+  const slides =
+    lastRenderedCardId === card.id && Array.isArray(lastRenderedSlides)
+      ? lastRenderedSlides
+      : getSlidesForCard(card, getCachedSlideLayout());
+  return { ...slideAnchorFrom(slides, slideIndex), cardId: card.id };
+}
+
 const MAX_CAROUSEL_CONTENT_SLIDES = 12;
 
-function paginateBlocksToContentSlides(blocks, options) {
-  return paginateArticle({ blocks: Array.isArray(blocks) ? blocks : [] }, options).filter(
-    (slide) => slide && slide.kind === 'content'
-  );
+function paginateBlocksToContentSlides(blocks, options, articleId = '') {
+  return paginateArticle(
+    { id: articleId, blocks: Array.isArray(blocks) ? blocks : [] },
+    options
+  ).filter((slide) => slide && slide.kind === 'content');
 }
 
 function buildServerTrailerSlides(card, options) {
@@ -792,11 +930,13 @@ function buildServerTrailerSlides(card, options) {
   const handoffSource = card.slides.find((slide) => slide && slide.kind === 'reader-handoff');
   if (!handoffSource) return null;
   if (card.carouselMode && card.carouselMode !== 'highlight-trailer') return null;
-  const content = [];
+  const rawBlocks = [];
   for (const slide of card.slides) {
     if (!slide || slide.kind !== 'content') continue;
-    content.push(...paginateBlocksToContentSlides(slide.blocks, options));
+    if (Array.isArray(slide.blocks)) rawBlocks.push(...slide.blocks);
   }
+  if (rawBlocks.length === 0) return null;
+  const content = paginateBlocksToContentSlides(rawBlocks, options, card.id);
   if (content.length === 0) return null;
   const bounded = content.slice(0, MAX_CAROUSEL_CONTENT_SLIDES);
   return [
@@ -811,8 +951,13 @@ function buildServerTrailerSlides(card, options) {
   ];
 }
 
-function pickClientPreviewBlocks(card) {
-  const blocks = Array.isArray(card?.blocks) ? card.blocks : [];
+function pickClientPreviewBlocks(card, skipIndexes = null) {
+  const rawBlocks = Array.isArray(card?.blocks) ? card.blocks : [];
+  const skipSet = skipIndexes instanceof Set ? skipIndexes : new Set(skipIndexes || []);
+  const blocks = rawBlocks
+    .map((block, index) => ({ block, index }))
+    .filter(({ index }) => !skipSet.has(index))
+    .map(({ block }) => block);
   if (blocks.length === 0) return [];
   const substantive = (block) => {
     if (!block || typeof block !== 'object') return false;
@@ -848,12 +993,12 @@ function pickClientPreviewBlocks(card) {
   return picked.map(({ block }) => block);
 }
 
-function buildClientPreviewSlides(card, options) {
-  const blocks = pickClientPreviewBlocks(card);
+function buildClientPreviewSlides(card, options, skipIndexes = null) {
+  const blocks = pickClientPreviewBlocks(card, skipIndexes);
   if (blocks.length === 0) return null;
   const content = [];
   for (const block of blocks) {
-    content.push(...paginateBlocksToContentSlides([block], options));
+    content.push(...paginateBlocksToContentSlides([block], { ...options, failedImageKeys: null, skipBlockIndexes: [] }, card.id));
   }
   if (content.length === 0) return null;
   const bounded = content.slice(0, MAX_CAROUSEL_CONTENT_SLIDES);
@@ -874,7 +1019,7 @@ function getSlidesForCard(card, layout = null) {
   if (!card) return [];
   const vh = typeof window !== 'undefined' ? window.innerHeight || 800 : 800;
   const vw = typeof window !== 'undefined' ? window.innerWidth || 420 : 420;
-  const fontSize = state.readerPrefs?.fontSize || 'md';
+  const prefs = normalizeReaderPrefs(state.readerPrefs);
   const budget =
     Number.isFinite(Number(layout?.budget)) && Number(layout.budget) > 0
       ? Math.round(Number(layout.budget))
@@ -884,21 +1029,41 @@ function getSlidesForCard(card, layout = null) {
       ? Math.round(Number(layout.width))
       : null;
   const serverSlidesCount = Array.isArray(card.slides) ? card.slides.length : 0;
-  const key = `${card.id}:${Math.round(vw)}x${Math.round(vh)}:${fontSize}:${card.carouselMode || 'complete'}:${card.blocks?.length || 0}:${serverSlidesCount}:${budget ?? 'auto'}:${width ?? 'auto'}`;
+  const layoutKey = readerLayoutKey({
+    fontSize: prefs.fontSize,
+    fontFamily: prefs.fontFamily,
+    lineHeight: prefs.lineHeight,
+    columnWidth: prefs.columnWidth,
+    viewportWidth: vw,
+    viewportHeight: vh,
+    contentBudget: budget,
+    contentWidth: width
+  });
+  const failedKey = Array.from(failedImageBlockKeys)
+    .filter((key) => key.startsWith(`${card.id}|`))
+    .sort()
+    .join(',');
+  const key = `${card.id}:${layoutKey}:${card.carouselMode || 'complete'}:${card.blocks?.length || 0}:${serverSlidesCount}:${failedKey}`;
   if (slideCache.has(key)) return slideCache.get(key);
+  const heroSkipIndexes = heroExcerptBlockIndexes(card);
   const options = {
     viewportHeight: vh,
     viewportWidth: vw,
-    fontSize,
+    fontSize: prefs.fontSize,
+    fontFamily: prefs.fontFamily,
+    lineHeight: prefs.lineHeight,
+    columnWidth: prefs.columnWidth,
     contentBudget: budget,
-    contentWidth: width
+    contentWidth: width,
+    failedImageKeys: failedImageBlockKeys,
+    skipBlockIndexes: heroSkipIndexes
   };
-  let slides = buildServerTrailerSlides(card, options);
+  let slides = buildServerTrailerSlides(card, { ...options, skipBlockIndexes: [] });
   if (!slides) {
     slides = paginateArticle(card, options);
     const contentCount = slides.filter((slide) => slide && slide.kind === 'content').length;
     if (contentCount > MAX_CAROUSEL_CONTENT_SLIDES) {
-      const preview = buildClientPreviewSlides(card, options);
+      const preview = buildClientPreviewSlides(card, options, heroSkipIndexes);
       if (preview) slides = preview;
     }
   }
@@ -921,7 +1086,11 @@ function measureSlideContentBudget() {
   const paddingLeft = parseFloat(style.paddingLeft) || 0;
   const paddingRight = parseFloat(style.paddingRight) || 0;
   const height = content.clientHeight;
-  const width = content.clientWidth - paddingLeft - paddingRight;
+  const inner = content.querySelector('.carousel-inner');
+  const availableWidth = content.clientWidth - paddingLeft - paddingRight;
+  const width = inner && inner.clientWidth > 0
+    ? Math.min(availableWidth, inner.clientWidth)
+    : availableWidth;
   if (prevSlide != null) stageEl.setAttribute('data-slide', prevSlide);
   if (prevCompact) stageEl.style.setProperty('--header-compact', prevCompact);
   else stageEl.style.removeProperty('--header-compact');
@@ -1110,15 +1279,29 @@ function applyThemeAndReaderVars() {
     metaTheme.setAttribute('content', state.theme === 'dark' ? '#17130F' : '#F4EEE3');
   }
 
+  const prefs = normalizeReaderPrefs(state.readerPrefs);
   const fontMap = {
     serif: 'var(--font-serif)',
+    book: 'var(--font-book)',
     sans: 'var(--font-sans)',
-    mono: 'var(--font-mono)'
+    mono: 'var(--font-mono)',
+    hyperlegible: 'var(--font-hyperlegible)'
   };
-  const sizeMap = { sm: '0.96rem', md: '1.0625rem', lg: '1.18rem' };
-  html.style.setProperty('--reader-font', fontMap[state.readerPrefs.fontFamily] || 'var(--font-serif)');
-  html.style.setProperty('--reader-size', sizeMap[state.readerPrefs.fontSize] || '1.0625rem');
-  html.setAttribute('data-reduce-motion', state.readerPrefs.reduceMotion ? 'true' : 'false');
+  html.style.setProperty('--reader-font', fontMap[prefs.fontFamily] || 'var(--font-serif)');
+  html.style.setProperty('--reader-size', READER_SIZE_REM[prefs.fontSize] || READER_SIZE_REM.md);
+  html.style.setProperty('--reader-line-height', prefs.lineHeight);
+  html.style.setProperty('--reader-measure', prefs.columnWidth);
+  html.setAttribute('data-paper', prefs.paperTint);
+  html.setAttribute('data-reduce-motion', prefs.reduceMotion ? 'true' : 'false');
+}
+
+function applyThemePreference(val) {
+  const theme = val === 'dark' ? 'dark' : 'light';
+  persistTastePatch({ theme });
+  patchThemeControls();
+  if (aaPopoverOpen) patchAaPopoverInPlace();
+  if (isTuneSurfaceOpen()) renderSheet();
+  if (isAuthenticatedStreamActive()) renderStream();
 }
 
 function persistTastePatch(patch, { localOnly = false } = {}) {
@@ -1953,6 +2136,9 @@ function syncCarouselChrome(newIdx, card, slides) {
   const maxIdx = slides.length;
   const clamped = Math.max(0, Math.min(maxIdx, newIdx));
   slideIndex = clamped;
+  if (card) lastRenderedCardId = card.id;
+  lastRenderedSlides = slides;
+  lastRenderedSlideIndex = clamped;
   syncSlidePanelA11y(clamped);
 
   const stageEl = document.getElementById('card-stage');
@@ -3647,9 +3833,7 @@ function renderCreatorLinkedCardsHtml() {
         return `
           <div class="creator-related-card">
             <div class="creator-related-top">
-              <span class="blog-dot" style="background: ${peerAccent};" aria-hidden="true">${esc(
-                (peer.title || '?').trim()[0] || '?'
-              )}</span>
+              ${renderFeedMark(peer, { className: 'blog-dot' })}
               <div class="creator-related-text">
                 <div class="discovery-item-title" dir="auto">${esc(peer.title || 'Untitled Blog')}</div>
                 <div class="discovery-item-domain">${esc(peer.domain || '')}</div>
@@ -3829,7 +4013,7 @@ function renderCreatorProfileSheetHtml() {
           <section class="creator-masthead" aria-label="${esc(profile.title)} publication">
             <div class="creator-cover" style="--creator-accent: ${accent};" aria-hidden="true"></div>
             <div class="creator-masthead-inner">
-              <span class="blog-monogram creator-avatar" style="background: ${accent};" aria-hidden="true">${letter}</span>
+              ${renderFeedMark(profile, { className: 'blog-monogram creator-avatar' })}
               <div class="creator-identity">
                 <h1 id="blog-page-title" class="creator-name" dir="auto">${esc(profile.title)}</h1>
                 <p class="creator-domain">${esc(profile.domain || '')}${profile.author ? ` · ${esc(profile.author)}` : ''}</p>
@@ -5229,6 +5413,7 @@ function filteredContinueEntries() {
 }
 
 function renderSavedArticleCard({
+  blog = null,
   blogTitle,
   metaText,
   title,
@@ -5243,10 +5428,11 @@ function renderSavedArticleCard({
       ? `${trimmedHook.slice(0, 190).trim()}…`
       : trimmedHook
     : '';
+  const resolvedTitle = blog?.title || blogTitle || 'Saved article';
   return `
     <article class="saved-card${className ? ` ${className}` : ''}">
       <div class="saved-card-top">
-        <span class="saved-card-blog">${esc(blogTitle)}</span>
+        <span class="saved-card-blog">${renderFeedMark(blog, { className: 'saved-card-mark', fallbackTitle: resolvedTitle })}<span class="saved-card-blog-name">${esc(resolvedTitle)}</span></span>
         <span class="saved-card-meta">${esc(metaText)}</span>
       </div>
       <h3 class="saved-card-title" dir="auto">${esc(title || 'Untitled')}</h3>
@@ -5291,6 +5477,7 @@ function renderLikedPageItemsHtml() {
         </button>
       `;
       return renderSavedArticleCard({
+        blog: b,
         blogTitle: b?.title || a.feedTitle || 'Liked article',
         metaText: `${mins} min read`,
         title: a.title || 'Untitled',
@@ -5410,6 +5597,7 @@ function renderSavedPageItemsHtml() {
         </button>
       `;
       return renderSavedArticleCard({
+        blog: b,
         blogTitle: b?.title || a.feedTitle || 'Saved article',
         metaText: `${mins} min read${savedLabel ? ` · ${savedLabel}` : ''}`,
         title: a.title || 'Untitled',
@@ -5459,7 +5647,7 @@ function renderHighlightsPageItemsHtml() {
       return `
         <article class="saved-card highlight-card">
           <div class="saved-card-top">
-            <span class="saved-card-blog">${esc(source)}</span>
+            <span class="saved-card-blog">${renderFeedMark(h.feedId ? blogById.get(h.feedId) : null, { className: 'saved-card-mark', fallbackTitle: source })}<span class="saved-card-blog-name">${esc(source)}</span></span>
             <span class="saved-card-meta">${created ? `Highlighted ${esc(created)}` : 'Highlight'}</span>
           </div>
           <blockquote class="highlight-card-quote">“${esc(quote.length > 320 ? `${quote.slice(0, 320).trim()}…` : quote)}”</blockquote>
@@ -5574,6 +5762,7 @@ function renderHistoryPageItemsHtml() {
         </button>
       `;
       return renderSavedArticleCard({
+        blog: b,
         blogTitle: b?.title || a.feedTitle || 'Article',
         metaText: `${mode}${rel ? ` ${rel}` : ''} · ${mins} min read`,
         title: a.title || 'Untitled',
@@ -6229,6 +6418,29 @@ function heroExcerptFor(card) {
   return result;
 }
 
+function heroExcerptBlockIndexes(card) {
+  if (!card) return [];
+  const heroParagraphs = heroExcerptFor(card);
+  if (heroParagraphs.length === 0) return [];
+  const title = String(card.title || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const blocks = Array.isArray(card.blocks) ? card.blocks : [];
+  const seen = [];
+  const indexes = [];
+  for (let i = 0; i < blocks.length && indexes.length < 2; i += 1) {
+    const block = blocks[i];
+    if (!block || (block.type !== 'paragraph' && block.type !== 'blockquote')) continue;
+    const raw = String(block.text || '').replace(/\s+/g, ' ').trim();
+    if (!raw) continue;
+    if (raw.toLowerCase() === title) continue;
+    if (HERO_META_OPENER_RE.test(raw)) continue;
+    if (raw.split(' ').length < 4) continue;
+    if (seen.includes(raw)) continue;
+    seen.push(raw);
+    indexes.push(i);
+  }
+  return indexes.slice(0, heroParagraphs.length);
+}
+
 function renderHeroExcerptHtml(card, maxParagraphs = 2) {
   const paragraphs = heroExcerptFor(card).slice(0, Math.max(1, maxParagraphs));
   if (paragraphs.length === 0) return '';
@@ -6404,14 +6616,26 @@ function renderHeroSlide(card, blog) {
   `;
 }
 
-function renderSlideBlocks(blocks, isTechnical) {
+function shouldDropCap(text) {
+  const trimmed = String(text || '').trim();
+  if (trimmed.length < 40) return false;
+  if (/^["'“‘«(\[]/.test(trimmed)) return false;
+  const match = trimmed.match(/^[\p{L}][\p{L}'’\-]*/u);
+  if (!match) return false;
+  return Array.from(match[0]).length >= 2;
+}
+
+function renderSlideBlocks(blocks, isTechnical, { cardId = '', allowDropCap = false } = {}) {
+  let firstParagraph = true;
   return blocks
     .map((block) => {
       if (block.type === 'heading') {
         return `<h2 class="slide-heading" dir="auto">${esc(block.text)}</h2>`;
       }
       if (block.type === 'paragraph') {
-        return `<p class="slide-paragraph ${isTechnical ? 'is-technical' : ''}" dir="auto">${esc(block.text)}</p>`;
+        const dropCap = allowDropCap && firstParagraph && shouldDropCap(block.text);
+        firstParagraph = false;
+        return `<p class="slide-paragraph ${isTechnical ? 'is-technical' : ''}${dropCap ? ' has-dropcap' : ''}" dir="auto">${esc(block.text)}</p>`;
       }
       if (block.type === 'blockquote') {
         return `<blockquote class="slide-blockquote" dir="auto">${esc(block.text)}</blockquote>`;
@@ -6442,8 +6666,9 @@ function renderSlideBlocks(blocks, isTechnical) {
           Number.isFinite(compactHeight) && compactHeight > 0
             ? ` style="height: ${Math.max(60, Math.min(220, Math.round(compactHeight)))}px"`
             : '';
+        const key = imageBlockKey(block, cardId);
         return `
-          <figure class="slide-figure">
+          <figure class="slide-figure" data-image-key="${esc(key)}">
             <img
               src="${esc(imgSrc)}"
               alt="${esc(block.alt || block.caption || '')}"
@@ -6562,7 +6787,7 @@ function renderCarouselSlide(card, blog, slide, slideNum) {
     >
       <div class="carousel-content">
         <div class="carousel-inner">
-          ${renderSlideBlocks(slideBlocks, isTechnical)}
+          ${renderSlideBlocks(slideBlocks, isTechnical, { cardId: card.id, allowDropCap: isPageOne })}
         </div>
       </div>
     </div>
@@ -6606,7 +6831,7 @@ function renderStarterFollowCard() {
                     <div class="starter-follow-item">
                       <div class="discovery-item-top">
                         <div class="discovery-item-identity">
-                          <span class="blog-dot" style="background: ${accent};" aria-hidden="true">${letter}</span>
+                          ${renderFeedMark(b, { className: 'blog-dot' })}
                           <div style="min-width: 0; flex: 1;">
                             <div class="discovery-item-title">${esc(b.title)}</div>
                             <div class="discovery-item-domain">${esc(b.domain || '')}</div>
@@ -6690,7 +6915,7 @@ function renderBlogrollDiscoveryCard(scopedBlog) {
                     <div class="blogroll-item">
                       <div class="discovery-item-top">
                         <div class="discovery-item-identity">
-                          <span class="blog-dot" style="background: ${accent};" aria-hidden="true">${letter}</span>
+                          ${renderFeedMark(peer, { className: 'blog-dot' })}
                           <div style="min-width: 0; flex: 1;">
                             <div class="discovery-item-title">${esc(peer.title)}</div>
                             <div class="discovery-item-domain">${esc(peer.domain || '')}</div>
@@ -6797,6 +7022,7 @@ function renderPageTopbarUtilsHtml() {
       ${icon('search', { size: 15 })}
       <span class="search-trigger-label">Search...</span>
     </button>
+    ${renderThemeToggleHtml()}
     ${renderSyncPillHtml({ className: 'page-sync-pill' })}
     <button type="button" class="account-monogram settings-account-btn" data-action="open-account" aria-label="Account settings">${esc(accountMonogramLetter())}</button>
   </div>`;
@@ -6836,6 +7062,7 @@ function renderTopChromeHtml(scopedBlog) {
         </button>
         ${renderAppNavHtml('stream')}
         <div class="chrome-scoped-actions">
+          ${renderThemeToggleHtml()}
           <button
             type="button"
             class="chrome-pill chrome-follow-btn ${isFollowing ? 'is-following' : ''}"
@@ -6911,6 +7138,7 @@ function renderTopChromeHtml(scopedBlog) {
         <span class="sr-only">Search articles, blogs, and topics</span>
       </button>
       <div class="top-chrome-actions">
+        ${renderThemeToggleHtml()}
         <button type="button" class="chrome-pill tune-pill" data-action="open-tune" aria-label="Tune stream">
           ${icon('tune', { size: 15 })}
           <span class="pill-label">Tune</span>
@@ -7399,7 +7627,25 @@ function renderStream() {
   const accent = safeAccentHex(state.theme === 'dark' ? blog.accentDark : blog.accentLight);
   const slides = getSlidesForCard(card, getCachedSlideLayout());
   const totalSlides = 1 + slides.length;
-  if (slideIndex >= totalSlides) slideIndex = 0;
+  let slideAnchor = pendingSlideAnchor;
+  pendingSlideAnchor = null;
+  if (slideAnchor?.cardId && slideAnchor.cardId !== card.id) slideAnchor = null;
+  if (
+    !slideAnchor &&
+    lastRenderedCardId === card.id &&
+    Array.isArray(lastRenderedSlides) &&
+    lastRenderedSlides !== slides
+  ) {
+    slideAnchor = slideAnchorFrom(lastRenderedSlides, lastRenderedSlideIndex);
+  }
+  if (slideAnchor) {
+    slideIndex = slideIndexForAnchor(slides, slideAnchor);
+  } else if (slideIndex >= totalSlides) {
+    slideIndex = Math.max(0, totalSlides - 1);
+  }
+  lastRenderedCardId = card.id;
+  lastRenderedSlides = slides;
+  lastRenderedSlideIndex = slideIndex;
 
   const counterLabel = folioCounterLabel(slides, slideIndex);
   const isLiked = state.likedIds.includes(card.id);
@@ -7470,7 +7716,7 @@ function renderStream() {
                   data-action="open-creator-profile"
                   data-blog-id="${esc(blog.id)}"
                 >
-                  <span class="blog-monogram" style="background: ${accent};" aria-hidden="true">${initialLetter}</span>
+                  ${renderFeedMark(blog, { className: 'blog-monogram' })}
                   <span class="card-blog-text">
                     <span class="card-blog-title" dir="auto">${esc(blog.title)}</span>
                     <span class="card-blog-meta">${esc(blog.domain || blog.title)}</span>
@@ -8300,12 +8546,18 @@ function applyReaderDropCap() {
     '.reader-article > p:not(.reader-loading):not(.reader-highlights-state)'
   );
   if (!paragraph) return;
+  const fullText = String(paragraph.textContent || '').trim();
+  if (fullText.length < 40) return;
+  if (/^["'“‘«(\[]/.test(fullText)) return;
+  const wordMatch = fullText.match(/^[\p{L}][\p{L}'’\-]*/u);
+  if (!wordMatch || Array.from(wordMatch[0]).length < 2) return;
   const firstText = paragraph.firstChild;
   if (!firstText || firstText.nodeType !== Node.TEXT_NODE) return;
   const raw = firstText.nodeValue || '';
   const chars = Array.from(raw.replace(/^\s+/, ''));
   if (chars.length === 0) return;
   const firstChar = chars.shift();
+  if (!/^\p{L}$/u.test(firstChar)) return;
   const span = document.createElement('span');
   span.className = 'reader-dropcap';
   span.textContent = firstChar;
@@ -8513,7 +8765,7 @@ function renderReader() {
             <h1 id="reader-article-title" tabindex="-1" dir="auto">${esc(article.title)}</h1>
             <div class="reader-byline-row">
               <div class="reader-byline">
-                <span class="blog-monogram reader-avatar" style="background: ${accent};" aria-hidden="true">${initialLetter}</span>
+                ${renderFeedMark(blog, { className: 'blog-monogram reader-avatar' })}
                 <div class="reader-byline-text">
                   <div class="reader-byline-name" dir="auto">${esc(bylineName)}</div>
                   <div class="reader-byline-meta">${esc(bylineMetaParts.join(' · '))}</div>
@@ -8622,49 +8874,141 @@ function renderReader() {
   }
 }
 
+function renderReaderFontButtonsHtml() {
+  const current = normalizeReaderPrefs(state.readerPrefs).fontFamily;
+  return `<div class="segmented-row is-font-grid" role="group" aria-label="Reader font">
+    ${READER_FONTS.map(
+      ([value, label]) => `<button
+        type="button"
+        class="seg-btn"
+        data-action="set-reader-font"
+        data-value="${value}"
+        aria-pressed="${current === value ? 'true' : 'false'}"
+        title="${esc(label)} reading font"
+      >${esc(label)}</button>`
+    ).join('')}
+  </div>`;
+}
+
+function renderReaderSizeStepperHtml() {
+  const current = normalizeReaderPrefs(state.readerPrefs).fontSize;
+  const idx = Math.max(0, READER_SIZES.indexOf(current));
+  const px = READER_SIZE_PX[READER_SIZES[idx]] || 18;
+  return `<div class="reader-size-stepper" role="group" aria-label="Reader text size">
+    <button
+      type="button"
+      class="seg-btn aa-step-btn"
+      data-action="step-reader-size"
+      data-direction="-1"
+      aria-label="Smaller reader text"
+      ${idx <= 0 ? 'disabled' : ''}
+    >A−</button>
+    <span class="aa-size-value" aria-live="polite">${px}px</span>
+    <button
+      type="button"
+      class="seg-btn aa-step-btn"
+      data-action="step-reader-size"
+      data-direction="1"
+      aria-label="Larger reader text"
+      ${idx >= READER_SIZES.length - 1 ? 'disabled' : ''}
+    >A+</button>
+  </div>`;
+}
+
+function renderReaderLineHeightButtonsHtml() {
+  const current = normalizeReaderPrefs(state.readerPrefs).lineHeight;
+  return `<div class="segmented-row" role="group" aria-label="Line height">
+    ${READER_LINE_HEIGHTS.map(
+      (value) => `<button
+        type="button"
+        class="seg-btn"
+        data-action="set-reader-line-height"
+        data-value="${value}"
+        aria-pressed="${current === value ? 'true' : 'false'}"
+        aria-label="Line height ${value}"
+      >${value}</button>`
+    ).join('')}
+  </div>`;
+}
+
+function renderReaderColumnWidthButtonsHtml() {
+  const current = normalizeReaderPrefs(state.readerPrefs).columnWidth;
+  return `<div class="segmented-row" role="group" aria-label="Column width">
+    ${READER_COLUMN_WIDTHS.map(
+      (value) => `<button
+        type="button"
+        class="seg-btn"
+        data-action="set-reader-column-width"
+        data-value="${value}"
+        aria-pressed="${current === value ? 'true' : 'false'}"
+        aria-label="Column width ${value}"
+      >${value}</button>`
+    ).join('')}
+  </div>`;
+}
+
+function renderReaderPaperTintButtonsHtml() {
+  const current = normalizeReaderPrefs(state.readerPrefs).paperTint;
+  return `<div class="segmented-row" role="group" aria-label="Paper tint">
+    ${READER_PAPER_TINTS.map(
+      ([value, label]) => `<button
+        type="button"
+        class="seg-btn"
+        data-action="set-reader-paper-tint"
+        data-value="${value}"
+        aria-pressed="${current === value ? 'true' : 'false'}"
+      >${esc(label)}</button>`
+    ).join('')}
+  </div>`;
+}
+
+function renderThemeToggleHtml({ className = 'chrome-pill theme-toggle-pill' } = {}) {
+  const dark = state.theme === 'dark';
+  const label = dark ? 'Switch to light theme' : 'Switch to dark theme';
+  return `<button
+    type="button"
+    class="${className}"
+    data-action="toggle-theme"
+    aria-label="${label}"
+    title="${label}"
+  >
+    <span class="theme-icon theme-icon-sun" aria-hidden="true">${icon('sun', { size: 15 })}</span>
+    <span class="theme-icon theme-icon-moon" aria-hidden="true">${icon('moon', { size: 15 })}</span>
+  </button>`;
+}
+
+function patchThemeControls() {
+  const dark = state.theme === 'dark';
+  const label = dark ? 'Switch to light theme' : 'Switch to dark theme';
+  document.querySelectorAll('[data-action="toggle-theme"]').forEach((btn) => {
+    btn.setAttribute('aria-label', label);
+    btn.setAttribute('title', label);
+  });
+}
+
 function renderAaPopoverHtml() {
   if (!aaPopoverOpen) return '';
   return `
     <div class="aa-popover" role="region" aria-label="Typography settings">
       <div class="aa-row">
-        <span class="aa-label">Font</span>
-        <div class="segmented-row">
-          ${['serif', 'sans', 'mono']
-            .map(
-              (f) => `
-            <button
-              type="button"
-              class="seg-btn"
-              data-action="set-reader-font"
-              data-value="${f}"
-              aria-pressed="${state.readerPrefs.fontFamily === f ? 'true' : 'false'}"
-            >
-              ${f[0].toUpperCase() + f.slice(1)}
-            </button>
-          `
-            )
-            .join('')}
-        </div>
+        <span class="aa-label">Size</span>
+        ${renderReaderSizeStepperHtml()}
       </div>
       <div class="aa-row">
-        <span class="aa-label">Size</span>
-        <div class="segmented-row">
-          ${['sm', 'md', 'lg']
-            .map(
-              (s) => `
-            <button
-              type="button"
-              class="seg-btn"
-              data-action="set-reader-size"
-              data-value="${s}"
-              aria-pressed="${state.readerPrefs.fontSize === s ? 'true' : 'false'}"
-            >
-              ${s.toUpperCase()}
-            </button>
-          `
-            )
-            .join('')}
-        </div>
+        <span class="aa-label">Font</span>
+        ${renderReaderFontButtonsHtml()}
+      </div>
+      <div class="aa-row">
+        <span class="aa-label">Line height</span>
+        ${renderReaderLineHeightButtonsHtml()}
+      </div>
+      <div class="aa-row">
+        <span class="aa-label">Column width</span>
+        ${renderReaderColumnWidthButtonsHtml()}
+      </div>
+      <div class="aa-row">
+        <span class="aa-label">Paper</span>
+        ${renderReaderPaperTintButtonsHtml()}
       </div>
       <div class="aa-row">
         <span class="aa-label">Theme</span>
@@ -8676,7 +9020,7 @@ function renderAaPopoverHtml() {
             data-value="light"
             aria-pressed="${state.theme === 'light' ? 'true' : 'false'}"
           >
-            Archival Paper
+            Light
           </button>
           <button
             type="button"
@@ -8685,7 +9029,7 @@ function renderAaPopoverHtml() {
             data-value="dark"
             aria-pressed="${state.theme === 'dark' ? 'true' : 'false'}"
           >
-            Espresso
+            Dark
           </button>
         </div>
       </div>
@@ -8819,8 +9163,11 @@ function applyReaderTypographyPreservingScroll(patch) {
   const scroller = document.getElementById('reader-scroll');
   const prevMax = scroller ? Math.max(1, scroller.scrollHeight - scroller.clientHeight) : 1;
   const prevRatio = scroller ? scroller.scrollTop / prevMax : 0;
+  const anchor = captureCurrentSlideAnchor();
+  if (anchor) pendingSlideAnchor = anchor;
 
   persistTastePatch({ readerPrefs: { ...state.readerPrefs, ...patch } });
+  measuredSlideBudgetKey = '';
   patchAaPopoverInPlace();
   renderStream();
 
@@ -8922,7 +9269,7 @@ function renderHubLibraryHtml() {
               data-action="open-creator-profile"
               data-blog-id="${esc(feed.id)}"
             >
-              <span class="blog-dot" style="background: ${accent};" aria-hidden="true">${letter}</span>
+              ${renderFeedMark(feed, { className: 'blog-dot' })}
               <span class="browse-identity-text">
                 <span class="discovery-item-title" dir="auto">${esc(feed.title || 'Untitled Blog')}</span>
                 <span class="discovery-item-domain">${esc(feed.domain || '')}</span>
@@ -9066,7 +9413,7 @@ function renderDiscoveryEditorialHtml() {
         leadFeed
           ? `<div class="hub-story-lead">
               <button type="button" class="browse-identity hub-story-lead-btn" data-action="open-creator-profile" data-blog-id="${esc(leadFeed.id)}">
-                <span class="blog-dot" style="background: ${leadAccent};" aria-hidden="true">${leadLetter}</span>
+                ${renderFeedMark(leadFeed, { className: 'blog-dot' })}
                 <span class="browse-identity-text">
                   <span class="discovery-item-title" dir="auto">${esc(leadFeed.title || 'Independent Blog')}</span>
                   <span class="discovery-item-domain">${esc(leadFeed.domain || '')}</span>
@@ -9116,7 +9463,7 @@ function renderDiscoveryEditorialHtml() {
       <span class="hub-kicker">Pick of the day</span>
       <p class="hub-pick-reason">${esc(pick.reasonLabel || 'Independent web pick')}</p>
       <div class="hub-pick-identity">
-        <span class="blog-dot" style="background: ${pickAccent};" aria-hidden="true">${pickLetter}</span>
+        ${renderFeedMark(pick, { className: 'blog-dot' })}
         <div class="creator-related-text">
           <h2 class="hub-pick-title" dir="auto">${esc(pick.title || 'Untitled Blog')}</h2>
           <span class="discovery-item-domain">${esc(pick.domain || '')}</span>
@@ -9506,7 +9853,7 @@ function renderPackFeedItemHtml(feed, article) {
         data-action="open-creator-profile"
         data-blog-id="${esc(feed.id)}"
       >
-        <span class="blog-dot" style="background: ${accent};" aria-hidden="true">${letter}</span>
+        ${renderFeedMark(feed, { className: 'blog-dot' })}
         <span class="browse-identity-text">
           <span class="discovery-item-title" dir="auto">${esc(feed.title || 'Untitled Blog')}</span>
           <span class="discovery-item-domain">${esc(feed.domain || '')}</span>
@@ -10029,7 +10376,7 @@ function renderDiscoveryDeckPageHtml() {
       <article class="deck-card" aria-label="Suggested blog ${esc(current.title || '')}">
         <span class="deck-reason">${esc(current.reasonLabel || 'Independent web pick')}</span>
         <div class="deck-identity">
-          <span class="blog-monogram deck-avatar" style="background: ${accent};" aria-hidden="true">${letter}</span>
+          ${renderFeedMark(current, { className: 'blog-monogram deck-avatar' })}
           <div class="deck-identity-text">
             <h1 id="deck-page-title" class="deck-blog-title" dir="auto">${esc(current.title || 'Untitled Blog')}</h1>
             <span class="discovery-item-domain">${esc(current.domain || '')}</span>
@@ -10849,38 +11196,16 @@ function renderSettingsReadingSectionHtml() {
     </div>
     <div class="settings-card">
       <strong>Reading text</strong>
-      <span class="settings-field-label">Reader font</span>
-      <div class="segmented-row" role="group" aria-label="Reader font">
-        ${['serif', 'sans', 'mono']
-          .map(
-            (font) => `<button
-              type="button"
-              class="seg-btn"
-              data-action="set-reader-font"
-              data-value="${font}"
-              aria-pressed="${state.readerPrefs.fontFamily === font ? 'true' : 'false'}"
-            >${font[0].toUpperCase() + font.slice(1)}</button>`
-          )
-          .join('')}
-      </div>
       <span class="settings-field-label">Reader text size</span>
-      <div class="segmented-row" role="group" aria-label="Reader text size">
-        ${[
-          ['sm', 'Small'],
-          ['md', 'Medium'],
-          ['lg', 'Large']
-        ]
-          .map(
-            ([val, label]) => `<button
-              type="button"
-              class="seg-btn"
-              data-action="set-reader-size"
-              data-value="${val}"
-              aria-pressed="${state.readerPrefs.fontSize === val ? 'true' : 'false'}"
-            >${label}</button>`
-          )
-          .join('')}
-      </div>
+      ${renderReaderSizeStepperHtml()}
+      <span class="settings-field-label">Reader font</span>
+      ${renderReaderFontButtonsHtml()}
+      <span class="settings-field-label">Line height</span>
+      ${renderReaderLineHeightButtonsHtml()}
+      <span class="settings-field-label">Column width</span>
+      ${renderReaderColumnWidthButtonsHtml()}
+      <span class="settings-field-label">Paper tint</span>
+      ${renderReaderPaperTintButtonsHtml()}
       <div class="settings-reader-preview" aria-hidden="true">The quiet web reads best at your own pace.</div>
     </div>
     <div class="settings-card">
@@ -11244,20 +11569,11 @@ function renderTuneCompactSheetHtml() {
           <p class="list-row-sub">Familiar ↔ Surprise me</p>
         </div>
         <div class="tune-box">
-          <strong>Reader font</strong>
-          <div class="segmented-row" role="group" aria-label="Reader font">
-            ${['serif', 'sans', 'mono']
-              .map(
-                (font) => `<button
-                  type="button"
-                  class="seg-btn"
-                  data-action="set-reader-font"
-                  data-value="${font}"
-                  aria-pressed="${state.readerPrefs.fontFamily === font ? 'true' : 'false'}"
-                >${font[0].toUpperCase() + font.slice(1)}</button>`
-              )
-              .join('')}
-          </div>
+          <strong>Reader text</strong>
+          <span class="settings-field-label">Size</span>
+          ${renderReaderSizeStepperHtml()}
+          <span class="settings-field-label">Font</span>
+          ${renderReaderFontButtonsHtml()}
         </div>
         <div id="tune-topics-box" class="tune-box">
           <h3 class="sheet-section-label">Active topics</h3>
@@ -11333,9 +11649,9 @@ function renderLibraryContinueStripHtml() {
             data-article-id="${esc(entry.articleId)}"
           >
             <span class="library-continue-text">
-              <span class="library-continue-blog">${esc(
+              <span class="library-continue-blog">${renderFeedMark(blog, { className: 'library-continue-mark', fallbackTitle: entry.feedTitle || article?.feedTitle || '' })}<span>${esc(
                 blog?.title || entry.feedTitle || article?.feedTitle || 'Reading position'
-              )}</span>
+              )}</span></span>
               <strong class="library-continue-title" dir="auto">${esc(
                 article?.title || entry.title || 'Saved reading position'
               )}</strong>
@@ -11924,9 +12240,7 @@ function renderPublicProfileBodyHtml(data) {
             return `<article class="browse-item public-following-item">
               <div class="browse-item-top">
                 <span class="browse-identity">
-                  <span class="blog-dot" style="background: ${accent};" aria-hidden="true">${esc(
-                    (blog.title || '?').trim()[0] || '?'
-                  )}</span>
+                  ${renderFeedMark(blog, { className: 'blog-dot' })}
                   <span class="browse-identity-text">
                     <span class="discovery-item-title" dir="auto">${esc(blog.title || 'Untitled Blog')}</span>
                     <span class="discovery-item-domain">${esc(blog.domain || '')}</span>
@@ -11963,6 +12277,7 @@ function renderPublicProfileBodyHtml(data) {
               }
             `;
             return renderSavedArticleCard({
+              blog: item.blog || null,
               blogTitle: item.blog?.title || item.feedTitle || 'Shared article',
               metaText: `${mins} min read`,
               title: item.title || 'Untitled',
@@ -12378,6 +12693,22 @@ streamMount.addEventListener(
   true
 );
 
+document.addEventListener(
+  'load',
+  (e) => {
+    const img = e.target;
+    if (!(img instanceof HTMLImageElement)) return;
+    if (img.matches('img[data-feed-icon]')) {
+      const mark = img.closest('.feed-mark');
+      if (mark) {
+        mark.classList.add('is-loaded');
+        mark.classList.remove('is-fallback');
+      }
+    }
+  },
+  true
+);
+
 // Capture image failures everywhere (stream slides, reader body/hero/lightbox,
 // deck covers, preloaded images) and collapse broken frames instead of showing
 // a broken-image icon or an empty fixed-height box.
@@ -12386,6 +12717,47 @@ document.addEventListener(
   (e) => {
     const img = e.target;
     if (!(img instanceof HTMLImageElement)) return;
+    if (img.matches('img[data-feed-icon]')) {
+      const mark = img.closest('.feed-mark');
+      if (mark) {
+        const src = mark.getAttribute('data-feed-icon-src') || '';
+        if (src) failedFeedIconKeys.add(src);
+        mark.classList.remove('is-loaded');
+        mark.classList.add('is-fallback');
+      }
+      img.hidden = true;
+      return;
+    }
+    const slideFigure = img.closest('.slide-figure');
+    if (slideFigure) {
+      slideFigure.hidden = true;
+      const key = slideFigure.getAttribute('data-image-key') || '';
+      const card = currentCard();
+      if (key && card && !failedImageBlockKeys.has(key)) {
+        failedImageBlockKeys.add(key);
+        failedImageVersion += 1;
+        const anchor = {
+          ...slideAnchorFrom(
+            lastRenderedSlides || getSlidesForCard(card, getCachedSlideLayout()),
+            lastRenderedSlides ? lastRenderedSlideIndex : slideIndex
+          ),
+          cardId: card.id
+        };
+        pendingSlideAnchor = anchor;
+        renderStream();
+        requestAnimationFrame(() => {
+          const track = document.getElementById('card-slides-track');
+          if (track && track.clientWidth > 0 && slideIndex > 0) {
+            const prevBehavior = track.style.scrollBehavior;
+            track.style.scrollBehavior = 'auto';
+            track.scrollLeft = slideIndex * track.clientWidth;
+            track.style.scrollBehavior = prevBehavior;
+            updateHeaderMorph(track);
+          }
+        });
+      }
+      return;
+    }
     const cardId = img.dataset.heroCardId;
     if (cardId) {
       if (failedImageIds.has(cardId)) return;
@@ -12977,18 +13349,48 @@ appEl.addEventListener('click', async (e) => {
     }
     case 'set-reader-size': {
       const val = trigger.getAttribute('data-value');
+      if (!READER_SIZES.includes(val)) break;
       applyReaderTypographyPreservingScroll({ fontSize: val });
       if (isTuneSurfaceOpen()) renderSheet();
       break;
     }
-    case 'set-theme': {
-      const val = trigger.getAttribute('data-value');
-      persistTastePatch({ theme: val });
-      if (aaPopoverOpen) patchAaPopoverInPlace();
+    case 'step-reader-size': {
+      const direction = Number(trigger.getAttribute('data-direction')) || 0;
+      const current = normalizeReaderPrefs(state.readerPrefs).fontSize;
+      const idx = Math.max(0, READER_SIZES.indexOf(current));
+      const nextIdx = Math.max(0, Math.min(READER_SIZES.length - 1, idx + direction));
+      if (nextIdx === idx) break;
+      applyReaderTypographyPreservingScroll({ fontSize: READER_SIZES[nextIdx] });
       if (isTuneSurfaceOpen()) renderSheet();
-      renderStream();
       break;
     }
+    case 'set-reader-line-height': {
+      const val = trigger.getAttribute('data-value');
+      if (!READER_LINE_HEIGHTS.includes(val)) break;
+      applyReaderTypographyPreservingScroll({ lineHeight: val });
+      if (isTuneSurfaceOpen()) renderSheet();
+      break;
+    }
+    case 'set-reader-column-width': {
+      const val = trigger.getAttribute('data-value');
+      if (!READER_COLUMN_WIDTHS.includes(val)) break;
+      applyReaderTypographyPreservingScroll({ columnWidth: val });
+      if (isTuneSurfaceOpen()) renderSheet();
+      break;
+    }
+    case 'set-reader-paper-tint': {
+      const val = trigger.getAttribute('data-value');
+      if (!READER_PAPER_TINTS.some(([value]) => value === val)) break;
+      applyReaderTypographyPreservingScroll({ paperTint: val });
+      if (isTuneSurfaceOpen()) renderSheet();
+      break;
+    }
+    case 'set-theme':
+      applyThemePreference(trigger.getAttribute('data-value'));
+      break;
+    case 'toggle-theme':
+      applyThemePreference(state.theme === 'dark' ? 'light' : 'dark');
+      break;
     case 'toggle-like':
       toggleLike(trigger.getAttribute('data-article-id'));
       break;
@@ -14235,10 +14637,12 @@ let resizeTimer = null;
 window.addEventListener('resize', () => {
   clearTimeout(resizeTimer);
   resizeTimer = setTimeout(() => {
+    const anchorBeforeResize = captureCurrentSlideAnchor();
     measuredSlideBudget = null;
     measuredSlideWidth = null;
     measuredSlideBudgetKey = '';
     slideCache.clear();
+    if (anchorBeforeResize) pendingSlideAnchor = anchorBeforeResize;
     if (isAuthenticatedStreamActive() && !isModalOpen()) {
       renderStream();
     }
@@ -14447,8 +14851,7 @@ attachGestures({
     }
   },
   onToggleTheme: () => {
-    persistTastePatch({ theme: state.theme === 'dark' ? 'light' : 'dark' });
-    renderStream();
+    applyThemePreference(state.theme === 'dark' ? 'light' : 'dark');
   }
 });
 
