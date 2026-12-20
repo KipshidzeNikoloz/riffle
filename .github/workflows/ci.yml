@@ -41,7 +41,7 @@ jobs:
         run: find web -name "*.js" -print0 | xargs -0 -n1 node --check
 
       - name: Run frontend tests
-        run: node tests/test_frontend_queue.mjs && node tests/test_frontend_paginator.mjs && node tests/test_frontend_pwa.mjs && node tests/test_frontend_amber.mjs && node tests/test_frontend_sec.mjs
+        run: node tests/test_frontend_queue.mjs && node tests/test_frontend_paginator.mjs && node tests/test_frontend_pwa.mjs && node tests/test_frontend_amber.mjs && node tests/test_frontend_sec.mjs && node tests/test_frontend_gestures.mjs
 
   container-smoke:
     runs-on: ubuntu-latest

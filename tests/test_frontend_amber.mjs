@@ -33,7 +33,7 @@ for (const line of [
 }
 
 // Top chrome: one account monogram button, no duplicate user icon; following label context.
-const topChrome = section(js, 'function renderTopChromeHtml', 'function renderStreamTopicsRowHtml');
+const topChrome = section(js, 'function renderTopChromeHtml', 'function scheduleUpcomingPreload');
 assert.ok(topChrome.includes('account-monogram'));
 assert.ok(topChrome.includes('data-action="open-account"'));
 assert.ok(!topChrome.includes("icon('user'"), 'account button should not render a duplicate user icon');
@@ -77,20 +77,35 @@ assert.ok(js.includes('patchStreamHealthCard();'));
 const river = section(js, 'function renderRiverPanel', 'function healthCachedCountLabel');
 assert.ok(!river.includes('river-footer'));
 
-// Why-this-post + mobile topics + gesture cues.
-const why = section(js, 'function renderWhyPostNoteHtml', 'function renderMobileGestureCueHtml');
+// Why-this-post only shows on the cover, restores &-labels, and mobile chrome is compact.
+const why = section(js, 'function resolveWhyPostLabel', 'function renderStream()');
 assert.ok(why.includes('card?.reasonLabel'));
+assert.ok(why.includes('topics.find'), 'why-this-post should restore curated topic labels');
+assert.ok(why.includes('From your ${topic.label} pack'));
+const whyLabelSrc = section(js, 'function resolveWhyPostLabel(card) {', 'function renderWhyPostNoteHtml');
+const resolveWhyLabel = new Function(
+  'topics',
+  `${whyLabelSrc}; return resolveWhyPostLabel;`
+)([{ id: 'books-lit', label: 'Books & Lit' }]);
+assert.equal(
+  resolveWhyLabel({ reasonLabel: 'From your Books Lit pack' }),
+  'From your Books & Lit pack',
+  'why-this-post restores ampersand topic labels'
+);
+assert.equal(
+  resolveWhyLabel({ reasonLabel: 'From your Personal Essays pack' }),
+  'From your Personal Essays pack'
+);
+assert.equal(resolveWhyLabel({ reasonLabel: 'Because you follow The Marginalian' }), 'Because you follow The Marginalian');
 assert.ok(js.includes('${renderWhyPostNoteHtml(card)}'));
-assert.ok(js.includes('${renderStreamTopicsRowHtml(scopedBlog)}'));
-const topicsRow = section(js, 'function renderStreamTopicsRowHtml', 'function renderRiverPanel');
-assert.ok(topicsRow.includes('data-action="toggle-topic"'));
-assert.ok(topicsRow.includes('aria-pressed="${active ? \'true\' : \'false\'}"'));
-assert.ok(topicsRow.includes('topics\n        .map'), 'stream topics row should render all topics');
-assert.ok(js.includes('class="mobile-gesture-row" aria-hidden="true"'));
-assert.ok(js.includes('Tap to read'), 'gesture cue should describe center tap to read');
-assert.ok(!js.includes('> Read post<'), 'gesture cue should not say Read post');
+assert.ok(!js.includes('renderStreamTopicsRowHtml'), 'permanent mobile topics strip removed');
+assert.ok(!js.includes('stream-topics-row'), 'topics row markup/classes removed from stream');
+assert.ok(js.includes('id="tune-topics-box"'), 'topics remain reachable in the Tune drawer');
+assert.ok(!js.includes('renderMobileGestureCueHtml'), 'permanent mobile gesture tutorial removed');
+assert.ok(!js.includes('mobile-gesture-row'), 'mobile gesture tutorial markup removed');
 const focusContainers = section(js, 'const FOCUS_CONTAINER_SELECTORS', 'const FOCUS_ID_ATTRS');
-assert.ok(focusContainers.includes("'.stream-topics-row'"));
+assert.ok(focusContainers.includes("'.card-header'"));
+assert.ok(!focusContainers.includes("'.stream-topics-row'"));
 const healthMarkup = section(js, 'function renderStreamHealthHtml', 'function renderRightRailHtml');
 assert.ok(!healthMarkup.includes('aria-live="polite"'), 'health card must not duplicate top sync live region');
 const topSyncPill = section(js, 'function renderSyncPillHtml', 'function renderSyncStatusCardHtml');
@@ -153,7 +168,8 @@ for (const exported of ['updateProfile', 'getReaderProfile', 'followReader', 'un
 // CSS primitives for the new surfaces and 44px hit areas.
 for (const marker of [
   '.account-monogram',
-  '.stream-topics-row',
+  '.card-header',
+  '.card-progress-row',
   '.is-archetype-typographic-poster',
   '.is-archetype-code-card',
   '.hero-gallery-bar',
@@ -161,7 +177,6 @@ for (const marker of [
   '.carousel-slide.is-code-slide',
   '.stream-health-card',
   '.why-post-note',
-  '.mobile-gesture-row',
   'min-height: var(--size-topbar)',
   'min-height: var(--size-dock)',
   'min-height: var(--size-touch)',
@@ -179,8 +194,7 @@ for (const marker of [
   '.mobile-bottom-tab',
   '.rhythm-chart',
   '.following-avatar',
-  'html[data-reduce-motion="true"]',
-  '.stream-topics-row .stream-topic-chip[aria-pressed="false"]'
+  'html[data-reduce-motion="true"]'
 ]) {
   assert.ok(css.includes(marker), `app.css missing ${marker}`);
 }
@@ -195,7 +209,6 @@ for (const marker of [
   'Linked by this blog',
   'Reading relationship',
   'Browse all posts',
-  'data-action="open-more-blog"',
   'More from this blog',
   "pushOrReplaceUiLayer('pack'",
   "pushOrReplaceUiLayer('deck'",
@@ -246,7 +259,7 @@ for (const marker of [
 const discoveryBlock = section(js, 'function filteredBrowseFeeds()', 'function captureTuneUiState()');
 assert.ok(!/follower/i.test(discoveryBlock), 'discovery UI must not show follower counts');
 assert.ok(!discoveryBlock.includes('readerHtml'), 'discovery hub/pack/deck should not rely on readerHtml');
-assert.ok(sw.includes("CACHE_NAME = 'riffle-web-v11'"), 'service worker cache version should bump to v11');
+assert.ok(sw.includes("CACHE_NAME = 'riffle-web-v12'"), 'service worker cache version should bump to v12');
 
 // Share profile one-click only shares the profile card; shelves/following stay private.
 const shareProfileFn = section(js, 'async function handleShareProfile()', 'async function openPublicSavedArticle');
@@ -354,18 +367,66 @@ for (const sel of ['.btn-secondary.is-following', '.chrome-follow-btn.is-followi
   assert.ok(block.includes('color: var(--accent-strong);'), `${sel} should use accessible foreground`);
 }
 
-// Mobile stream keeps a visible Browse action; top chrome wraps instead of hiding it.
+// Mobile chrome budget: one-row compact top chrome, no permanent topics/gesture strips.
+assert.ok(!css.includes('.mobile-gesture-row'), 'bouncing mobile gesture row CSS removed');
+assert.ok(!css.includes('gestureNudge'), 'bouncing gesture keyframes removed');
+assert.ok(!css.includes('.stream-topics-row'), 'permanent mobile stream topics strip CSS removed');
+const cardHeaderCss = section(css, '.card-header {', '/* Slide track */');
+assert.ok(cardHeaderCss.includes('height: 58px'));
+assert.ok(cardHeaderCss.includes('min-height: 58px'));
+assert.ok(!cardHeaderCss.includes('max-height'), 'header must not animate max-height');
+assert.ok(!cardHeaderCss.includes('calc(7px'), 'header gap must stay invariant');
+assert.ok(cardHeaderCss.includes('translate3d'), 'header morph is GPU transform based');
+assert.ok(cardHeaderCss.includes('opacity: calc(1 - var(--header-compact))'));
+assert.ok(!css.includes('.card-folio-row'), 'redundant cover/folio row removed');
+assert.ok(!css.includes('.card-folio-source'), 'empty folio source pop-in removed');
+assert.ok(!css.includes('.blog-more-pill'), 'duplicate More from blog pill removed');
+assert.ok(!css.includes('#card-stage:not([data-slide="0"]) .card-blog-row'), 'blog identity stays tappable on every slide');
+assert.ok(!js.includes('card-folio-row'));
+assert.ok(!js.includes('blog-more-pill'));
+assert.ok(!js.includes('card-folio-source'));
+assert.ok(js.includes('class="card-header"'));
+assert.ok(js.includes('<span class="card-blog-meta">${esc(blog.domain || blog.title)}</span>'), 'blog meta should not duplicate publish age');
+assert.ok(js.includes('class="card-folio-counter"'));
+assert.ok(!js.includes('data-action="open-more-blog"\n                           data-blog-id="${esc(blog.id)}"\n                           aria-label="More from'), 'duplicate More pill markup removed');
+const progressCss = section(css, '.card-progress-row {', '.slide-rail {');
+assert.ok(progressCss.includes('height: 12px'), 'progress row shrinks to 12px visual strip');
+assert.ok(progressCss.includes('margin-top: -32px'), 'slide controls overlap hit area into track bottom');
+assert.ok(progressCss.includes('align-items: flex-end'));
+const slideBarCss = section(css, '.slide-bar {', '.slide-bar-track {');
+assert.ok(slideBarCss.includes('min-height: 44px'));
+const slideRailCss = section(css, '.slide-rail {', '.slide-rail-segments {');
+assert.ok(slideRailCss.includes('min-height: 44px'));
+assert.ok(css.includes('#card-stage:not([data-slide="0"]) + .why-post-note'));
+assert.ok(css.includes('visibility: hidden'));
+assert.ok(css.includes('-webkit-user-drag: none'), 'cover/slide images must not ghost-drag');
+assert.ok(js.includes('draggable="false"'));
+assert.ok(css.includes('height: var(--size-dock)'), 'dock stays at design height');
+
+// Mobile stream keeps a visible Browse action in a single compact row at 390px.
 assert.ok(!css.includes(".browse-pill {\n    display: none;"), 'mobile browse pill must stay visible');
 const mobileTopChrome = section(
   css,
-  '.top-chrome {\n    min-height: var(--size-mobile-header);\n    flex-wrap: wrap;',
+  '.top-chrome {\n    min-height: var(--size-mobile-header);\n    flex-wrap: nowrap;',
   '.slide-figure[hidden]'
 );
-assert.ok(mobileTopChrome.includes('flex-wrap: wrap'));
-assert.ok(css.includes('.top-chrome-actions {\n    flex: 1 0 100%;'));
-const topChromeMobile = section(js, 'function renderTopChromeHtml', 'function renderStreamTopicsRowHtml');
+assert.ok(mobileTopChrome.includes('flex-wrap: nowrap'));
+assert.ok(css.includes('.top-brand {\n    display: none;'), 'mobile brand orb space removed');
+assert.ok(!css.includes('\n.top-chrome-actions {\n    flex: 1 0 100%;'), 'reader/stream actions must not take full row');
+assert.ok(css.includes('.top-chrome > .top-chrome-actions .chrome-pill'));
+assert.ok(css.includes('@media (max-width: 360px)'));
+const topChromeMobile = section(js, 'function renderTopChromeHtml', 'function scheduleUpcomingPreload');
 assert.ok(topChromeMobile.includes('class="top-chrome-actions"'));
 assert.ok(topChromeMobile.indexOf('data-action="open-browse"') > topChromeMobile.indexOf('class="top-chrome-actions"'));
+for (const action of ['open-search', 'open-browse', 'open-saved', 'open-tune', 'open-account', 'switch-stream-mode']) {
+  assert.ok(topChromeMobile.includes(`data-action="${action}"`), `mobile top chrome missing ${action}`);
+}
+for (const label of ['Browse all blogs', 'Saved shelf', 'Tune stream', 'Account menu']) {
+  assert.ok(topChromeMobile.includes(`aria-label="${label}"`), `mobile top chrome missing aria-label ${label}`);
+}
+// Partner images keep draggable false in hero and slide markup.
+assert.ok(js.includes('data-hero-card-id="${esc(card.id)}"\n          draggable="false"'));
+assert.ok(js.includes('draggable="false"\n              loading="lazy"'));
 
 // Refresh health stays indeterminate until a real activeJob arrives.
 const healthPresentation = section(js, 'function streamHealthPresentation', 'function renderStreamHealthHtml');
@@ -410,5 +471,16 @@ assert.ok(!js.includes('tune-dot'), 'decorative tune dot should be removed');
 assert.ok(!css.includes('.tune-dot'), 'decorative tune dot CSS should be removed');
 assert.ok(!js.includes('<span class="deck-progress" role="status">'), 'duplicate deck progress removed');
 assert.ok(js.includes('Highlights will appear when online.'));
+
+// Mobile reader header fits Open original + readable percent at 390/320.
+assert.ok(css.includes('.reader-bar {\n  min-height: 52px;\n  min-width: 0;'));
+assert.ok(css.includes('.reader-crumb {\n  flex: 1 1 0;\n  min-width: 0;'));
+const readerSmall = section(css, '@media (max-width: 480px) {', '/* ============================================================\n   AMBER TIDE FOUNDATION');
+assert.ok(readerSmall.includes('.reader-open-original {'));
+assert.ok(readerSmall.includes('width: 44px;'));
+assert.ok(readerSmall.includes('min-width: 44px;'));
+assert.ok(css.includes('.reader-header .chrome-pill.reader-back-btn {'));
+assert.ok(css.includes('.reader-back-short {\n    display: none;'));
+assert.ok(js.includes('aria-label="Open original article (opens in new tab)"'));
 
 console.log('frontend amber foundation tests passed');
