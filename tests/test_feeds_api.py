@@ -202,6 +202,12 @@ def test_spa_deep_link_routes_serve_index_without_breaking_assets(tmp_path, monk
             "/articles/art-deep-link",
             "/feeds/kottke",
             "/feeds/kottke?stream=1",
+            "/blogs/kottke",
+            "/discover",
+            "/library",
+            "/library/history",
+            "/settings",
+            "/settings/profile",
             "/saved",
             "/saved/highlights",
         ):

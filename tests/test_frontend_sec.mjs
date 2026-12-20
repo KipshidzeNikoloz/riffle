@@ -145,7 +145,7 @@ assert.ok(firstBootPoll.includes('isAuthenticatedStreamActive()'));
 const statusLoop = section(app, 'async function pollStatusLoop()', 'async function startManualRefresh');
 assert.ok(statusLoop.includes("err?.status === 401 || err?.status === 403"));
 assert.ok(statusLoop.includes('if (!isAuthenticatedStreamActive()) return;'));
-const tuneSupport = section(app, 'function loadTuneSupportData()', 'function isDesktopSettingsViewport');
+const tuneSupport = section(app, 'function loadTuneSupportData()', 'function openTuneDrawer');
 assert.ok(tuneSupport.includes("err?.status === 401 || err?.status === 403"));
 
 // --- Background inert under overlays; active overlay never inert ---
@@ -160,18 +160,18 @@ for (const overlay of [
   'creatorFeedId',
   'tuneDrawerOpen',
   'settingsOpen',
-  'profileOpen',
   'publicProfileUsername',
   'moreSheetArticleId',
   'searchOpen',
   'browseOpen',
   'packId',
-  'discoveryDeckOpen',
-  'moreBlogId',
-  'accountOpen'
+  'discoveryDeckOpen'
 ]) {
   assert.ok(inertFn.includes(overlay), `sheet overlay list missing ${overlay}`);
 }
+assert.ok(!inertFn.includes('profileOpen'), 'duplicated profile surface removed');
+assert.ok(!inertFn.includes('moreBlogId'), 'duplicated more-blog modal removed');
+assert.ok(!inertFn.includes('accountOpen'), 'intermediate Account sheet removed');
 assert.ok(app.includes("el.inert = lightboxOpen"));
 
 // --- A11y / UX quick fixes ---
@@ -194,8 +194,8 @@ assert.ok(app.includes("['topicsOnly', 'Topics I follow only', 'grid']"));
 assert.ok(app.includes("icon('plus', { size: 15 })"));
 assert.ok(app.includes("id=\"profile-edit-preview\""));
 const settingsAside = section(app, 'function renderSettingsAsideHtml', 'function renderAddFeedFormHtml');
-assert.ok(!settingsAside.includes('renderAccountPreviewCardHtml()}${renderSessionSecurityCardHtml()'));
-assert.ok(settingsAside.includes('return renderSessionSecurityCardHtml();'));
+assert.ok(!settingsAside.includes('renderAccountPreviewCardHtml'));
+assert.ok(settingsAside.includes("if (section === 'profile') return renderQuickKeysCardHtml();"), 'profile section keeps session security in main without duplicate preview loop');
 
 // --- Contrast: all text accent on soft/elevated surfaces uses accent-strong; dark avatar uses accent-ink ---
 assert.ok(!/(?<![-a-z])color:\s*var\(--accent\)\s*;/.test(css), 'text color should use --accent-strong');
@@ -255,7 +255,7 @@ assert.ok(app.includes('let popstateHandling = false;'));
 assert.ok(app.includes('if (popstateHandling) return;'));
 
 // --- Service worker shell protection + sticky update toast ---
-assert.ok(sw.includes("CACHE_NAME = 'riffle-web-v12'"));
+assert.ok(sw.includes("CACHE_NAME = 'riffle-web-v13'"));
 assert.ok(sw.includes('SHELL_PATHS'));
 assert.ok(sw.includes('const removable = keys.filter((key) => !isShellCacheKey(key));'));
 assert.ok(app.includes('sticky: true'));

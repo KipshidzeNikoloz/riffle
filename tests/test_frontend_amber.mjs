@@ -117,24 +117,27 @@ assert.ok(heroMeta.includes('hero-meta-chips'));
 assert.ok(js.includes("html.setAttribute('data-reduce-motion'"));
 assert.ok(js.includes('if (state?.readerPrefs?.reduceMotion) return true;'));
 
-// Settings route, sections, profile/public profile routes and onboarding skip.
+// Settings routes/sections, Library merge, public profile and onboarding skip.
 for (const marker of [
-  "pushOrReplaceUiLayer('settings', '/settings'",
+  "const url = `/settings/${nextSection}`",
   "'Settings · Riffle'",
-  "pushOrReplaceUiLayer('profile', '/profile'",
   "pushOrReplaceUiLayer('public-profile'",
   "data-action=\"set-settings-section\"",
-  "'Reading & Stream'",
-  "'Feeds & Blogs'",
-  "'Data & Privacy'",
-  "data-action=\"profile-bottom-nav\"",
-  "['feed', 'Feed', 'home']",
-  "['profile', 'Profile', 'user']",
+  "['reading', 'Reading']",
+  "['feeds', 'Feeds & OPML']",
+  "['appearance', 'Appearance']",
+  "['profile', 'Profile & Security']",
+  "['data', 'Data & Export']",
+  "['admin', 'Admin']",
+  "['stream', 'Stream', 'home']",
+  "['discover', 'Discover', 'compass']",
+  "['library', 'Library', 'bookmark']",
+  "['settings', 'Settings', 'tune']",
+  "data-action=\"app-nav\"",
   "data-action=\"toggle-follow-reader\"",
   "data-action=\"open-public-saved-article\"",
   "data-action=\"share-profile\"",
   "data-action=\"view-public-profile\"",
-  "data-action=\"open-profile-edit\"",
   "id=\"profile-display-name\"",
   "id=\"profile-bio\"",
   "id=\"profile-website\"",
@@ -147,20 +150,43 @@ for (const marker of [
   "data-action=\"toggle-show-card-meta\"",
   "id=\"profile-save-btn\"",
   "id=\"create-user-submit-btn\"",
-  "renderProfileFormHtml({ surface: 'profile' })",
   "profile-show-following",
   "Show followed blogs",
-  "aria-label=\"Back to stream\"",
+  "Back to Stream",
+  "Back to Discover",
+  "Back to Library",
+  "Back to Profile",
   "id=\"profile-share-url\"",
   "data-action=\"copy-profile-share-url\"",
   "Owner preview",
-  "Hub navigation",
-  "renderMobileBottomTabsHtml('saved')",
   "Shared shelf",
-  "Continue & History"
+  "renderMobileBottomTabsHtml('stream')",
+  "renderMobileBottomTabsHtml('discover')",
+  "renderMobileBottomTabsHtml('library')",
+  "renderMobileBottomTabsHtml('settings')",
+  "renderLibraryPageHtml",
+  "set-library-tab",
+  "library-continue-strip",
+  "/library/highlights",
+  "/settings/${nextSection}",
+  "/blogs/${encodeURIComponent(feedId)}",
+  "Download server export",
+  "Device-local reading positions are not included in the server export",
+  "Download pack OPML",
+  "open-following-blogs",
+  "settingsSectionSteps",
+  "data-origin=\"profile\"",
+  "canonicalUrlForHistoryLayer",
+  "openPublicProfile"
 ]) {
   assert.ok(js.includes(marker), `app.js missing ${marker}`);
 }
+assert.ok(!js.includes('function renderProfilePageHtml'), 'duplicated Profile render path removed');
+assert.ok(!js.includes('profile-bottom-nav'), 'old profile-only bottom tabs logic removed');
+assert.ok(!js.includes('renderAccountSheetHtml'), 'intermediate Account sheet removed');
+assert.ok(!js.includes('renderMoreBlogSheetHtml'), 'duplicate More-from-blog modal removed');
+assert.ok(!js.includes("['feed', 'Feed', 'home']"), 'old Feed tab label removed');
+assert.ok(!js.includes("pushOrReplaceUiLayer('browse', '/browse'"), 'Browse route canonicalised to Discover');
 for (const exported of ['updateProfile', 'getReaderProfile', 'followReader', 'unfollowReader', 'listReaders']) {
   assert.ok(api.includes(`export async function ${exported}`), `api.js missing ${exported}`);
 }
@@ -202,20 +228,16 @@ assert.ok(!css.includes('.river-footer'));
 
 // Page 05 blog profile and page 06 discovery hub/pack/deck markers.
 for (const marker of [
-  "['latest', 'Latest']",
-  "['archive', 'Archive']",
-  "['about', 'About']",
-  "['related', 'Related']",
-  'Linked by this blog',
-  'Reading relationship',
-  'Browse all posts',
-  'More from this blog',
+  "['posts', 'Posts']",
+  "['blogroll', 'Blogroll']",
+  'Blogroll',
+  'Read stream',
   "pushOrReplaceUiLayer('pack'",
   "pushOrReplaceUiLayer('deck'",
-  "pushOrReplaceUiLayer('browse', '/browse'",
+  "pushOrReplaceUiLayer('browse', '/discover'",
   'Find your next favorite blog.',
   'Readers on this server',
-  "renderMobileBottomTabsHtml('browse')",
+  "renderMobileBottomTabsHtml('discover')",
   'data-action="deck-follow"',
   'data-action="deck-dismiss"',
   'data-action="toggle-deck-control"',
@@ -227,6 +249,7 @@ for (const marker of [
 ]) {
   assert.ok(js.includes(marker), `app.js missing discovery/blog marker ${marker}`);
 }
+assert.ok(!js.includes("['about', 'About']"), 'redundant About blog tab removed');
 for (const exported of [
   'getPacks',
   'getPack',
@@ -241,9 +264,12 @@ for (const exported of [
 for (const marker of [
   '.creator-tab-btn',
   '.creator-featured-card',
-  '.creator-about-card',
-  '.more-blog-panel',
-  '.is-more-blog',
+  '.creator-archive-thumb',
+  '.library-page-panel',
+  '.library-continue-strip',
+  '.library-tabs',
+  '.blog-page-panel',
+  '.app-nav',
   '.discovery-page-panel',
   '.discovery-topbar',
   '.hub-editorial-grid',
@@ -259,7 +285,7 @@ for (const marker of [
 const discoveryBlock = section(js, 'function filteredBrowseFeeds()', 'function captureTuneUiState()');
 assert.ok(!/follower/i.test(discoveryBlock), 'discovery UI must not show follower counts');
 assert.ok(!discoveryBlock.includes('readerHtml'), 'discovery hub/pack/deck should not rely on readerHtml');
-assert.ok(sw.includes("CACHE_NAME = 'riffle-web-v12'"), 'service worker cache version should bump to v12');
+assert.ok(sw.includes("CACHE_NAME = 'riffle-web-v13'"), 'service worker cache version should bump to v12');
 
 // Share profile one-click only shares the profile card; shelves/following stay private.
 const shareProfileFn = section(js, 'async function handleShareProfile()', 'async function openPublicSavedArticle');
@@ -280,10 +306,23 @@ for (const marker of ["['sm', 'Small']", "['md', 'Medium']", "['lg', 'Large']", 
   assert.ok(settingsReading.includes(marker), `reading settings missing ${marker}`);
 }
 
-// Public profile privacy UI: following toggle, retry offline, owner preview, no private View button.
-const profileHtml = section(js, 'function renderProfilePageHtml', 'function deriveReaderTopics');
-assert.ok(profileHtml.includes('user.publicProfile'), 'profile page should gate public actions on visibility');
-assert.ok(profileHtml.includes('data-action="view-public-profile"'), 'public profile link should remain for public profiles');
+// Library merge: identity, tabs, continue strip, unified search/filter and public links.
+const libraryHtml = section(js, 'function renderLibraryPageHtml', 'function openLibrary');
+for (const marker of [
+  'user.publicProfile',
+  'data-action="view-public-profile"',
+  'data-action="share-profile"',
+  'data-action="open-settings" data-section="profile" data-origin="library"',
+  'renderLibraryContinueStripHtml()',
+  'data-action="set-library-tab"',
+  'LIBRARY_TABS',
+  'id="saved-search"',
+  'Long reads (5m+)'
+]) {
+  assert.ok(libraryHtml.includes(marker), `library page missing ${marker}`);
+}
+assert.ok(!libraryHtml.includes('data-action="set-saved-view"'), 'old 8-button Saved view wall removed');
+assert.ok(!libraryHtml.includes('Continue & History'), 'old duplicate profile tab removed');
 const publicProfileHtml = section(js, 'function renderPublicProfileBodyHtml', 'function renderPublicProfilePageHtml');
 for (const marker of ['followingVisible', 'availableTabs', 'Owner preview', 'profile.isSelf']) {
   assert.ok(publicProfileHtml.includes(marker), `public profile body missing ${marker}`);
@@ -291,8 +330,8 @@ for (const marker of ['followingVisible', 'availableTabs', 'Owner preview', 'pro
 assert.ok(js.includes('publicProfileErrorStatus !== 404'), 'retry should show for offline/status 0 errors');
 assert.ok(!js.includes('publicProfileErrorStatus && publicProfileErrorStatus !== 404'));
 
-// Form stability: dirty fields restored and profile edit skips full shelf re-renders.
-for (const marker of ['captureDirtySheetFields', 'restoreDirtySheetFields', 'isProfileFormEditing', 'renderSheetForShelfRefresh', 'patchProfileResultsAndCounts']) {
+// Form stability: dirty fields restored and shelf refreshes re-render the Library.
+for (const marker of ['captureDirtySheetFields', 'restoreDirtySheetFields', 'renderSheetForShelfRefresh', 'patchSavedResultsAndCount']) {
   assert.ok(js.includes(marker), `form stability helper missing ${marker}`);
 }
 
@@ -338,12 +377,13 @@ assert.equal(events.filter((e) => e === 'riffle:unauthorized').length, 2, 'publi
 
 // Live UX audit fixes: reader origin, contrast, mobile browse, health honesty, settings scroll, offline, packs.
 const readerOrigin = section(js, 'function captureReaderOrigin', 'function isTuneSurfaceOpen');
-for (const marker of ['returnContext: nextOrigin', 'restoreReaderOrigin(origin)', 'saved\'', 'profile\'', 'public-profile\'', 'creator\'']) {
+for (const marker of ['returnContext: nextOrigin', 'restoreReaderOrigin(origin)', "saved'", "public-profile'", "creator'"]) {
   assert.ok(readerOrigin.includes(marker), `reader origin helpers missing ${marker}`);
 }
+assert.ok(readerOrigin.includes("origin.type === 'saved'"), 'saved reader origin restores into Library');
 const pushLayer = section(js, 'function pushOrReplaceUiLayer', 'function updateLayerUrl');
 assert.ok(pushLayer.includes("layer === 'reader'"));
-assert.ok(pushLayer.includes("['saved', 'profile', 'public-profile', 'creator'].includes(cur)"));
+assert.ok(pushLayer.includes("['saved', 'public-profile', 'creator'].includes(cur)"));
 assert.ok(js.includes('readerBackUi().full'), 'reader back label should reflect origin');
 assert.ok(js.includes('returnToSearchQuery: nextReturnToSearchQuery'), 'search return should be preserved');
 for (const marker of [
@@ -356,7 +396,7 @@ for (const marker of [
   assert.ok(block.includes('const origin = captureReaderOrigin();'), `${marker} should capture reader origin`);
 }
 assert.ok(section(js, "case 'read-creator-latest'", "case 'close-creator'").includes('captureReaderOrigin()'));
-assert.ok(section(js, "case 'open-creator-article'", "case 'open-more-blog'").includes('captureReaderOrigin()'));
+assert.ok(section(js, "case 'open-creator-article'", "case 'open-discover'").includes('captureReaderOrigin()'));
 
 // Blog profile tabs keep their height; light following contrast uses accent-strong.
 const creatorTabsCss = section(css, '.creator-tabs {', '.creator-tabs::-webkit-scrollbar');
@@ -417,13 +457,20 @@ assert.ok(css.includes('.top-chrome > .top-chrome-actions .chrome-pill'));
 assert.ok(css.includes('@media (max-width: 360px)'));
 const topChromeMobile = section(js, 'function renderTopChromeHtml', 'function scheduleUpcomingPreload');
 assert.ok(topChromeMobile.includes('class="top-chrome-actions"'));
-assert.ok(topChromeMobile.indexOf('data-action="open-browse"') > topChromeMobile.indexOf('class="top-chrome-actions"'));
-for (const action of ['open-search', 'open-browse', 'open-saved', 'open-tune', 'open-account', 'switch-stream-mode']) {
-  assert.ok(topChromeMobile.includes(`data-action="${action}"`), `mobile top chrome missing ${action}`);
+assert.ok(topChromeMobile.includes("renderAppNavHtml('stream')"));
+for (const action of ['open-search', 'open-tune', 'open-account', 'switch-stream-mode']) {
+  assert.ok(topChromeMobile.includes(`data-action="${action}"`), `top chrome missing ${action}`);
 }
-for (const label of ['Browse all blogs', 'Saved shelf', 'Tune stream', 'Account menu']) {
-  assert.ok(topChromeMobile.includes(`aria-label="${label}"`), `mobile top chrome missing aria-label ${label}`);
+assert.ok(topChromeMobile.includes("'open-following-blogs'"), 'Following pill opens followed blogs management');
+for (const label of ['Tune stream', 'Account settings']) {
+  assert.ok(topChromeMobile.includes(`aria-label="${label}"`), `top chrome missing aria-label ${label}`);
 }
+assert.ok(!topChromeMobile.includes('open-browse'), 'old Browse pill removed from top chrome');
+assert.ok(!topChromeMobile.includes('open-saved'), 'old Saved pill removed from top chrome');
+const scopedTopChrome = section(js, 'if (scopedBlog) {', 'const isForYouActive');
+assert.ok(!scopedTopChrome.includes('open-tune'), 'Tune removed from scoped blog stream');
+assert.ok(!scopedTopChrome.includes('open-saved'), 'Saved removed from scoped blog stream');
+assert.ok(scopedTopChrome.includes('open-creator-profile'), 'scoped header opens blog page');
 // Partner images keep draggable false in hero and slide markup.
 assert.ok(js.includes('data-hero-card-id="${esc(card.id)}"\n          draggable="false"'));
 assert.ok(js.includes('draggable="false"\n              loading="lazy"'));
@@ -459,8 +506,7 @@ for (const marker of ['Following · Unfollow', "undoLabel: 'Undo'", 'Unfollowed 
 assert.ok(!js.includes('<header class="pack-header">'));
 assert.ok(!js.includes('<header class="profile-header">'));
 assert.ok(js.includes('<div class="pack-header">'));
-assert.ok(js.includes('<div class="profile-header">'));
-assert.ok(js.includes('<h2 class="sr-only">${esc(tabLabel)}</h2>'));
+assert.ok(js.includes('<div class="profile-header library-header">'));
 assert.ok(js.includes("const highlightsStatLabel = highlightCount === 1 ? 'highlight' : 'highlights';"));
 assert.ok(js.includes("const followingStatLabel = followingCount === 1 ? 'blog followed' : 'blogs followed';"));
 assert.ok(css.includes('/* Mobile settings section nav wraps'));

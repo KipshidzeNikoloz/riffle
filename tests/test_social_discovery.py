@@ -819,9 +819,26 @@ def test_discovery_deck_exclusions_dismiss_undo_determinism_topics_and_latest_ar
 def test_new_spa_routes_serve_index(tmp_path, monkeypatch):
     with _client(tmp_path, monkeypatch) as client:
         for path in (
+            "/discover",
+            "/browse",
+            "/library",
+            "/library/highlights",
+            "/library/liked",
+            "/library/history",
+            "/saved",
+            "/saved/highlights",
+            "/saved/continue",
             "/profile",
             "/settings",
-            "/browse",
+            "/settings/reading",
+            "/settings/feeds",
+            "/settings/appearance",
+            "/settings/profile",
+            "/settings/data",
+            "/settings/admin",
+            "/blogs/kottke",
+            "/feeds/kottke",
+            "/feeds/kottke?stream=1",
             "/browse/packs/small-web-selfhost",
             "/browse/deck",
             "/u/alice",
@@ -977,3 +994,37 @@ def test_discovery_deck_boost_independent_uses_small_web_pack_subset(tmp_path, m
         assert [item["id"] for item in default] == [item["id"] for item in boosted]
         repeat = client.get("/api/discovery/deck?boostIndependent=1").json()["items"]
         assert [item["id"] for item in repeat] == [item["id"] for item in boosted]
+
+
+def test_ia_spa_routes_and_aliases_serve_index(tmp_path, monkeypatch):
+    with _client(tmp_path, monkeypatch) as client:
+        for path in (
+            "/discover",
+            "/library",
+            "/library/saved",
+            "/library/highlights",
+            "/library/liked",
+            "/library/history",
+            "/settings",
+            "/settings/reading",
+            "/settings/feeds",
+            "/settings/appearance",
+            "/settings/profile",
+            "/settings/data",
+            "/settings/admin",
+            "/blogs/kottke",
+            "/browse",
+            "/saved",
+            "/saved/highlights",
+            "/saved/continue",
+            "/profile",
+            "/feeds/kottke",
+            "/feeds/kottke?stream=1",
+        ):
+            res = client.get(path)
+            assert res.status_code == 200, path
+            assert "text/html" in res.headers.get("content-type", "")
+            assert 'id="app"' in res.text
+        api = client.get("/api/discovery")
+        assert api.status_code in (200, 401)
+        assert api.headers.get("content-type", "").startswith("application/json")
