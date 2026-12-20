@@ -991,7 +991,7 @@ async def api_auth_profile(request: Request) -> JSONResponse:
             updates["website"] = cleaned
         else:
             updates["website"] = ""
-    for key in ("publicProfile", "showSaved", "showHighlights"):
+    for key in ("publicProfile", "showSaved", "showHighlights", "showFollowing"):
         if key in payload:
             if not isinstance(payload[key], bool):
                 return JSONResponse({"error": f"{key} must be a boolean"}, status_code=400)
@@ -1704,6 +1704,10 @@ async def api_put_taste(request: Request) -> JSONResponse:
         for topic in patch["selectedTopics"]:
             if isinstance(topic, str) and topic in valid_topic_ids and topic not in topics_out:
                 topics_out.append(topic)
+        if not topics_out:
+            return JSONResponse(
+                {"error": "Keep at least one topic selected"}, status_code=400
+            )
         updates["selectedTopics"] = topics_out
     if isinstance(patch.get("dials"), dict):
         d = patch["dials"]
@@ -1926,29 +1930,48 @@ async def api_reader_profile(request: Request) -> JSONResponse:
                     **item,
                     "blog": _safe_blog_summary(item.get("blog") or {}),
                 }
-                for heavy_key in ("readerHtml", "blocks", "slides"):
-                    item.pop(heavy_key, None)
+                snapshot_only = bool(item.get("snapshotOnly"))
+                item.pop("readerHtml", None)
+                item.pop("slides", None)
+                if not snapshot_only:
+                    item.pop("blocks", None)
             shared_saved.append(item)
 
     shared_highlights: list[dict[str, Any]] = []
     if is_self or target.get("showHighlights"):
         highlights = database.list_highlights(target_id)
-        if not is_self and highlights:
-            visible_articles = {
-                a["id"]
-                for a in database.get_articles_by_ids(
-                    [h.get("articleId") for h in highlights if h.get("articleId")],
-                    user_id=viewer_id,
-                )
-            }
-            highlights = [h for h in highlights if h.get("articleId") in visible_articles]
+        if not is_self:
+            if highlights:
+                visible_articles = {
+                    a["id"]
+                    for a in database.get_articles_by_ids(
+                        [h.get("articleId") for h in highlights if h.get("articleId")],
+                        user_id=viewer_id,
+                    )
+                }
+                highlights = [h for h in highlights if h.get("articleId") in visible_articles]
+            allowed_highlight_keys = (
+                "id",
+                "articleId",
+                "quote",
+                "note",
+                "articleTitle",
+                "feedTitle",
+                "feedDomain",
+                "createdAt",
+            )
+            highlights = [
+                {key: h[key] for key in allowed_highlight_keys if key in h}
+                for h in highlights
+            ]
         shared_highlights = highlights
 
     target_taste = _merged_taste(database, target_id)
     followed_blogs: list[dict[str, Any]] = []
-    for fid in target_taste.get("followedFeedIds") or []:
-        if isinstance(fid, str) and fid in feeds_by_id:
-            followed_blogs.append(_safe_blog_summary(feeds_by_id[fid]))
+    if is_self or target.get("showFollowing"):
+        for fid in target_taste.get("followedFeedIds") or []:
+            if isinstance(fid, str) and fid in feeds_by_id:
+                followed_blogs.append(_safe_blog_summary(feeds_by_id[fid]))
 
     return JSONResponse(
         {
@@ -1997,7 +2020,9 @@ async def api_reader_unfollow(request: Request) -> JSONResponse:
         return JSONResponse({"error": "Reader not found"}, status_code=404)
     if int(target["id"]) == viewer_id:
         return JSONResponse({"error": "You cannot follow yourself"}, status_code=400)
-    if not target.get("publicProfile"):
+    if not target.get("publicProfile") and not database.is_following(
+        viewer_id, int(target["id"])
+    ):
         return JSONResponse({"error": "Reader not found"}, status_code=404)
     database.unfollow_user(viewer_id, int(target["id"]))
     return JSONResponse({"isFollowing": False})

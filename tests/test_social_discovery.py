@@ -151,6 +151,7 @@ def test_profile_update_validation_and_reader_preferences_roundtrip(tmp_path, mo
             {"publicProfile": "true"},
             {"showSaved": 1},
             {"showHighlights": None},
+            {"showFollowing": "true"},
         ]
         for payload in invalid_payloads:
             res = client.patch("/api/auth/profile", json=payload, headers=HEADERS)
@@ -186,6 +187,10 @@ def test_profile_update_validation_and_reader_preferences_roundtrip(tmp_path, mo
         ).json()["taste"]["readerPrefs"]
         assert ignored["showCardMeta"] is False
         assert ignored["reduceMotion"] is True
+        assert (
+            client.put("/api/taste", json={"selectedTopics": []}, headers=HEADERS).status_code
+            == 400
+        )
 
 
 def test_public_profile_privacy_self_access_follows_and_shared_shelves(tmp_path, monkeypatch):
@@ -328,7 +333,7 @@ def test_public_profile_privacy_self_access_follows_and_shared_shelves(tmp_path,
         assert snapshot["snapshotOnly"] is True
         assert snapshot["title"] == "Snapshot Post Title"
         assert snapshot["heroImage"]["proxiedUrl"].startswith("/api/image?url=")
-        assert "blocks" not in snapshot
+        assert snapshot["blocks"][0]["text"] == "Snapshot body."
         assert "readerHtml" not in snapshot
         assert "slides" not in snapshot
         assert "Private Alice Post" not in res.text
@@ -352,6 +357,8 @@ def test_public_profile_privacy_self_access_follows_and_shared_shelves(tmp_path,
         assert shared_highlight["feedTitle"] == feed_public["title"]
         assert shared_highlight["feedDomain"] == feed_public["domain"]
         assert "readerHtml" not in json.dumps(shared_highlight)
+        for hidden_key in ("prefix", "suffix", "blockId", "updatedAt"):
+            assert hidden_key not in shared_highlight
 
         assert body["stats"]["sharedSavedCount"] == 2
         assert body["stats"]["sharedHighlightsCount"] == 1
@@ -410,6 +417,19 @@ def test_public_profile_privacy_self_access_follows_and_shared_shelves(tmp_path,
         assert hidden["stats"]["sharedSavedCount"] == 0
         assert hidden["stats"]["sharedHighlightsCount"] == 0
         assert hidden["stats"]["followingBlogCount"] == 1
+
+        _logout(client)
+        _login(client, "alice", "alice-password-123")
+        assert client.patch(
+            "/api/auth/profile",
+            json={"showFollowing": False},
+            headers=HEADERS,
+        ).status_code == 200
+        _logout(client)
+        _login(client, "admin")
+        hidden_following = client.get("/api/readers/alice").json()
+        assert hidden_following["followedBlogs"] == []
+        assert hidden_following["stats"]["followingBlogCount"] == 0
 
         # New reader API requires authentication.
         _logout(client)
@@ -816,3 +836,36 @@ def test_seed_packs_reference_valid_seed_feeds():
         assert set(pack["topics"]) <= topic_ids, pack["id"]
         assert 6 <= len(pack["feedIds"]) <= 12
         assert set(pack["feedIds"]) <= valid_ids, pack["id"]
+
+
+def test_reader_can_unfollow_private_reader_without_enumeration(tmp_path, monkeypatch):
+    with _client(tmp_path, monkeypatch) as client:
+        _setup_admin(client)
+        _create_user(client, "private-reader", "private-password-123")
+        _logout(client)
+        _login(client, "private-reader", "private-password-123")
+        assert client.patch(
+            "/api/auth/profile", json={"publicProfile": True}, headers=HEADERS
+        ).status_code == 200
+        _logout(client)
+        _login(client, "admin")
+        assert client.post(
+            "/api/readers/private-reader/follow", json={}, headers=HEADERS
+        ).status_code == 200
+        _logout(client)
+        _login(client, "private-reader", "private-password-123")
+        assert client.patch(
+            "/api/auth/profile", json={"publicProfile": False}, headers=HEADERS
+        ).status_code == 200
+        _logout(client)
+        _login(client, "admin")
+        assert client.post(
+            "/api/readers/private-reader/follow", json={}, headers=HEADERS
+        ).status_code == 404
+        assert client.delete(
+            "/api/readers/private-reader/follow", headers=HEADERS
+        ).status_code == 200
+        # After cleanup, private follow/unfollow both look missing.
+        assert client.delete(
+            "/api/readers/private-reader/follow", headers=HEADERS
+        ).status_code == 404
