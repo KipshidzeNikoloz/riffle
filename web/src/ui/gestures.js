@@ -26,6 +26,7 @@ export function attachGestures({
   const DRAG_THRESHOLD = 10;
   let pointerState = null;
   let touchBoundaryState = null;
+  let touchSwipeFallback = null;
   let touchAllowsNativeScroll = false;
   let lastTapAt = 0;
   let lastTapX = 0;
@@ -116,6 +117,7 @@ export function attachGestures({
 
   function onTouchStart(e) {
     if (!isStreamActive() || isModalOpen()) return;
+    touchSwipeFallback = null;
     if (e.touches.length !== 1) {
       touchBoundaryState = null;
       touchAllowsNativeScroll = false;
@@ -158,31 +160,53 @@ export function attachGestures({
 
   function onTouchEnd(e) {
     touchAllowsNativeScroll = false;
-    if (!touchBoundaryState) return;
+    const fallback = touchSwipeFallback;
+    touchSwipeFallback = null;
     const state = touchBoundaryState;
     touchBoundaryState = null;
     if (!isStreamActive() || isModalOpen()) return;
     const touch = e.changedTouches?.[0];
     if (!touch) return;
 
-    const dx = touch.clientX - state.startX;
-    const dy = touch.clientY - state.startY;
-    const dt = Math.max(1, performance.now() - state.startTime);
-    const vx = Math.abs(dx) / dt;
+    if (state) {
+      const dx = touch.clientX - state.startX;
+      const dy = touch.clientY - state.startY;
+      const dt = Math.max(1, performance.now() - state.startTime);
+      const vx = Math.abs(dx) / dt;
 
-    if (Math.abs(dx) > Math.abs(dy) * 1.15 && (Math.abs(dx) > 48 || vx > 0.38)) {
-      const track = getSlidesTrackEl?.();
-      const curScrollLeft = track ? track.scrollLeft : 0;
-      if (dx > 0 && state.startedAtFirst && state.startScrollLeft <= 4 && curScrollLeft <= 4) {
-        triggerBoundaryAction('before-start');
-      } else if (
-        dx < 0 &&
-        state.startedAtLast &&
-        state.startScrollLeft >= state.maxScrollLeft - 4 &&
-        curScrollLeft >= state.maxScrollLeft - 4
-      ) {
-        triggerBoundaryAction('past-end');
+      if (Math.abs(dx) > Math.abs(dy) * 1.15 && (Math.abs(dx) > 48 || vx > 0.38)) {
+        const track = getSlidesTrackEl?.();
+        const curScrollLeft = track ? track.scrollLeft : 0;
+        if (dx > 0 && state.startedAtFirst && state.startScrollLeft <= 4 && curScrollLeft <= 4) {
+          triggerBoundaryAction('before-start');
+        } else if (
+          dx < 0 &&
+          state.startedAtLast &&
+          state.startScrollLeft >= state.maxScrollLeft - 4 &&
+          curScrollLeft >= state.maxScrollLeft - 4
+        ) {
+          triggerBoundaryAction('past-end');
+        }
       }
+    }
+
+    if (!fallback) return;
+    const track = getSlidesTrackEl?.() || fallback.track;
+    if (!track || Math.abs(track.scrollLeft - fallback.startScrollLeft) >= 4) return;
+    const dx = touch.clientX - fallback.startX;
+    const dy = touch.clientY - fallback.startY;
+    const dt = Math.max(1, performance.now() - fallback.startTime);
+    const vx = Math.abs(dx) / dt;
+    if (Math.abs(dy) > Math.abs(dx) * 1.15) return;
+    if (Math.abs(dx) <= DRAG_THRESHOLD && vx <= 0.35) return;
+    suppressDragClick();
+    if (dx < 0) {
+      if (isAtLastSlide()) triggerBoundaryAction('past-end');
+      else onNextSlide();
+    } else if (isAtFirstSlide()) {
+      triggerBoundaryAction('before-start');
+    } else {
+      onPrevSlide();
     }
   }
 
@@ -262,6 +286,12 @@ export function attachGestures({
         if (!atLeftEdge && !atRightEdge) {
           pointerState.delegatedToNativeScroll = true;
           pointerState.axis = 'x';
+          touchSwipeFallback = {
+            startX: pointerState.startX,
+            startTime: pointerState.startTime,
+            startScrollLeft: pointerState.startScrollLeft,
+            track: pointerState.track
+          };
           suppressDragClick();
           clearTimeout(singleTapTimer);
           singleTapTimer = null;
@@ -321,10 +351,24 @@ export function attachGestures({
 
   function cancelPointer() {
     if (!pointerState) return;
-    const { stage, track } = pointerState;
+    const state = pointerState;
     pointerState = null;
-    resetDragStyles(stage);
-    resetTrackStyles(track);
+    if (
+      state.delegatedToNativeScroll &&
+      state.axis === 'x' &&
+      state.pointerType === 'touch'
+    ) {
+      touchSwipeFallback = {
+        startX: state.startX,
+        startTime: state.startTime,
+        startScrollLeft: state.startScrollLeft,
+        track: state.track
+      };
+    } else {
+      touchSwipeFallback = null;
+    }
+    resetDragStyles(state.stage);
+    resetTrackStyles(state.track);
   }
 
   function onPointerUp(e) {
@@ -344,9 +388,13 @@ export function attachGestures({
       target
     } = pointerState;
     pointerState = null;
+    touchSwipeFallback = null;
     resetDragStyles(stage);
 
-    if (!isStreamActive() || isModalOpen()) return;
+    if (!isStreamActive() || isModalOpen()) {
+      resetTrackStyles(track);
+      return;
+    }
     // Re-arm click suppression at release: a slow drag can outlive the claim-time window.
     if (axis) suppressDragClick();
     if (directTrackDrag && track) {

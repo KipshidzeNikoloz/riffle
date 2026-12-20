@@ -180,3 +180,59 @@ html[data-theme="dark"] {
     scroll-behavior: auto !important;
   }
 }
+
+/* Effective paper surfaces: sepia is always light stock; espresso is always dark stock. */
+html[data-paper="sepia"] {
+  color-scheme: light;
+  --bg-canvas: #F4E8D2;
+  --bg-card: #FAF1E1;
+  --bg-elevated: #EBDCC2;
+  --bg-code: #E7D7BC;
+  --ink-primary: #2A2016;
+  --ink-secondary: #6A563E;
+  --border-subtle: rgba(74, 52, 26, 0.16);
+  --bar-inactive: rgba(74, 52, 26, 0.18);
+  --accent: #9A4A25;
+  --accent-ink: #FFF9F0;
+  --accent-strong: #7A3518;
+  --accent-soft: #EEDCC2;
+  --like: #A53036;
+  --like-soft: #F2DCD5;
+  --state-saved: #2B6A4F;
+  --state-saved-soft: #E1E8D2;
+  --glass-bg: rgba(247, 237, 219, 0.9);
+  --glass-bg-strong: rgba(248, 239, 223, 0.96);
+  --glass-bg-soft: rgba(240, 226, 201, 0.7);
+  --glass-border: rgba(255, 255, 255, 0.5);
+  --glass-edge: rgba(74, 52, 26, 0.16);
+  --reader-backdrop: rgba(238, 224, 200, 0.84);
+}
+
+html[data-paper="espresso"] {
+  color-scheme: dark;
+  --bg-canvas: #17130F;
+  --bg-card: #211B16;
+  --bg-elevated: #2C231B;
+  --bg-code: #1B1612;
+  --ink-primary: #F3EBDD;
+  --ink-secondary: #C4B5A2;
+  --border-subtle: rgba(244, 233, 220, 0.12);
+  --bar-inactive: rgba(244, 233, 220, 0.2);
+  --accent: #E8956C;
+  --accent-ink: #1A1410;
+  --accent-strong: #F2B08D;
+  --accent-soft: #3A281F;
+  --like: #F07B81;
+  --like-soft: #3B2224;
+  --state-saved: #6FC29B;
+  --state-saved-soft: #1F3329;
+  --glass-bg: rgba(36, 28, 22, 0.9);
+  --glass-bg-strong: rgba(38, 30, 24, 0.96);
+  --glass-bg-soft: rgba(48, 39, 31, 0.62);
+  --glass-border: rgba(255, 234, 208, 0.12);
+  --glass-edge: rgba(255, 234, 208, 0.1);
+  --reader-backdrop: rgba(18, 13, 9, 0.88);
+  --code-frame-bg: #15110D;
+  --code-frame-ink: #F1E9DD;
+  --code-frame-border: rgba(255, 232, 204, 0.12);
+}

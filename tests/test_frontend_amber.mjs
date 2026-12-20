@@ -159,7 +159,7 @@ for (const marker of [
   "id=\"profile-share-url\"",
   "data-action=\"copy-profile-share-url\"",
   "Owner preview",
-  "Shared shelf",
+  "Saved shelf",
   "renderMobileBottomTabsHtml('stream')",
   "renderMobileBottomTabsHtml('discover')",
   "renderMobileBottomTabsHtml('library')",
@@ -170,7 +170,7 @@ for (const marker of [
   "/library/highlights",
   "/settings/${nextSection}",
   "/blogs/${encodeURIComponent(feedId)}",
-  "Download server export",
+  "Download JSON export",
   "Device-local reading positions are not included in the server export",
   "Download pack OPML",
   "open-following-blogs",
@@ -720,6 +720,74 @@ assert.ok(trailerSource.includes('resumeAnchorId'));
 
   assert.ok(css.includes('.chrome-scoped-actions .chrome-pill {\n  min-width: 44px;'));
   assert.ok(css.includes('.reader-article pre:focus-visible'));
+}
+
+
+// Round 2: history stack, canonical routes, shared header, theme parity, reader & polish.
+{
+  const pushLayerR2 = section(js, 'function pushOrReplaceUiLayer', 'function updateLayerUrl');
+  assert.ok(pushLayerR2.includes('payload.riffleUnder = cur;'), 'overlay navigation records actual prior layer');
+  assert.ok(pushLayerR2.includes('prevState?.riffleUnder'), 'replace keeps existing under-layer');
+  assert.ok(js.includes("return `/discover/packs/${encodeURIComponent(packId)}`"));
+  assert.ok(js.includes("if (layer === 'deck') return '/discover/deck'"));
+  assert.ok(js.includes("/^(?:\\/discover|\\/browse)\\/packs\\/([^/]+)$/"), 'routes accept canonical discover and legacy browse aliases');
+  assert.ok(js.includes("normalizedPath === '/discover/deck' || normalizedPath === '/browse/deck'"));
+  assert.ok(js.includes('function renderAppHeaderHtml'));
+  assert.ok(js.includes('function renderAppHeaderUtilsHtml'));
+  assert.ok(!js.includes('settings-topbar-left'));
+  assert.ok(!js.includes('discovery-topbar-label'));
+  assert.ok(js.includes("renderAppHeaderHtml({ active: 'library', extraClass: 'library-topbar', title: 'Library' })"));
+  assert.ok(js.includes("extraClass: 'settings-topbar'"));
+  assert.ok(js.includes('app-header-back'));
+  assert.ok(js.includes('class="app-nav-sep"'));
+  assert.ok(js.includes('discovery-hero-actions'));
+  assert.ok(!js.includes('pack-breadcrumb'));
+  assert.ok(!js.includes('deck-next-up'));
+  assert.ok(js.includes('pick.id !== story?.leadFeed?.id'), 'Discover avoids showing the same feed twice');
+  assert.ok(js.includes('Saved shelf'));
+  assert.ok(js.includes('showToast(\'Could not update Mute. Try again.\')'));
+  assert.ok(js.includes('readerBackUi().destination'));
+  assert.ok(js.includes('class="app-header-title"'));
+  assert.ok(js.includes('visibleSettingsSections'));
+  assert.ok(js.includes('const isAdmin = Boolean(authState.user?.isAdmin);'));
+  assert.ok(js.includes("SETTINGS_SECTIONS.filter(([id]) => id !== 'admin' || isAdmin)"), 'Admin section only for admins');
+  assert.ok(js.includes('aria-label="Settings"'));
+  // Theme/paper effective mapping + synced controls.
+  assert.ok(js.includes('function effectiveThemeFor(theme, paperTint)'));
+  assert.ok(js.includes('function isDarkUi()'));
+  assert.ok(js.includes("paperTint: 'paper'"));
+  // Library compact header/rows and single edit action.
+  const libHtmlR2 = section(js, 'function renderLibraryPageHtml', 'function openLibrary');
+  assert.ok(libHtmlR2.includes('profile-avatar-compact'));
+  assert.ok(!libHtmlR2.includes('profile-topic-row'), 'library header should not repeat topic pill wall');
+  assert.ok(!libHtmlR2.includes('Profile &amp; privacy'), 'duplicate profile edit action removed');
+  assert.ok(libHtmlR2.includes('class="saved-card-info"') || js.includes('class="saved-card-info"'));
+  // Mobile settings single scroll row + tune not clipped.
+  assert.ok(css.includes('.tune-compact-actions {\n  display: flex;\n  flex-wrap: wrap;\n  gap: 8px;\n  padding-top: 10px;\n  position: sticky;'));
+  // Paper palettes define full surfaces for both tints.
+  assert.ok(tokens.includes('html[data-paper="sepia"] {\n  color-scheme: light;\n  --bg-canvas:'));
+  assert.ok(tokens.includes('html[data-paper="espresso"] {\n  color-scheme: dark;\n  --bg-canvas:'));
+  // Reader/Aa parity CSS.
+  assert.ok(css.includes('max-width: min(var(--reader-measure), 780px)'));
+  const quoteCss = section(css, '.carousel-slide.is-quote-slide .slide-blockquote {', '.carousel-slide.is-code-slide');
+  assert.ok(quoteCss.includes('font-family: var(--reader-font)'));
+  assert.ok(quoteCss.includes('background: var(--accent-soft)'));
+  assert.ok(quoteCss.includes('padding: 14px 16px'));
+  assert.ok(section(css, '.segmented-row.is-font-grid {', '.seg-btn {').includes('repeat(5'));
+  assert.ok(section(css, '#card-stage:not([data-slide="0"]) + .why-post-note {', '/* Reader shell polish */').includes('display: none'));
+  assert.ok(css.includes('.search-input:focus-visible {\n  outline: 2px solid var(--accent);\n  outline-offset: 0;\n  border-radius: var(--radius-pill);'));
+  // max-height queries stay descending and tighten on shorter screens.
+  const idx820 = css.indexOf('@media (max-height: 820px)');
+  const idx720 = css.indexOf('@media (max-height: 720px) and (max-width: 599px)');
+  const idx700 = css.indexOf('@media (max-height: 700px)');
+  const idx640 = css.indexOf('@media (max-height: 640px) and (max-width: 899px)');
+  assert.ok(idx820 >= 0 && idx820 < idx720 && idx720 < idx700 && idx700 < idx640);
+  assert.ok(section(css, '@media (max-height: 700px) {', '@media (min-width: 600px)').includes('max-height: 112px'));
+  // Core key copy changes.
+  assert.ok(!js.includes('Esc to return to stream'));
+  assert.ok(!js.includes('OPML file too large (max 2 MB)'));
+  assert.ok(js.includes('OPML file too large (max 4 MB)'));
+  assert.ok(!js.includes('Download server export'));
 }
 
 console.log('frontend amber foundation tests passed');

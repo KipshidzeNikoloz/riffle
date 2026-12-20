@@ -390,4 +390,32 @@ globalThis.__attachGestures = attachGestures;
   env.detach();
 }
 
+
+// 7b. Touch horizontal swipe inside the track survives pointercancel and finalizes via touchend.
+{
+  const env = createEnv();
+  env.touch('start', { touches: [{ clientX: 250, clientY: 300 }], target: env.heroTitleBtn });
+  env.pointer('down', { target: env.heroTitleBtn, x: 250, y: 300, pointerType: 'touch' });
+  env.pointer('move', { target: env.heroTitleBtn, x: 120, y: 302, pointerType: 'touch' });
+  env.pointer('cancel', { target: env.heroTitleBtn, x: 120, y: 302, pointerType: 'touch' });
+  assert.equal(env.track.style.scrollSnapType, '', 'pointercancel resets track snap styles');
+  env.touch('end', { changedTouches: [{ clientX: 120, clientY: 302 }], target: env.heroTitleBtn });
+  assert.equal(env.calls.nextSlide, 1, 'touchend finalizes the cancelled horizontal swipe');
+  assert.equal(env.click(env.heroTitleBtn).defaultPrevented, true, 'cancelled swipe suppresses trailing click');
+  env.detach();
+}
+
+// 7c. Native horizontal pan that did move the track does not double-advance on touchend.
+{
+  const env = createEnv();
+  env.touch('start', { touches: [{ clientX: 250, clientY: 300 }], target: env.prose });
+  env.pointer('down', { target: env.prose, x: 250, y: 300, pointerType: 'touch' });
+  env.pointer('move', { target: env.prose, x: 120, y: 302, pointerType: 'touch' });
+  env.track.scrollLeft = 130;
+  env.pointer('cancel', { target: env.prose, x: 120, y: 302, pointerType: 'touch' });
+  env.touch('end', { changedTouches: [{ clientX: 120, clientY: 302 }], target: env.prose });
+  assert.equal(env.calls.nextSlide, 0, 'native pan owns the swipe when scrollLeft moved');
+  env.detach();
+}
+
 console.log('frontend gesture tests passed');
