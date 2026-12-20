@@ -36,6 +36,10 @@ import {
   logoutAllAccounts,
   createUser,
   changePassword,
+  updateProfile,
+  getReaderProfile,
+  followReader,
+  unfollowReader,
   listUsers,
   deleteUser,
   startBackfill,
@@ -98,7 +102,9 @@ function createDefaultTaste() {
     theme: 'light',
     readerPrefs: {
       fontFamily: 'serif',
-      fontSize: 'md'
+      fontSize: 'md',
+      showCardMeta: true,
+      reduceMotion: false
     },
     selectedTopics: ['indie-tech', 'urbanism', 'personal-essays'],
     followedFeedIds: [],
@@ -126,7 +132,15 @@ function normalizeTaste(raw) {
         : base.readerPrefs.fontFamily,
       fontSize: ['sm', 'md', 'lg'].includes(raw.readerPrefs?.fontSize)
         ? raw.readerPrefs.fontSize
-        : base.readerPrefs.fontSize
+        : base.readerPrefs.fontSize,
+      showCardMeta:
+        typeof raw.readerPrefs?.showCardMeta === 'boolean'
+          ? raw.readerPrefs.showCardMeta
+          : base.readerPrefs.showCardMeta,
+      reduceMotion:
+        typeof raw.readerPrefs?.reduceMotion === 'boolean'
+          ? raw.readerPrefs.reduceMotion
+          : base.readerPrefs.reduceMotion
     },
     selectedTopics: Array.isArray(raw.selectedTopics) ? raw.selectedTopics : base.selectedTopics,
     followedFeedIds: Array.isArray(raw.followedFeedIds) ? raw.followedFeedIds : [],
@@ -257,6 +271,20 @@ let tuneFeeds = [];
 let tuneAllFeeds = [];
 let tuneFeedsLoading = false;
 let tuneFeedsError = '';
+let settingsOpen = false;
+let settingsSection = 'reading';
+let profileOpen = false;
+let profileTab = 'articles';
+let profileEditing = false;
+let profileShareBusy = false;
+let publicProfileUsername = null;
+let publicProfileData = null;
+let publicProfileLoading = false;
+let publicProfileError = '';
+let publicProfileErrorStatus = 0;
+let publicProfileTab = 'saved';
+let publicProfileToken = 0;
+let publicProfileFollowBusy = false;
 let discoverCandidates = [];
 let discoverCandidateIndex = 0;
 let discoverSiteUrl = '';
@@ -491,6 +519,7 @@ function htmlContainsImageUrl(html, url) {
 }
 
 function prefersReducedMotion() {
+  if (state?.readerPrefs?.reduceMotion) return true;
   return (
     typeof window !== 'undefined' &&
     typeof window.matchMedia === 'function' &&
@@ -926,17 +955,17 @@ function heroKickerText(card, blog) {
 }
 
 function patchTopSyncPill() {
-  const pill = document.querySelector('.top-sync-pill');
-  if (!pill) return;
-  const dot = pill.querySelector('.status-dot');
-  const textEl = pill.querySelector('[data-top-sync-text]');
   const syncing = refreshInProgress || isStatusSyncing(syncStatus);
   const offline = Boolean(syncStatus?.offline || syncStatus?.status === 'offline' || isOffline);
-  if (dot) {
-    dot.classList.toggle('is-syncing', syncing);
-    dot.classList.toggle('is-offline', !syncing && offline);
-  }
-  if (textEl) textEl.textContent = formatTopSyncText();
+  document.querySelectorAll('.top-sync-pill').forEach((pill) => {
+    const dot = pill.querySelector('.status-dot');
+    const textEl = pill.querySelector('[data-top-sync-text]');
+    if (dot) {
+      dot.classList.toggle('is-syncing', syncing);
+      dot.classList.toggle('is-offline', !syncing && offline);
+    }
+    if (textEl) textEl.textContent = formatTopSyncText();
+  });
 }
 
 function applyThemeAndReaderVars() {
@@ -956,6 +985,7 @@ function applyThemeAndReaderVars() {
   const sizeMap = { sm: '0.96rem', md: '1.0625rem', lg: '1.18rem' };
   html.style.setProperty('--reader-font', fontMap[state.readerPrefs.fontFamily] || 'var(--font-serif)');
   html.style.setProperty('--reader-size', sizeMap[state.readerPrefs.fontSize] || '1.0625rem');
+  html.setAttribute('data-reduce-motion', state.readerPrefs.reduceMotion ? 'true' : 'false');
 }
 
 function persistTastePatch(patch, { localOnly = false } = {}) {
@@ -985,6 +1015,9 @@ function isModalOpen() {
       savedShelfOpen ||
       creatorFeedId ||
       tuneDrawerOpen ||
+      settingsOpen ||
+      profileOpen ||
+      publicProfileUsername ||
       moreSheetArticleId ||
       searchOpen ||
       browseOpen ||
@@ -1019,6 +1052,7 @@ const FOCUS_CONTAINER_SELECTORS = [
   '.reader-article',
   '.aa-popover',
   '.top-chrome',
+  '.stream-topics-row',
   '.starter-follow-card',
   '.blogroll-card',
   '.outtro-box',
@@ -1044,7 +1078,19 @@ const FOCUS_ID_ATTRS = [
   'aria-label'
 ];
 
-const OVERLAY_HISTORY_LAYERS = new Set(['reader', 'saved', 'tune', 'more', 'search', 'creator', 'browse', 'account']);
+const OVERLAY_HISTORY_LAYERS = new Set([
+  'reader',
+  'saved',
+  'tune',
+  'settings',
+  'profile',
+  'public-profile',
+  'more',
+  'search',
+  'creator',
+  'browse',
+  'account'
+]);
 
 function describeFocusContainer(el) {
   for (const selector of FOCUS_CONTAINER_SELECTORS) {
@@ -1122,6 +1168,9 @@ function layerForOpenModal() {
   if (moreSheetArticleId) return 'more';
   if (savedShelfOpen) return 'saved';
   if (tuneDrawerOpen) return 'tune';
+  if (settingsOpen) return 'settings';
+  if (profileOpen) return 'profile';
+  if (publicProfileUsername) return 'public-profile';
   if (browseOpen) return 'browse';
   if (accountOpen) return 'account';
   if (creatorFeedId) return 'creator';
@@ -1169,6 +1218,13 @@ function syncDocumentTitle() {
   } else if (readerState) {
     const article = articleById.get(readerState.articleId);
     title = article?.title ? `${article.title} · Riffle` : 'Reader · Riffle';
+  } else if (settingsOpen) {
+    title = 'Settings · Riffle';
+  } else if (profileOpen) {
+    title = 'Profile · Riffle';
+  } else if (publicProfileUsername) {
+    const name = publicProfileData?.profile?.displayName || `@${publicProfileUsername}`;
+    title = `${name} · Riffle`;
   } else if (accountOpen) {
     title = 'Account · Riffle';
   } else if (savedShelfOpen) {
@@ -2013,6 +2069,9 @@ async function enterBlogStream(blogId, { avoidArticleId = null, replaceHistory =
     savedShelfOpen ||
     creatorFeedId ||
     tuneDrawerOpen ||
+    settingsOpen ||
+    profileOpen ||
+    publicProfileUsername ||
     moreSheetArticleId ||
     searchOpen ||
     browseOpen ||
@@ -2021,7 +2080,9 @@ async function enterBlogStream(blogId, { avoidArticleId = null, replaceHistory =
     if (readerState) closeReaderState();
     savedShelfOpen = false;
     if (creatorFeedId) clearCreatorProfileState();
-    if (tuneDrawerOpen) closeTuneDrawerState();
+    if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
+    if (profileOpen) closeProfileState();
+    if (publicProfileUsername) closePublicProfileState();
     moreSheetArticleId = null;
     searchOpen = false;
     browseOpen = false;
@@ -2303,9 +2364,14 @@ async function openReaderFor(
   }
 }
 
+function isTuneSurfaceOpen() {
+  return tuneDrawerOpen || settingsOpen;
+}
+
 function closeTuneDrawerState() {
-  if (!tuneDrawerOpen) return;
+  if (!tuneDrawerOpen && !settingsOpen) return;
   tuneDrawerOpen = false;
+  settingsOpen = false;
   tuneOpenToken += 1;
   backfillRunsToken += 1;
   backfillTrackedFeedIds = new Set();
@@ -2326,6 +2392,30 @@ function closeTuneDrawerState() {
   refreshInProgress = false;
   refreshStartedAt = 0;
   pollObservedSyncing = false;
+}
+
+function closeProfileState() {
+  profileOpen = false;
+  profileEditing = false;
+  profileShareBusy = false;
+}
+
+function closePublicProfileState() {
+  publicProfileToken += 1;
+  publicProfileUsername = null;
+  publicProfileData = null;
+  publicProfileLoading = false;
+  publicProfileError = '';
+  publicProfileErrorStatus = 0;
+  publicProfileTab = 'saved';
+  publicProfileFollowBusy = false;
+}
+
+function closeSheetSurfacesForReader() {
+  savedShelfOpen = false;
+  closeProfileState();
+  if (publicProfileUsername) closePublicProfileState();
+  if (settingsOpen || tuneDrawerOpen) closeTuneDrawerState();
 }
 
 function closeReaderState() {
@@ -2376,8 +2466,17 @@ function closeActiveModal() {
   } else if (savedShelfOpen) {
     savedShelfOpen = false;
     renderSheet();
+  } else if (settingsOpen) {
+    closeTuneDrawerState();
+    renderSheet();
   } else if (tuneDrawerOpen) {
     closeTuneDrawerState();
+    renderSheet();
+  } else if (profileOpen) {
+    closeProfileState();
+    renderSheet();
+  } else if (publicProfileUsername) {
+    closePublicProfileState();
     renderSheet();
   } else if (searchOpen) {
     searchOpen = false;
@@ -2419,7 +2518,7 @@ async function refreshTuneUsers() {
   } finally {
     if (token === tuneUsersToken) {
       tuneUsersLoading = false;
-      if (tuneDrawerOpen) renderSheet();
+      if (isTuneSurfaceOpen()) renderSheet();
     }
   }
 }
@@ -2554,10 +2653,10 @@ function scheduleBackfillPoll(activeIds) {
   clearTimeout(backfillPollTimer);
   backfillPollTimer = null;
   const ids = (Array.isArray(activeIds) ? activeIds : []).filter(Boolean);
-  if (ids.length === 0 || !tuneDrawerOpen) return;
+  if (ids.length === 0 || !isTuneSurfaceOpen()) return;
   backfillPollTimer = setTimeout(() => {
     backfillPollTimer = null;
-    if (tuneDrawerOpen) refreshBackfillRuns(ids);
+    if (isTuneSurfaceOpen()) refreshBackfillRuns(ids);
   }, 1200);
 }
 
@@ -2575,7 +2674,7 @@ async function refreshBackfillRuns(feedIds = null) {
   const results = await Promise.allSettled(
     ids.map(async (feedId) => ({ feedId, data: await listBackfillRuns(feedId) }))
   );
-  if (token !== backfillRunsToken || !tuneDrawerOpen) return;
+  if (token !== backfillRunsToken || !isTuneSurfaceOpen()) return;
   const activeIds = [];
   let completedTransition = false;
   results.forEach((result) => {
@@ -2796,7 +2895,7 @@ async function refreshTuneFeeds() {
   const token = ++tuneFeedsToken;
   tuneFeedsLoading = true;
   tuneFeedsError = '';
-  if (tuneDrawerOpen) renderSheet();
+  if (isTuneSurfaceOpen()) renderSheet();
   try {
     const data = await searchFeeds('', 500);
     if (token !== tuneFeedsToken) return;
@@ -2822,7 +2921,7 @@ async function refreshTuneFeeds() {
   } finally {
     if (token === tuneFeedsToken) {
       tuneFeedsLoading = false;
-      if (tuneDrawerOpen) {
+      if (isTuneSurfaceOpen()) {
         renderSheet();
         refreshBackfillRuns();
       }
@@ -2830,10 +2929,7 @@ async function refreshTuneFeeds() {
   }
 }
 
-function openTuneDrawer() {
-  captureFocusForModal();
-  pushOrReplaceUiLayer('tune');
-  tuneDrawerOpen = true;
+function resetTuneSupportState() {
   discoverCandidates = [];
   discoverCandidateIndex = 0;
   discoverSiteUrl = '';
@@ -2844,15 +2940,17 @@ function openTuneDrawer() {
   tuneAllFeeds = [];
   backfillRunsByFeed = new Map();
   backfillTrackedFeedIds = new Set();
-  renderSheet();
-  syncBackgroundInert();
-  focusInsideModal(sheetMount);
+  clearTimeout(backfillPollTimer);
+  backfillPollTimer = null;
+}
+
+function loadTuneSupportData() {
   refreshTuneFeeds();
   refreshTuneUsers();
   const token = ++tuneOpenToken;
   getStatus()
     .then(async (data) => {
-      if (!tuneDrawerOpen || token !== tuneOpenToken) return;
+      if (!isTuneSurfaceOpen() || token !== tuneOpenToken) return;
       const offlineNow = Boolean(data?.offline || data?.status === 'offline');
       if (data && typeof data === 'object') {
         syncStatus = { ...syncStatus, ...data };
@@ -2874,7 +2972,7 @@ function openTuneDrawer() {
           restoreSlide: slideIndex
         });
         showToast('Feeds refreshed');
-        if (tuneDrawerOpen) {
+        if (isTuneSurfaceOpen()) {
           patchSyncStatusBox();
           renderSheet();
         }
@@ -2887,6 +2985,39 @@ function openTuneDrawer() {
       }
     })
     .catch(() => {});
+}
+
+function isDesktopSettingsViewport() {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(min-width: 900px)').matches
+  );
+}
+
+function openTuneDrawer() {
+  if (isDesktopSettingsViewport()) {
+    openSettingsPage('reading');
+    return;
+  }
+  if (!isAuthenticatedStreamActive()) return;
+  captureFocusForModal();
+  if (readerState) closeReaderState();
+  if (savedShelfOpen) savedShelfOpen = false;
+  if (accountOpen) accountOpen = false;
+  if (browseOpen) browseOpen = false;
+  if (searchOpen) searchOpen = false;
+  if (creatorFeedId) clearCreatorProfileState();
+  if (profileOpen) closeProfileState();
+  if (publicProfileUsername) closePublicProfileState();
+  if (settingsOpen) settingsOpen = false;
+  pushOrReplaceUiLayer('tune');
+  tuneDrawerOpen = true;
+  resetTuneSupportState();
+  renderSheet();
+  syncBackgroundInert();
+  focusInsideModal(sheetMount);
+  loadTuneSupportData();
 }
 
 function clearCreatorProfileState() {
@@ -2918,7 +3049,9 @@ async function openCreatorProfile(feedId, { replaceHistory = false } = {}) {
   if (savedShelfOpen) savedShelfOpen = false;
   if (browseOpen) browseOpen = false;
   if (accountOpen) accountOpen = false;
-  if (tuneDrawerOpen) closeTuneDrawerState();
+  if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
+  if (profileOpen) closeProfileState();
+  if (publicProfileUsername) closePublicProfileState();
   pushOrReplaceUiLayer('creator', `/feeds/${encodeURIComponent(feedId)}`, {
     replace: replaceHistory
   });
@@ -3627,6 +3760,14 @@ function syncSearchViewportHeight() {
 function openSearchSheet(initialQuery = '') {
   if (!isAuthenticatedStreamActive()) return;
   captureFocusForModal();
+  if (moreSheetArticleId) moreSheetArticleId = null;
+  if (creatorFeedId) clearCreatorProfileState();
+  if (savedShelfOpen) savedShelfOpen = false;
+  if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
+  if (profileOpen) closeProfileState();
+  if (publicProfileUsername) closePublicProfileState();
+  if (browseOpen) browseOpen = false;
+  if (accountOpen) accountOpen = false;
   pushOrReplaceUiLayer('search');
   searchOpen = true;
   searchQuery = String(initialQuery || '');
@@ -3711,7 +3852,14 @@ function toggleLike(articleId, { withBurst = false } = {}) {
       const svg = btn.querySelector('svg');
       if (svg) svg.outerHTML = icon(nowLiked ? 'heartFilled' : 'heart', { size: 17 });
     });
-  if (savedShelfOpen && savedView === 'liked') {
+  if (profileOpen) {
+    if (exists) {
+      likedItemsList = likedItemsList.filter((item) => (item.id || item.articleId) !== articleId);
+    } else {
+      refreshLikedShelf();
+    }
+    renderSheet();
+  } else if (savedShelfOpen && savedView === 'liked') {
     if (exists) {
       likedItemsList = likedItemsList.filter((item) => (item.id || item.articleId) !== articleId);
       patchSavedResultsAndCount();
@@ -3778,7 +3926,19 @@ function toggleSave(articleId) {
       saveBtn.innerHTML = icon(nowSaved ? 'bookmarkFilled' : 'bookmark', { size: 17 });
     }
   }
-  if (savedShelfOpen) {
+  if (profileOpen) {
+    const focusBefore = captureFocusDescriptor();
+    if (exists) {
+      savedItemsList = savedItemsList.filter((item) => (item.articleId || item.id) !== articleId);
+    } else if (article && !savedItemsList.some((item) => (item.id || item.articleId) === articleId)) {
+      savedItemsList = [article, ...savedItemsList];
+    }
+    renderSheet();
+    if (focusBefore && focusBefore.rootId === 'overlay-sheet' && !restoreFocusDescriptor(focusBefore)) {
+      const fallback = sheetMount.querySelector('.sheet-panel button:not([disabled]), .sheet-panel [href]');
+      if (fallback instanceof HTMLElement) fallback.focus({ preventScroll: true });
+    }
+  } else if (savedShelfOpen) {
     if (exists) {
       const focusBefore = captureFocusDescriptor();
       savedItemsList = savedItemsList.filter((item) => (item.articleId || item.id) !== articleId);
@@ -3847,7 +4007,7 @@ async function toggleFollowBlog(feedId) {
       '.starter-follow-card [data-action="finish-following-setup"]'
     );
     if (finishBtn) finishBtn.disabled = count === 0;
-    if (tuneDrawerOpen) renderSheet();
+    if (isTuneSurfaceOpen()) renderSheet();
     try {
       await postEvent({
         articleId: null,
@@ -3887,7 +4047,7 @@ async function toggleFollowBlog(feedId) {
       });
     }
   });
-  if (tuneDrawerOpen) renderSheet();
+  if (isTuneSurfaceOpen()) renderSheet();
   if (creatorFeedId) renderSheet();
 
   try {
@@ -3997,7 +4157,7 @@ async function toggleMuteBlog(feedId) {
     }
   }
 
-  if (tuneDrawerOpen) renderSheet();
+  if (isTuneSurfaceOpen()) renderSheet();
   if (creatorFeedId) renderSheet();
   syncBackgroundInert();
 
@@ -4023,7 +4183,7 @@ async function toggleMuteBlog(feedId) {
             await postEvent({ articleId: null, feedId, signal: 'unfollow-blog' });
           }
         } catch {}
-        if (tuneDrawerOpen || creatorFeedId) renderSheet();
+        if (isTuneSurfaceOpen() || creatorFeedId) renderSheet();
         syncBackgroundInert();
         if (!state.onboardingComplete) {
           renderOnboarding();
@@ -4038,7 +4198,7 @@ async function toggleMuteBlog(feedId) {
           restorePostId: restoreCard?.id || null,
           restoreSlide: slideIndex
         });
-        if (tuneDrawerOpen || creatorFeedId) renderSheet();
+        if (isTuneSurfaceOpen() || creatorFeedId) renderSheet();
       }
     });
   } else {
@@ -4135,25 +4295,24 @@ function formatSyncSummary() {
 function patchSyncStatusBox() {
   patchTopSyncPill();
   patchStreamHealthCard();
-  const box = document.getElementById('sync-status-box');
-  if (!box) return;
-  const dot = box.querySelector('.status-dot');
-  const textEl = box.querySelector('[data-sync-text]');
-  const btn = box.querySelector('[data-action="refresh-feeds"]');
   const syncing = refreshInProgress || isStatusSyncing(syncStatus);
   const offline = Boolean(syncStatus?.offline || syncStatus?.status === 'offline' || isOffline);
-
-  if (dot) {
-    dot.classList.toggle('is-syncing', syncing);
-    dot.classList.toggle('is-offline', !syncing && offline);
-  }
-  if (textEl) {
-    textEl.textContent = formatSyncSummary();
-  }
-  if (btn) {
-    btn.disabled = syncing;
-    btn.textContent = syncing ? 'Syncing…' : 'Refresh feeds now';
-  }
+  document.querySelectorAll('[data-sync-status-box]').forEach((box) => {
+    const dot = box.querySelector('.status-dot');
+    const textEl = box.querySelector('[data-sync-text]');
+    const btn = box.querySelector('[data-action="refresh-feeds"]');
+    if (dot) {
+      dot.classList.toggle('is-syncing', syncing);
+      dot.classList.toggle('is-offline', !syncing && offline);
+    }
+    if (textEl) {
+      textEl.textContent = formatSyncSummary();
+    }
+    if (btn) {
+      btn.disabled = syncing;
+      btn.textContent = syncing ? 'Syncing…' : 'Refresh feeds now';
+    }
+  });
 }
 
 async function pollStatusLoop() {
@@ -4206,7 +4365,7 @@ async function pollStatusLoop() {
         restoreSlide: slideIndex
       });
       showToast(elapsedSec ? `Feeds refreshed (${elapsedSec}s)` : 'Feeds refreshed');
-      if (tuneDrawerOpen) renderSheet();
+      if (isTuneSurfaceOpen()) renderSheet();
     }
   } catch {
     if (token !== statusPollToken) return;
@@ -4242,6 +4401,14 @@ async function startManualRefresh() {
     patchSyncStatusBox();
     showToast('Could not reach server to refresh feeds');
   }
+}
+
+function patchHighlightShelfUi() {
+  if (profileOpen) {
+    renderSheet();
+    return;
+  }
+  if (savedShelfOpen && savedView === 'highlights') patchSavedResultsAndCount();
 }
 
 function patchSavedResultsAndCount() {
@@ -4473,7 +4640,7 @@ async function refreshLikedShelf() {
   const token = ++likedShelfToken;
   likedLoading = true;
   likedError = '';
-  if (savedShelfOpen && savedView === 'liked') renderSheet();
+  if (profileOpen || (savedShelfOpen && savedView === 'liked')) renderSheet();
   try {
     const data = await getLiked();
     if (token !== likedShelfToken) return;
@@ -4492,7 +4659,7 @@ async function refreshLikedShelf() {
   } finally {
     if (token === likedShelfToken) {
       likedLoading = false;
-      if (savedShelfOpen && savedView === 'liked') {
+      if (profileOpen || (savedShelfOpen && savedView === 'liked')) {
         renderSheet();
         if (document.activeElement === document.body) focusInsideModal(sheetMount);
       }
@@ -4505,7 +4672,7 @@ async function refreshContinueShelf() {
   const entries = continueEntriesRaw();
   const queue = entries.filter((entry) => !articleById.has(entry.articleId));
   continueLoading = queue.length > 0;
-  if (savedShelfOpen && savedView === 'continue') renderSheet();
+  if (profileOpen || (savedShelfOpen && savedView === 'continue')) renderSheet();
   if (queue.length > 0) {
     const worker = async () => {
       while (queue.length > 0 && token === continueShelfToken) {
@@ -4522,7 +4689,7 @@ async function refreshContinueShelf() {
   }
   if (token !== continueShelfToken) return;
   continueLoading = false;
-  if (savedShelfOpen && savedView === 'continue') {
+  if (profileOpen || (savedShelfOpen && savedView === 'continue')) {
     renderSheet();
     if (document.activeElement === document.body) focusInsideModal(sheetMount);
   }
@@ -4688,7 +4855,7 @@ async function refreshHighlightsShelf() {
   } finally {
     if (token === highlightsShelfToken) {
       savedHighlightsLoading = false;
-      if (savedShelfOpen && savedView === 'highlights') {
+      if (profileOpen || (savedShelfOpen && savedView === 'highlights')) {
         renderSheet();
         if (document.activeElement === document.body) focusInsideModal(sheetMount);
       }
@@ -4756,7 +4923,7 @@ async function refreshHistoryShelf() {
   const token = ++historyShelfToken;
   historyLoading = true;
   historyError = '';
-  if (savedShelfOpen && savedView === 'history') renderSheet();
+  if (profileOpen || (savedShelfOpen && savedView === 'history')) renderSheet();
   try {
     const data = await getHistory(50, 0);
     if (token !== historyShelfToken) return;
@@ -4769,7 +4936,7 @@ async function refreshHistoryShelf() {
   } finally {
     if (token === historyShelfToken) {
       historyLoading = false;
-      if (savedShelfOpen && savedView === 'history') {
+      if (profileOpen || (savedShelfOpen && savedView === 'history')) {
         renderSheet();
         if (document.activeElement === document.body) focusInsideModal(sheetMount);
       }
@@ -4787,6 +4954,13 @@ function renderSavedResultsHtml() {
 
 function openSavedPage(view = 'articles', { replaceHistory = false } = {}) {
   captureFocusForModal();
+  if (creatorFeedId) clearCreatorProfileState();
+  if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
+  if (profileOpen) closeProfileState();
+  if (publicProfileUsername) closePublicProfileState();
+  if (searchOpen) searchOpen = false;
+  if (browseOpen) browseOpen = false;
+  if (accountOpen) accountOpen = false;
   const nextView = ['articles', 'highlights', 'liked', 'continue', 'history'].includes(view)
     ? view
     : 'articles';
@@ -4820,11 +4994,20 @@ async function installRouteRestoreAfterBoot() {
   const params = new URLSearchParams(location.search);
   const articleMatch = path.match(/^\/articles\/([^/]+)$/);
   const feedMatch = !articleMatch ? path.match(/^\/feeds\/([^/]+)$/) : null;
+  const publicProfileMatch =
+    !articleMatch && !feedMatch ? path.match(/^\/u\/([^/]+)$/) : null;
+  const settingsRoute = !articleMatch && !feedMatch && !publicProfileMatch && path === '/settings';
+  const profileRoute = !articleMatch && !feedMatch && !publicProfileMatch && path === '/profile';
   const savedRoute =
     !articleMatch &&
     !feedMatch &&
+    !publicProfileMatch &&
+    !settingsRoute &&
+    !profileRoute &&
     ['/saved', '/saved/highlights', '/saved/liked', '/saved/continue', '/saved/history'].includes(path);
-  if (!articleMatch && !feedMatch && !savedRoute) return;
+  if (!articleMatch && !feedMatch && !savedRoute && !settingsRoute && !profileRoute && !publicProfileMatch) {
+    return;
+  }
 
   // Turn the deep-linked entry into the base stream entry, then push the target
   // layer so closing/back returns to the stream instead of leaving the app.
@@ -4865,6 +5048,23 @@ async function installRouteRestoreAfterBoot() {
     }
     return;
   }
+  if (settingsRoute) {
+    openSettingsPage('reading');
+    return;
+  }
+  if (profileRoute) {
+    openProfilePage();
+    return;
+  }
+  if (publicProfileMatch) {
+    const username = safeDecodeRouteSegment(publicProfileMatch[1]);
+    if (username) {
+      openPublicProfile(username);
+      return;
+    }
+    showToast('Reader not found');
+    return;
+  }
   openSavedPage(savedViewFromPath(path));
 }
 
@@ -4872,7 +5072,7 @@ async function refreshSavedShelf() {
   const token = ++savedShelfToken;
   savedLoading = true;
   savedError = '';
-  if (savedShelfOpen) renderSheet();
+  if (profileOpen || savedShelfOpen) renderSheet();
   try {
     const data = await getSaved(savedFilter);
     if (token !== savedShelfToken) return;
@@ -4912,7 +5112,7 @@ async function refreshSavedShelf() {
   } finally {
     if (token === savedShelfToken) {
       savedLoading = false;
-      if (savedShelfOpen) {
+      if (profileOpen || savedShelfOpen) {
         renderSheet();
         if (document.activeElement === document.body) focusInsideModal(sheetMount);
       }
@@ -4940,6 +5140,13 @@ function cacheAuthUser(user) {
   } catch {}
 }
 
+function applyAuthenticatedUser(user) {
+  if (!user || typeof user !== 'object') return;
+  authState.user = { ...(authState.user || {}), ...user };
+  cacheAuthUser(authState.user);
+  writeLastUserId(authState.user.id);
+}
+
 function renderAuthScreen(mode = 'login') {
   authView = mode === 'setup' ? 'setup' : 'login';
   const isSetup = authView === 'setup';
@@ -4951,6 +5158,9 @@ function renderAuthScreen(mode = 'login') {
   searchOpen = false;
   browseOpen = false;
   accountOpen = false;
+  settingsOpen = false;
+  closeProfileState();
+  closePublicProfileState();
   readerMount.innerHTML = '';
   sheetMount.innerHTML = '';
   streamMount.hidden = true;
@@ -5180,17 +5390,32 @@ function renderOnboarding() {
   const topicCount = state.selectedTopics.length;
   const importedCount = state.importedFeeds.length;
   const canStart = topicCount >= 3 || importedCount > 0;
+  const pickedLabels = topics
+    .filter((topic) => state.selectedTopics.includes(topic.id))
+    .map((topic) => topic.label);
 
   onboardingMount.innerHTML = `
     <main id="main-content" class="onboarding-shell">
-      <section class="onboarding-card" aria-labelledby="onboarding-title">
-        <div class="brand-wordmark">Riffle</div>
+      <section class="onboarding-card onboarding-taste-card" aria-labelledby="onboarding-title">
+        <div class="onboarding-topline">
+          <div class="brand-wordmark">Riffle</div>
+          <span class="onboarding-step">First-run · Taste picks</span>
+        </div>
         <div>
           <h1 id="onboarding-title" class="onboarding-title">What are you curious about right now?</h1>
-          <p class="onboarding-sub">Pick 3 or more topics to shape your stream.</p>
+          <p class="onboarding-sub">Pick 3 or more topics to shape your stream. You can change them any time in Settings.</p>
         </div>
 
-        <div class="topic-grid" role="group" aria-label="Interest topics">
+        <div class="onboarding-picks" aria-live="polite">
+          <span class="onboarding-picks-label">${topicCount > 0 ? `${topicCount} picked` : 'No topics picked yet'}</span>
+          <span class="onboarding-picks-list">${
+            pickedLabels.length > 0
+              ? pickedLabels.map((label) => esc(label)).join(' · ')
+              : 'Choose from the grid below.'
+          }</span>
+        </div>
+
+        <div class="topic-grid onboarding-topic-grid" role="group" aria-label="Interest topics">
           ${topics
             .map((t) => {
               const active = state.selectedTopics.includes(t.id);
@@ -5212,16 +5437,19 @@ function renderOnboarding() {
 
         <div class="onboarding-footer">
           <div class="onboarding-opml-row">
-            <span>${importedCount > 0 ? `${importedCount} OPML feeds ready` : 'Already have RSS feeds?'}</span>
-            <button type="button" class="btn-link" data-action="import-opml">Import OPML file</button>
+            <span>${importedCount > 0 ? `${importedCount} OPML ${importedCount === 1 ? 'feed' : 'feeds'} ready` : 'Already have RSS feeds?'}</span>
+            <button type="button" class="btn-link" data-action="import-opml">Import OPML</button>
           </div>
           <button
             type="button"
-            class="btn-primary"
+            class="btn-primary onboarding-start-btn"
             data-action="finish-onboarding"
             ${canStart ? '' : 'disabled'}
           >
             ${canStart ? `Start Reading (${importedCount > 0 && topicCount < 3 ? `${importedCount} feeds` : topicCount}) →` : `Pick ${3 - topicCount} more to start`}
+          </button>
+          <button type="button" class="btn-link onboarding-skip-btn" data-action="finish-onboarding" data-skip="true">
+            Skip for now
           </button>
         </div>
       </section>
@@ -5457,13 +5685,15 @@ function renderHeroSlide(card, blog) {
   metaLabels.push(`${mins} min read`);
   if (card.publishedAt) metaLabels.push(formatAge(card.publishedAt));
   if (card.isEvergreen) metaLabels.push('Evergreen');
-  const metaHtml = metaLabels.length
-    ? `
+  const showCardMeta = state.readerPrefs?.showCardMeta !== false;
+  const metaHtml =
+    showCardMeta && metaLabels.length
+      ? `
         <div class="hero-meta-chips">
           ${metaLabels.map((label) => `<span class="hero-meta-chip">${esc(label)}</span>`).join('')}
         </div>
       `
-    : '';
+      : '';
 
   return `
     <div class="hero-layout is-f-card is-archetype-${archetype}" data-archetype="${archetype}">
@@ -6006,24 +6236,24 @@ function renderTopChromeHtml(scopedBlog) {
 
 function renderStreamTopicsRowHtml(scopedBlog) {
   if (scopedBlog || !state.onboardingComplete || isStarterFollowVisible()) return '';
-  const selected = (topics || []).filter((topic) => state.selectedTopics.includes(topic.id));
-  if (selected.length === 0) return '';
+  if (!Array.isArray(topics) || topics.length === 0) return '';
   return `
     <nav class="stream-topics-row" aria-label="Your topics" data-no-drag="true">
-      ${selected
-        .map(
-          (topic) => `
+      ${topics
+        .map((topic) => {
+          const active = state.selectedTopics.includes(topic.id);
+          return `
         <button
           type="button"
           class="topic-chip stream-topic-chip"
           data-action="toggle-topic"
           data-topic-id="${esc(topic.id)}"
-          aria-pressed="true"
+          aria-pressed="${active ? 'true' : 'false'}"
         >
           ${icon(topic.id, { size: 14 })}
           <span>${esc(topic.label)}</span>
-        </button>`
-        )
+        </button>`;
+        })
         .join('')}
     </nav>
   `;
@@ -6190,7 +6420,7 @@ function renderStreamHealthHtml() {
         <span class="status-dot ${dotClass}" data-health-dot></span>
         <span class="stream-health-title" data-health-title>${esc(health.title)}</span>
       </div>
-      <p class="stream-health-status" role="status" aria-live="polite" data-health-status>${esc(health.status)}</p>
+      <p class="stream-health-status" data-health-status>${esc(health.status)}</p>
       <div
         class="stream-health-progress ${health.total > 0 ? '' : 'is-indeterminate'}"
         data-health-progress
@@ -6291,7 +6521,7 @@ function renderMobileGestureCueHtml() {
   return `
     <div class="mobile-gesture-row" aria-hidden="true">
       <span class="gesture-cue"><span class="gesture-symbol gesture-arrow">↑</span> Next post</span>
-      <span class="gesture-cue"><span class="gesture-symbol">→</span> Read post</span>
+      <span class="gesture-cue"><span class="gesture-symbol">→</span> Tap to read</span>
       <span class="gesture-cue"><span class="gesture-symbol">♥</span> Like</span>
     </div>
   `;
@@ -7058,7 +7288,7 @@ function restoreHighlightLocally(highlight) {
     patchReaderHighlights();
     applyReaderHighlights();
   }
-  if (savedShelfOpen && savedView === 'highlights') patchSavedResultsAndCount();
+  patchHighlightShelfUi();
 }
 
 async function restoreDeletedHighlight(highlight) {
@@ -7132,7 +7362,7 @@ function flushPendingHighlights() {
         patchReaderHighlights();
         applyReaderHighlights();
       }
-      if (savedShelfOpen && savedView === 'highlights') patchSavedResultsAndCount();
+      patchHighlightShelfUi();
       showToast(
         flushed === 1 ? 'Offline highlight synced' : `${flushed} offline highlights synced`
       );
@@ -7162,7 +7392,8 @@ function markArticleSavedLocally(articleId) {
     const art = articleById.get(articleId);
     if (art) {
       savedItemsList = [art, ...savedItemsList];
-      if (savedShelfOpen && savedView === 'articles') patchSavedResultsAndCount();
+      if (profileOpen) renderSheet();
+      else if (savedShelfOpen && savedView === 'articles') patchSavedResultsAndCount();
     }
   }
 }
@@ -8078,7 +8309,10 @@ function openBrowseSheet() {
   if (moreSheetArticleId) moreSheetArticleId = null;
   if (creatorFeedId) clearCreatorProfileState();
   if (savedShelfOpen) savedShelfOpen = false;
-  if (tuneDrawerOpen) closeTuneDrawerState();
+  if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
+  if (profileOpen) closeProfileState();
+  if (publicProfileUsername) closePublicProfileState();
+  if (accountOpen) accountOpen = false;
   if (!browseOpen) {
     pushOrReplaceUiLayer('browse');
     browseOpen = true;
@@ -8174,33 +8408,26 @@ function renderAccountSheetHtml() {
             <strong dir="auto">${esc(displayName || username || 'Signed in')}</strong>
             <div class="list-row-sub">Signed in as ${esc(username)}${displayName ? ` · ${esc(displayName)}` : ''}</div>
             <div class="account-actions">
+              <button type="button" class="btn-primary" data-action="open-profile">Your profile</button>
               <button type="button" class="btn-secondary" data-action="logout">Log out</button>
               <button type="button" class="btn-secondary" data-action="logout-all">Log out everywhere</button>
-              <a class="btn-secondary" href="/api/export" download="riffle-export.json">Export my data</a>
+              <a class="btn-secondary" href="/api/export" download="riffle-export.json">Download backup</a>
             </div>
           </section>
           ${renderPasswordChangeSectionHtml({ open: true })}
           <section class="tune-box">
             <div>
-              <strong>Reading &amp; feed settings</strong>
-              <div class="list-row-sub">Manage topics, feeds, sync, and ${user.isAdmin ? 'accounts' : 'reading preferences'} in Tune.</div>
+              <strong>Settings</strong>
+              <div class="list-row-sub">Manage profile, reading preferences, feeds, appearance and privacy in Settings.</div>
             </div>
             <button type="button" class="btn-secondary" data-action="open-account-settings">
-              Open Tune account settings
+              Open account settings
             </button>
           </section>
         </div>
       </section>
     </div>
   `;
-}
-
-function focusTuneAccountBox() {
-  const box = document.getElementById('tune-account-box');
-  if (!box) return;
-  box.scrollIntoView({ block: 'start', behavior: scrollBehavior() });
-  const firstAction = box.querySelector('button:not([disabled]), a[href], summary');
-  if (firstAction instanceof HTMLElement) firstAction.focus({ preventScroll: true });
 }
 
 function openAccountSheet({ replaceHistory = false } = {}) {
@@ -8218,7 +8445,9 @@ function openAccountSheet({ replaceHistory = false } = {}) {
   if (savedShelfOpen) savedShelfOpen = false;
   if (creatorFeedId) clearCreatorProfileState();
   if (browseOpen) browseOpen = false;
-  if (tuneDrawerOpen) closeTuneDrawerState();
+  if (profileOpen) closeProfileState();
+  if (publicProfileUsername) closePublicProfileState();
+  if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
   pushOrReplaceUiLayer('account', null, { replace: replaceHistory });
   accountOpen = true;
   renderSheet();
@@ -8226,11 +8455,1790 @@ function openAccountSheet({ replaceHistory = false } = {}) {
   focusInsideModal(sheetMount);
 }
 
+const SETTINGS_SECTIONS = [
+  ['account', 'Account'],
+  ['reading', 'Reading & Stream'],
+  ['feeds', 'Feeds & Blogs'],
+  ['appearance', 'Appearance'],
+  ['data', 'Data & Privacy'],
+  ['about', 'About']
+];
+
+const PROFILE_TABS = [
+  ['articles', 'Articles'],
+  ['highlights', 'Highlights'],
+  ['liked', 'Liked'],
+  ['continue', 'Continue & History']
+];
+
+function displayNameForUser(user) {
+  const username = String(user?.username || '');
+  const displayName = String(user?.displayName || '').trim();
+  return displayName || username || 'Reader';
+}
+
+function monogramForUser(user) {
+  const name = displayNameForUser(user).trim();
+  return (name[0] || '?').toUpperCase();
+}
+
+function topicLabelById(id) {
+  const found = (topics || []).find((topic) => topic.id === id);
+  if (found) return found.label;
+  return String(id || '')
+    .split(/[-_]/)
+    .filter(Boolean)
+    .map((part) => part[0].toUpperCase() + part.slice(1))
+    .join(' ');
+}
+
+function formatJoinedDateLabel(iso) {
+  const ts = Date.parse(iso || '');
+  if (!Number.isFinite(ts)) return '';
+  try {
+    return new Intl.DateTimeFormat(undefined, { month: 'long', year: 'numeric' }).format(new Date(ts));
+  } catch {
+    return new Date(ts).toISOString().slice(0, 7);
+  }
+}
+
+function renderSyncPillHtml({ className = '' } = {}) {
+  const syncing = refreshInProgress || isStatusSyncing(syncStatus);
+  const offline = Boolean(syncStatus?.offline || syncStatus?.status === 'offline' || isOffline);
+  return `<div class="top-sync-pill${className ? ` ${className}` : ''}" role="status" aria-live="polite">
+    <span class="status-dot ${syncing ? 'is-syncing' : offline ? 'is-offline' : ''}"></span>
+    <span data-top-sync-text>${esc(formatTopSyncText())}</span>
+  </div>`;
+}
+
+function renderSyncStatusCardHtml({ live = false } = {}) {
+  const syncing = refreshInProgress || isStatusSyncing(syncStatus);
+  const offline = Boolean(syncStatus?.offline || syncStatus?.status === 'offline' || isOffline);
+  const cachedPosts = Array.isArray(deck) ? deck.length : 0;
+  return `<section class="settings-card sync-card" data-sync-status-box aria-label="Sync and offline status">
+    <div class="sync-status-row">
+      <strong>Sync &amp; Offline</strong>
+      <span class="status-dot ${syncing ? 'is-syncing' : offline ? 'is-offline' : ''}"></span>
+    </div>
+    <p class="sync-card-status" ${live ? 'role="status" aria-live="polite"' : ''}>
+      <span data-sync-text>${esc(formatSyncSummary())}</span>
+    </p>
+    <p class="list-row-sub">${esc(healthCachedCountLabel(cachedPosts))}${
+      offline ? ' · Cached reading stays available.' : ' · Posts stay readable offline once cached.'
+    }</p>
+    <button type="button" class="btn-secondary settings-sync-refresh" data-action="refresh-feeds" ${
+      syncing ? 'disabled' : ''
+    }>${syncing ? 'Syncing…' : 'Refresh feeds now'}</button>
+  </section>`;
+}
+
+function renderToggleRowHtml(id, label, description, checked) {
+  return `<label class="settings-toggle-row" for="${esc(id)}">
+    <input type="checkbox" id="${esc(id)}" ${checked ? 'checked' : ''} />
+    <span class="settings-toggle-text">
+      <strong>${esc(label)}</strong>
+      <small>${esc(description)}</small>
+    </span>
+  </label>`;
+}
+
+function renderProfilePreviewHtml(data = {}) {
+  const username = String(data.username || authState.user?.username || '');
+  const displayName = String(data.displayName || username || 'Reader').trim() || 'Reader';
+  const website = safeHttpUrl(data.website);
+  const bio = String(data.bio || '').trim();
+  return `<div class="profile-preview-card">
+    <span class="profile-avatar profile-avatar-sm" aria-hidden="true">${esc((displayName[0] || '?').toUpperCase())}</span>
+    <div class="profile-preview-text">
+      <span class="profile-preview-kicker">Live preview</span>
+      <strong class="profile-preview-name" dir="auto">${esc(displayName)}</strong>
+      <span class="profile-preview-handle">@${esc(username)}</span>
+      ${
+        bio
+          ? `<p class="profile-preview-bio" dir="auto">${esc(bio)}</p>`
+          : `<p class="profile-preview-bio is-muted">No bio yet.</p>`
+      }
+      ${data.website && website ? `<span class="profile-preview-link">${esc(data.website)}</span>` : ''}
+      <span class="profile-preview-visibility">${
+        data.publicProfile
+          ? `Public · /u/${esc(username)}`
+          : 'Private · only you can see this profile'
+      }</span>
+      ${
+        data.publicProfile
+          ? `<span class="profile-preview-visibility">Shared shelf: ${
+              data.showSaved ? 'On' : 'Off'
+            } · Highlights: ${data.showHighlights ? 'On' : 'Off'}</span>`
+          : ''
+      }
+    </div>
+  </div>`;
+}
+
+function renderProfileFormHtml({ surface = 'settings' } = {}) {
+  const user = authState.user || {};
+  return `<form class="profile-form" data-account-form="profile" data-profile-surface="${esc(surface)}" novalidate>
+    <div class="profile-edit-grid">
+      <div class="profile-form-fields">
+        <div class="profile-form-grid">
+          <label class="auth-field">
+            <span>Display name</span>
+            <input
+              id="profile-display-name"
+              type="text"
+              maxlength="80"
+              autocomplete="name"
+              value="${esc(user.displayName || '')}"
+            />
+          </label>
+          <label class="auth-field">
+            <span>Website</span>
+            <input
+              id="profile-website"
+              type="url"
+              inputmode="url"
+              maxlength="300"
+              autocomplete="url"
+              placeholder="https://example.org"
+              value="${esc(user.website || '')}"
+            />
+          </label>
+        </div>
+        <label class="auth-field">
+          <span>Bio</span>
+          <textarea id="profile-bio" rows="3" maxlength="500" placeholder="A sentence or two about what you read and write.">${esc(user.bio || '')}</textarea>
+        </label>
+        <div class="settings-toggle-list">
+          ${renderToggleRowHtml(
+            'profile-public',
+            'Public profile',
+            'Opt in to a shareable page at /u/username. Private by default.',
+            Boolean(user.publicProfile)
+          )}
+          ${renderToggleRowHtml(
+            'profile-show-saved',
+            'Show saved shelf',
+            'When public, let other readers see the articles you save.',
+            user.showSaved !== false
+          )}
+          ${renderToggleRowHtml(
+            'profile-show-highlights',
+            'Show highlights & notes',
+            'When public, include your highlighted passages and notes.',
+            user.showHighlights !== false
+          )}
+        </div>
+      </div>
+      <div class="profile-form-preview" id="profile-edit-preview" aria-live="polite">
+        ${renderProfilePreviewHtml(user)}
+      </div>
+    </div>
+    <p id="profile-form-status" class="list-row-sub" role="status"></p>
+    <div class="profile-form-actions">
+      <button type="submit" class="btn-primary">Save profile</button>
+      ${
+        surface === 'profile'
+          ? `<button type="button" class="btn-secondary" data-action="cancel-profile-edit">Cancel</button>`
+          : ''
+      }
+    </div>
+  </form>`;
+}
+
+function profileFormPreviewValues() {
+  const form = sheetMount.querySelector('form[data-account-form="profile"]');
+  if (!form) return null;
+  const user = authState.user || {};
+  const val = (id) => {
+    const el = form.querySelector(`#${id}`);
+    return el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement ? el.value : '';
+  };
+  const checked = (id) => {
+    const el = form.querySelector(`#${id}`);
+    return el instanceof HTMLInputElement ? el.checked : false;
+  };
+  return {
+    username: user.username || '',
+    displayName: val('profile-display-name').trim() || user.username || 'Reader',
+    bio: val('profile-bio').trim(),
+    website: val('profile-website').trim(),
+    publicProfile: checked('profile-public'),
+    showSaved: checked('profile-show-saved'),
+    showHighlights: checked('profile-show-highlights')
+  };
+}
+
+function updateProfileEditPreview() {
+  const preview = document.getElementById('profile-edit-preview');
+  if (!preview) return;
+  const values = profileFormPreviewValues();
+  if (values) preview.innerHTML = renderProfilePreviewHtml(values);
+}
+
+async function handleProfileSave(form, submit) {
+  if (!(form instanceof HTMLFormElement) || (submit instanceof HTMLButtonElement && submit.disabled)) return;
+  const field = (id) => form.querySelector(`#${id}`);
+  const displayNameInput = field('profile-display-name');
+  const bioInput = field('profile-bio');
+  const websiteInput = field('profile-website');
+  const publicInput = field('profile-public');
+  const savedInput = field('profile-show-saved');
+  const highlightsInput = field('profile-show-highlights');
+  const statusEl = field('profile-form-status');
+  const setStatus = (message, kind = 'status') => {
+    if (!statusEl) return;
+    statusEl.textContent = message;
+    statusEl.setAttribute('role', kind === 'alert' ? 'alert' : 'status');
+  };
+  const displayName = displayNameInput instanceof HTMLInputElement ? displayNameInput.value.trim() : '';
+  const bio = bioInput instanceof HTMLTextAreaElement ? bioInput.value.trim() : '';
+  const website = websiteInput instanceof HTMLInputElement ? websiteInput.value.trim() : '';
+  if (displayName.length > 80) {
+    setStatus('Display name must be 80 characters or fewer.', 'alert');
+    if (displayNameInput instanceof HTMLInputElement) displayNameInput.focus();
+    return;
+  }
+  if (bio.length > 500) {
+    setStatus('Bio must be 500 characters or fewer.', 'alert');
+    if (bioInput instanceof HTMLTextAreaElement) bioInput.focus();
+    return;
+  }
+  if (website.length > 300) {
+    setStatus('Website must be 300 characters or fewer.', 'alert');
+    if (websiteInput instanceof HTMLInputElement) websiteInput.focus();
+    return;
+  }
+  if (website) {
+    let valid = false;
+    try {
+      const parsed = new URL(website);
+      valid = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+    } catch {
+      valid = false;
+    }
+    if (!valid) {
+      setStatus('Website must start with http:// or https://.', 'alert');
+      if (websiteInput instanceof HTMLInputElement) websiteInput.focus();
+      return;
+    }
+  }
+  const payload = {
+    displayName,
+    bio,
+    website,
+    publicProfile: publicInput instanceof HTMLInputElement ? publicInput.checked : false,
+    showSaved: savedInput instanceof HTMLInputElement ? savedInput.checked : true,
+    showHighlights: highlightsInput instanceof HTMLInputElement ? highlightsInput.checked : true
+  };
+  if (submit instanceof HTMLButtonElement) submit.disabled = true;
+  setStatus('Saving profile…');
+  try {
+    const res = await updateProfile(payload);
+    if (res?.user) applyAuthenticatedUser(res.user);
+    profileEditing = false;
+    renderSheet();
+    renderStream();
+    showToast('Profile updated');
+  } catch (err) {
+    if (submit instanceof HTMLButtonElement) submit.disabled = false;
+    setStatus(err?.payload?.error || errorMessageForAction(err, 'Could not update profile. Try again.'), 'alert');
+  }
+}
+
+function openSettingsPage(section = 'reading', { replaceHistory = false } = {}) {
+  if (!isAuthenticatedStreamActive()) return;
+  const nextSection = SETTINGS_SECTIONS.some(([id]) => id === section) ? section : 'reading';
+  if (settingsOpen) {
+    settingsSection = nextSection;
+    renderSheet();
+    return;
+  }
+  captureFocusForModal();
+  if (readerState) closeReaderState();
+  if (savedShelfOpen) savedShelfOpen = false;
+  if (accountOpen) accountOpen = false;
+  if (browseOpen) browseOpen = false;
+  if (searchOpen) searchOpen = false;
+  if (creatorFeedId) clearCreatorProfileState();
+  if (profileOpen) closeProfileState();
+  if (publicProfileUsername) closePublicProfileState();
+  if (tuneDrawerOpen) closeTuneDrawerState();
+  resetTuneSupportState();
+  pushOrReplaceUiLayer('settings', '/settings', { replace: replaceHistory });
+  settingsOpen = true;
+  settingsSection = nextSection;
+  renderSheet();
+  syncBackgroundInert();
+  focusInsideModal(sheetMount);
+  loadTuneSupportData();
+}
+
+function renderSettingsTopbarHtml() {
+  return `<header class="settings-topbar">
+    <div class="settings-topbar-left">
+      <span class="top-brand">
+        <span class="brand-orb" aria-hidden="true"></span>
+        <span class="brand-name">Riffle</span>
+      </span>
+      <button type="button" class="chrome-pill settings-back-btn" data-action="close-settings">
+        ${icon('back', { size: 15 })}
+        <span>Back to stream</span>
+      </button>
+    </div>
+    <h1 id="settings-page-title" class="settings-title">Settings</h1>
+    <div class="settings-topbar-right">
+      ${renderSyncPillHtml({ className: 'settings-sync-pill' })}
+      <button
+        type="button"
+        class="account-monogram settings-account-btn"
+        data-action="set-settings-section"
+        data-section="account"
+        aria-label="Account settings"
+      >${esc(accountMonogramLetter())}</button>
+    </div>
+  </header>`;
+}
+
+function renderSettingsNavHtml() {
+  return `<nav class="settings-nav" aria-label="Settings sections">
+    ${SETTINGS_SECTIONS.map(
+      ([id, label]) => `<button
+        type="button"
+        class="settings-nav-btn"
+        data-action="set-settings-section"
+        data-section="${id}"
+        ${settingsSection === id ? 'aria-current="page"' : ''}
+      >${esc(label)}</button>`
+    ).join('')}
+  </nav>`;
+}
+
+function renderSettingsSectionHeadHtml(kicker, titleId, title, copy) {
+  return `<header class="settings-section-head">
+    <span class="settings-kicker">${esc(kicker)}</span>
+    <h2 id="${esc(titleId)}" class="settings-section-title">${esc(title)}</h2>
+    <p class="settings-section-copy">${esc(copy)}</p>
+  </header>`;
+}
+
+function renderQuickKeysCardHtml() {
+  const rows = [
+    ['B / F', 'Like'],
+    ['S', 'Save'],
+    ['T', 'Tune / Settings'],
+    ['J / K', 'Next / previous post'],
+    ['H / L', 'Previous / next page'],
+    ['D', 'Toggle theme'],
+    ['Esc', 'Close overlay']
+  ];
+  return `<section class="settings-card settings-quick-keys" aria-label="Keyboard shortcuts">
+    <strong>Quick keys</strong>
+    <dl class="settings-key-list">
+      ${rows
+        .map(
+          ([keys, label]) => `<div class="settings-key-row">
+            <dt><kbd>${esc(keys)}</kbd></dt>
+            <dd>${esc(label)}</dd>
+          </div>`
+        )
+        .join('')}
+    </dl>
+  </section>`;
+}
+
+function renderAccountPreviewCardHtml() {
+  const user = authState.user || {};
+  const username = String(user.username || '');
+  const name = displayNameForUser(user);
+  const joined = formatJoinedDateLabel(user.createdAt);
+  return `<section class="settings-card settings-account-preview" aria-label="Account preview">
+    <strong>Account</strong>
+    <div class="account-preview-row">
+      <span class="account-monogram account-monogram-lg" aria-hidden="true">${esc(monogramForUser(user))}</span>
+      <div class="account-preview-text">
+        <span class="account-preview-name" dir="auto">${esc(name)}</span>
+        <span class="list-row-sub">@${esc(username)}${joined ? ` · Joined ${esc(joined)}` : ''}</span>
+      </div>
+    </div>
+    <p class="list-row-sub">${
+      user.publicProfile
+        ? `Public profile at /u/${esc(username)}`
+        : 'Private profile · only you can see this page.'
+    }</p>
+    <div class="settings-inline-actions">
+      <button type="button" class="btn-secondary" data-action="open-profile">Open profile</button>
+      ${
+        user.publicProfile
+          ? `<button type="button" class="btn-secondary" data-action="view-public-profile">View public profile</button>`
+          : ''
+      }
+    </div>
+  </section>`;
+}
+
+function renderSessionSecurityCardHtml() {
+  return `<section class="settings-card settings-session-card" aria-label="Session and security">
+    <strong>Session &amp; security</strong>
+    <p class="list-row-sub">You are signed in on this device. Log out everywhere if you used a shared device.</p>
+    ${renderPasswordChangeSectionHtml({ open: false })}
+    <div class="account-actions">
+      <button type="button" class="btn-secondary" data-action="logout">Log out</button>
+      <button type="button" class="btn-secondary" data-action="logout-all">Log out everywhere</button>
+    </div>
+  </section>`;
+}
+
+function renderSettingsAsideHtml(section) {
+  if (section === 'account') {
+    return `${renderAccountPreviewCardHtml()}${renderSessionSecurityCardHtml()}`;
+  }
+  if (section === 'reading' || section === 'feeds' || section === 'about') {
+    return `${renderSyncStatusCardHtml()}${renderQuickKeysCardHtml()}`;
+  }
+  return `${renderAccountPreviewCardHtml()}${renderQuickKeysCardHtml()}`;
+}
+
+function renderAddFeedFormHtml() {
+  return `<div class="tune-add-feed">
+    <label class="auth-field">
+      <span>Add feed by URL</span>
+      <input
+        id="add-feed-url"
+        type="url"
+        inputmode="url"
+        placeholder="https://example.org/feed.xml"
+        autocomplete="off"
+      />
+    </label>
+    <label class="auth-field">
+      <span>Title (optional)</span>
+      <input id="add-feed-title" type="text" maxlength="120" autocomplete="off" />
+    </label>
+    <details class="tune-add-topics">
+      <summary>Topics (optional)</summary>
+      <div class="topic-grid tune-topic-checks">
+        ${topics
+          .map(
+            (t) => `<label class="tune-topic-check">
+              <input type="checkbox" name="add-feed-topic" value="${esc(t.id)}" />
+              <span>${esc(t.label)}</span>
+            </label>`
+          )
+          .join('')}
+      </div>
+    </details>
+    <div class="tune-add-feed-actions">
+      <button type="button" class="btn-primary" data-action="add-feed">Add feed</button>
+      <button type="button" class="btn-secondary" data-action="discover-feed">Find feed</button>
+    </div>
+    <p id="add-feed-error" class="tune-feed-error" role="alert" hidden></p>
+    <p id="add-feed-status" class="list-row-sub" role="status"></p>
+    <div id="discover-candidates">${renderDiscoverCandidatesHtml()}</div>
+  </div>`;
+}
+
+function renderSettingsReadingSectionHtml() {
+  const explorationPct = Math.round((state.dials.explorationRatio ?? 0.25) * 100);
+  const selectedCount = state.selectedTopics.length;
+  const showCardMeta = state.readerPrefs.showCardMeta !== false;
+  const reduceMotion = Boolean(state.readerPrefs.reduceMotion);
+  const largeText = state.readerPrefs.fontSize === 'lg';
+  return `<section class="settings-section" aria-labelledby="settings-reading-title">
+    ${renderSettingsSectionHeadHtml(
+      'Reading & Stream',
+      'settings-reading-title',
+      'Shape your stream',
+      'Tune how familiar or surprising the stream feels, how reading text looks, and which topics stay active.'
+    )}
+    <div class="settings-card">
+      <div class="sync-status-row">
+        <strong>Familiar ↔ Surprise me</strong>
+        <output id="exploration-value" for="exploration-slider">${explorationPct}% exploration</output>
+      </div>
+      <input
+        id="exploration-slider"
+        class="range-input"
+        type="range"
+        min="10"
+        max="50"
+        step="5"
+        value="${explorationPct}"
+        aria-label="Exploration ratio"
+        aria-valuetext="${explorationPct}% exploration"
+      />
+      <p class="list-row-sub">Familiar keeps close to your topics and follows; Surprise me explores more broadly.</p>
+    </div>
+    <div class="settings-card">
+      <strong>Article length</strong>
+      <div class="segmented-row" role="group" aria-label="Reading length preference">
+        ${[
+          ['quick', 'Quick Bites'],
+          ['balanced', 'Balanced'],
+          ['deep', 'Deep Dives']
+        ]
+          .map(
+            ([val, label]) => `<button
+              type="button"
+              class="seg-btn"
+              data-action="set-length-pref"
+              data-value="${val}"
+              aria-pressed="${state.dials.lengthPreference === val ? 'true' : 'false'}"
+            >${label}</button>`
+          )
+          .join('')}
+      </div>
+    </div>
+    <div class="settings-card">
+      <strong>Reading text</strong>
+      <span class="settings-field-label">Reader font</span>
+      <div class="segmented-row" role="group" aria-label="Reader font">
+        ${['serif', 'sans', 'mono']
+          .map(
+            (font) => `<button
+              type="button"
+              class="seg-btn"
+              data-action="set-reader-font"
+              data-value="${font}"
+              aria-pressed="${state.readerPrefs.fontFamily === font ? 'true' : 'false'}"
+            >${font[0].toUpperCase() + font.slice(1)}</button>`
+          )
+          .join('')}
+      </div>
+      <button
+        type="button"
+        class="settings-switch"
+        data-action="toggle-large-reader-text"
+        role="switch"
+        aria-checked="${largeText ? 'true' : 'false'}"
+      >
+        <span class="settings-switch-dot" aria-hidden="true"></span>
+        <span>Larger reading text</span>
+      </button>
+      <div class="settings-reader-preview" aria-hidden="true">The quiet web reads best at your own pace.</div>
+    </div>
+    <div class="settings-card">
+      <strong>Cards &amp; motion</strong>
+      <button
+        type="button"
+        class="settings-switch"
+        data-action="toggle-show-card-meta"
+        role="switch"
+        aria-checked="${showCardMeta ? 'true' : 'false'}"
+      >
+        <span class="settings-switch-dot" aria-hidden="true"></span>
+        <span>Show card details</span>
+      </button>
+      <p class="list-row-sub">Author, read time and date chips on hero cards.</p>
+      <button
+        type="button"
+        class="settings-switch"
+        data-action="toggle-reduce-motion"
+        role="switch"
+        aria-checked="${reduceMotion ? 'true' : 'false'}"
+      >
+        <span class="settings-switch-dot" aria-hidden="true"></span>
+        <span>Reduce motion</span>
+      </button>
+      <p class="list-row-sub">Uses calm transitions and instant scrolling. Your device setting is always respected.</p>
+    </div>
+    <div id="tune-topics-box" class="settings-card">
+      <div class="sync-status-row">
+        <strong>Active topics</strong>
+        <span class="browse-count">${selectedCount} active</span>
+      </div>
+      <div class="topic-grid" role="group" aria-label="Active topics">
+        ${topics
+          .map((t) => {
+            const active = state.selectedTopics.includes(t.id);
+            return `<button
+              type="button"
+              class="topic-chip"
+              data-action="toggle-topic"
+              data-topic-id="${esc(t.id)}"
+              aria-pressed="${active ? 'true' : 'false'}"
+            >
+              ${icon(t.id, { size: 15 })}
+              <span>${esc(t.label)}</span>
+            </button>`;
+          })
+          .join('')}
+      </div>
+      <p class="list-row-sub">Keep at least one topic active.</p>
+    </div>
+  </section>`;
+}
+
+function renderSettingsFeedsSectionHtml() {
+  const followed = state.followedFeedIds
+    .map((id) => blogById.get(id) || { id, title: id })
+    .filter(Boolean);
+  const muted = state.mutedFeedIds
+    .map((id) => blogById.get(id) || { id, title: id })
+    .filter(Boolean);
+  return `<section class="settings-section" aria-labelledby="settings-feeds-title">
+    ${renderSettingsSectionHeadHtml(
+      'Feeds & Blogs',
+      'settings-feeds-title',
+      'Feeds & blogs',
+      'Add or import feeds, check feed health, and manage the blogs you follow or mute.'
+    )}
+    <div class="settings-card">
+      <strong>Add a feed</strong>
+      <p class="list-row-sub">Add an RSS, Atom or JSON feed by URL, or find the feed for a site.</p>
+      ${renderAddFeedFormHtml()}
+    </div>
+    <div class="settings-card">
+      <div class="tune-imported-head">
+        <span>Imported feeds</span>
+        <span>${tuneFeeds.length > 0 ? `${tuneFeeds.length} ${tuneFeeds.length === 1 ? 'feed' : 'feeds'}` : ''}</span>
+      </div>
+      <div class="tune-imported-list">${renderTuneFeedsHtml()}</div>
+      <div class="tune-ops-actions">
+        <button type="button" class="btn-secondary" data-action="import-opml">Import OPML</button>
+        <a class="btn-secondary" href="${esc(exportOpmlUrl())}" download="riffle-feeds.opml">Export OPML</a>
+      </div>
+      <p class="list-row-sub">${
+        state.followedFeedIds.length === 0 && tuneFeeds.length === 0
+          ? 'Follow or import feeds to include them in OPML export.'
+          : 'OPML export includes followed and imported feeds.'
+      }</p>
+    </div>
+    <div class="settings-card">
+      <strong>Followed &amp; muted blogs</strong>
+      ${
+        followed.length > 0 || muted.length > 0
+          ? `<div class="settings-chip-wrap">
+              ${followed
+                .map(
+                  (b) => `<button type="button" class="chrome-pill" data-action="follow-blog" data-blog-id="${esc(b.id)}">
+                    ${icon('following', { size: 14 })}
+                    <span>${esc(b.title)} (Unfollow)</span>
+                  </button>`
+                )
+                .join('')}
+              ${muted
+                .map(
+                  (b) => `<button type="button" class="chrome-pill" data-action="mute-blog" data-blog-id="${esc(b.id)}">
+                    ${icon('mute', { size: 14 })}
+                    <span>${esc(b.title)} (Unmute)</span>
+                  </button>`
+                )
+                .join('')}
+            </div>`
+          : `<p class="list-row-sub">No followed or muted blogs yet. Follow blogs from Browse or the stream.</p>`
+      }
+      <div class="settings-inline-actions">
+        <button type="button" class="btn-secondary" data-action="open-browse">Browse blogs</button>
+      </div>
+    </div>
+    ${renderTuneHealthHtml()}
+  </section>`;
+}
+
+function renderSettingsAppearanceSectionHtml() {
+  const options = [
+    ['light', 'Archival Paper', 'Warm paper stock, deep ink, amber accent.'],
+    ['dark', 'Espresso', 'Warm espresso surfaces with soft amber light.']
+  ];
+  const swatches = {
+    light: ['#F4EEE3', '#211C16', '#A9502A'],
+    dark: ['#17130F', '#F1EAE0', '#E8956C']
+  };
+  return `<section class="settings-section" aria-labelledby="settings-appearance-title">
+    ${renderSettingsSectionHeadHtml(
+      'Appearance',
+      'settings-appearance-title',
+      'Appearance',
+      'Choose the reading atmosphere. It applies across the stream, reader and profile pages.'
+    )}
+    <div class="settings-card">
+      <strong>Theme</strong>
+      <div class="theme-option-grid" role="group" aria-label="Theme">
+        ${options
+          .map(
+            ([val, label, copy]) => `<button
+              type="button"
+              class="theme-option"
+              data-action="set-theme"
+              data-value="${val}"
+              aria-pressed="${state.theme === val ? 'true' : 'false'}"
+            >
+              <span class="theme-swatch" aria-hidden="true">
+                ${swatches[val].map((color) => `<span style="background: ${color};"></span>`).join('')}
+              </span>
+              <strong>${esc(label)}</strong>
+              <small>${esc(copy)}</small>
+            </button>`
+          )
+          .join('')}
+      </div>
+    </div>
+    <div class="settings-card settings-theme-preview">
+      <span class="settings-kicker">Preview</span>
+      <h3 class="settings-preview-headline">A calm place for the independent web.</h3>
+      <p class="settings-preview-body">Riffle keeps one post at a time in focus, with warm paper and generous reading space.</p>
+    </div>
+  </section>`;
+}
+
+function renderSettingsDataSectionHtml() {
+  const user = authState.user || {};
+  return `<section class="settings-section" aria-labelledby="settings-data-title">
+    ${renderSettingsSectionHeadHtml(
+      'Data & Privacy',
+      'settings-data-title',
+      'Data & privacy',
+      'Take your feeds and reading data with you, and control what a public profile shows.'
+    )}
+    <div class="settings-card">
+      <strong>Backup &amp; portable data</strong>
+      <p class="list-row-sub">Export your feeds as OPML or download a complete JSON backup of saved items, highlights, history and preferences.</p>
+      <div class="settings-inline-actions">
+        <button type="button" class="btn-secondary" data-action="import-opml">Import OPML</button>
+        <a class="btn-secondary" href="${esc(exportOpmlUrl())}" download="riffle-feeds.opml">Export OPML</a>
+        <a class="btn-primary" href="/api/export" download="riffle-export.json">Download backup</a>
+      </div>
+    </div>
+    <div class="settings-card">
+      <strong>Privacy &amp; sharing</strong>
+      <p class="list-row-sub">${
+        user.publicProfile
+          ? `Your profile is public at /u/${esc(user.username || '')}. Only the shelves you enable are shared.`
+          : 'Your profile is private. Nothing is shared until you opt in.'
+      }</p>
+      <ul class="settings-privacy-list">
+        <li>Profile: <strong>${user.publicProfile ? 'Public' : 'Private'}</strong></li>
+        <li>Shared shelf: <strong>${user.showSaved !== false ? 'On' : 'Off'}</strong></li>
+        <li>Highlights &amp; notes: <strong>${user.showHighlights !== false ? 'On' : 'Off'}</strong></li>
+      </ul>
+      <div class="settings-inline-actions">
+        <button type="button" class="btn-secondary" data-action="set-settings-section" data-section="account">Edit privacy settings</button>
+      </div>
+    </div>
+    ${
+      user.isAdmin
+        ? `<div class="settings-card">
+            <strong>Household accounts</strong>
+            <p class="list-row-sub">Admin controls for accounts on this Riffle instance.</p>
+            <details class="auth-admin-details">
+              <summary>Create another account</summary>
+              <form class="auth-admin-form" data-account-form="create-user" novalidate>
+                <label class="auth-field">
+                  <span>Username</span>
+                  <input id="new-user-username" type="text" autocomplete="off" minlength="2" maxlength="32" />
+                </label>
+                <label class="auth-field">
+                  <span>Display name (optional)</span>
+                  <input id="new-user-display" type="text" autocomplete="off" maxlength="80" />
+                </label>
+                <label class="auth-field">
+                  <span>Password</span>
+                  <input id="new-user-password" type="password" autocomplete="new-password" minlength="8" maxlength="128" />
+                </label>
+                <button type="submit" class="btn-secondary">Create account</button>
+                <p id="auth-admin-status" class="list-row-sub" role="${accountAdminMessageKind}">${esc(accountAdminMessage)}</p>
+              </form>
+            </details>
+            <details class="auth-admin-details">
+              <summary>Manage accounts</summary>
+              <div class="auth-admin-form">${renderTuneUsersHtml()}</div>
+            </details>
+          </div>`
+        : ''
+    }
+  </section>`;
+}
+
+function renderSettingsAboutSectionHtml() {
+  const user = authState.user || {};
+  return `<section class="settings-section" aria-labelledby="settings-about-title">
+    ${renderSettingsSectionHeadHtml(
+      'About',
+      'settings-about-title',
+      'About Riffle',
+      'A self-hosted, calm swipe reader for the independent web.'
+    )}
+    <div class="settings-card settings-about-card">
+      <div class="settings-about-brand">
+        <span class="brand-orb" aria-hidden="true"></span>
+        <div>
+          <strong>Riffle</strong>
+          <div class="list-row-sub">Amber Tide interface · self-hosted</div>
+        </div>
+      </div>
+      <dl class="settings-about-meta">
+        <div><dt>Signed in</dt><dd>@${esc(user.username || '')}</dd></div>
+        <div><dt>Role</dt><dd>${user.isAdmin ? 'Admin' : 'Reader'}</dd></div>
+        <div><dt>Sync</dt><dd>${esc(formatTopSyncText())}</dd></div>
+        <div><dt>Data</dt><dd>Stored on this server</dd></div>
+      </dl>
+    </div>
+    <div class="settings-card">
+      <strong>Calm by default</strong>
+      <ul class="settings-guardrail-list">
+        <li>No unread counters, folders or inbox guilt.</li>
+        <li>No reading streaks or follower counts.</li>
+        <li>No article-format badges cluttering cards.</li>
+        <li>Reading positions stay on this device unless you download a backup.</li>
+      </ul>
+    </div>
+  </section>`;
+}
+
+function renderSettingsSectionHtml(section) {
+  if (section === 'account') {
+    return `<section class="settings-section" aria-labelledby="settings-account-title">
+      ${renderSettingsSectionHeadHtml(
+        'Account',
+        'settings-account-title',
+        'Profile & account',
+        'Edit how your reader profile appears and choose what is shared when your profile is public.'
+      )}
+      <div class="settings-card">
+        ${renderProfileFormHtml({ surface: 'settings' })}
+      </div>
+    </section>`;
+  }
+  if (section === 'reading') return renderSettingsReadingSectionHtml();
+  if (section === 'feeds') return renderSettingsFeedsSectionHtml();
+  if (section === 'appearance') return renderSettingsAppearanceSectionHtml();
+  if (section === 'data') return renderSettingsDataSectionHtml();
+  return renderSettingsAboutSectionHtml();
+}
+
+function renderSettingsPageHtml() {
+  return `<div class="sheet-backdrop is-settings-page" data-action="close-backdrop">
+    <section class="sheet-panel settings-page-panel" role="dialog" aria-modal="true" aria-labelledby="settings-page-title">
+      ${renderSettingsTopbarHtml()}
+      <div class="sheet-body settings-body">
+        <div class="settings-layout">
+          ${renderSettingsNavHtml()}
+          <main class="settings-main" id="settings-main">
+            ${renderSettingsSectionHtml(settingsSection)}
+          </main>
+          <aside class="settings-aside" aria-label="Settings context">
+            ${renderSettingsAsideHtml(settingsSection)}
+          </aside>
+        </div>
+      </div>
+    </section>
+  </div>`;
+}
+
+function renderTuneCompactSheetHtml() {
+  const explorationPct = Math.round((state.dials.explorationRatio ?? 0.25) * 100);
+  return `<div class="sheet-backdrop" data-action="close-backdrop">
+    <section class="sheet-panel tune-compact-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-tune-title">
+      <header class="sheet-header">
+        <div class="saved-page-heading">
+          <h2 id="sheet-tune-title" class="sheet-title">Tune your stream</h2>
+          <span class="browse-count">${activeTopicsLabel()}</span>
+        </div>
+        <button type="button" class="sheet-close-btn" data-action="close-tune" aria-label="Close">
+          ${icon('close', { size: 18 })}
+        </button>
+      </header>
+      <div class="sheet-body tune-compact-body">
+        <div class="tune-box">
+          <div class="sync-status-row">
+            <strong>Stream mood</strong>
+            <output id="exploration-value" for="exploration-slider">${explorationPct}% exploration</output>
+          </div>
+          <input
+            id="exploration-slider"
+            class="range-input"
+            type="range"
+            min="10"
+            max="50"
+            step="5"
+            value="${explorationPct}"
+            aria-label="Exploration ratio"
+            aria-valuetext="${explorationPct}% exploration"
+          />
+          <p class="list-row-sub">Familiar ↔ Surprise me</p>
+        </div>
+        <div class="tune-box">
+          <strong>Reader font</strong>
+          <div class="segmented-row" role="group" aria-label="Reader font">
+            ${['serif', 'sans', 'mono']
+              .map(
+                (font) => `<button
+                  type="button"
+                  class="seg-btn"
+                  data-action="set-reader-font"
+                  data-value="${font}"
+                  aria-pressed="${state.readerPrefs.fontFamily === font ? 'true' : 'false'}"
+                >${font[0].toUpperCase() + font.slice(1)}</button>`
+              )
+              .join('')}
+          </div>
+        </div>
+        <div id="tune-topics-box" class="tune-box">
+          <h3 class="sheet-section-label">Active topics</h3>
+          <div class="topic-grid" role="group" aria-label="Active topics">
+            ${topics
+              .map((t) => {
+                const active = state.selectedTopics.includes(t.id);
+                return `<button
+                  type="button"
+                  class="topic-chip"
+                  data-action="toggle-topic"
+                  data-topic-id="${esc(t.id)}"
+                  aria-pressed="${active ? 'true' : 'false'}"
+                >
+                  ${icon(t.id, { size: 15 })}
+                  <span>${esc(t.label)}</span>
+                </button>`;
+              })
+              .join('')}
+          </div>
+        </div>
+        ${renderSyncStatusCardHtml({ live: true })}
+        <div class="tune-compact-actions">
+          <button type="button" class="btn-primary" data-action="open-settings" data-section="reading">
+            Open full settings
+          </button>
+          <button type="button" class="btn-secondary" data-action="close-tune">Done</button>
+        </div>
+      </div>
+    </section>
+  </div>`;
+}
+
+async function hydrateReaderBlogs() {
+  if (browseLoaded && browseFeeds.length > 0) return;
+  try {
+    const data = await searchFeeds('', 500);
+    const feeds = Array.isArray(data) ? data : data?.feeds || [];
+    feeds.forEach((feed) => {
+      if (feed && feed.id) registerBlog(feed);
+    });
+    if (profileOpen) renderSheet();
+  } catch {}
+}
+
+function openProfilePage({ replaceHistory = false } = {}) {
+  if (!isAuthenticatedStreamActive()) return;
+  captureFocusForModal();
+  if (readerState) closeReaderState();
+  if (savedShelfOpen) savedShelfOpen = false;
+  if (accountOpen) accountOpen = false;
+  if (browseOpen) browseOpen = false;
+  if (searchOpen) searchOpen = false;
+  if (creatorFeedId) clearCreatorProfileState();
+  if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
+  if (publicProfileUsername) closePublicProfileState();
+  pushOrReplaceUiLayer('profile', '/profile', { replace: replaceHistory });
+  profileOpen = true;
+  profileEditing = false;
+  profileTab = 'articles';
+  profileShareBusy = false;
+  savedQuery = '';
+  savedFilter = 'all';
+  renderSheet();
+  syncBackgroundInert();
+  focusInsideModal(sheetMount);
+  refreshSavedShelf();
+  refreshHighlightsShelf();
+  refreshLikedShelf();
+  refreshContinueShelf();
+  refreshHistoryShelf();
+  hydrateReaderBlogs();
+}
+
+function profileTabCounts() {
+  return {
+    articles: savedItemsList.length,
+    highlights: savedHighlights.length,
+    liked: likedItemsList.length,
+    continue: continueEntriesRaw().length + historyItemsList.length
+  };
+}
+
+function renderProfileTabResultsHtml() {
+  if (profileTab === 'highlights') return renderHighlightsPageItemsHtml();
+  if (profileTab === 'liked') return renderLikedPageItemsHtml();
+  if (profileTab === 'continue') {
+    const continueCount = continueEntriesRaw().length;
+    return `<div class="profile-subsection">
+      <div class="profile-subsection-head">
+        <h3>Continue reading</h3>
+        <span>${esc(savedViewCountLabel('continue', continueCount))}</span>
+      </div>
+      ${renderContinuePageItemsHtml()}
+    </div>
+    <div class="profile-subsection">
+      <div class="profile-subsection-head">
+        <h3>History</h3>
+        <span>${esc(savedViewCountLabel('history', historyItemsList.length))}</span>
+        ${
+          historyItemsList.length > 0
+            ? `<button type="button" class="btn-link" data-action="clear-history">Clear history</button>`
+            : ''
+        }
+      </div>
+      ${renderHistoryPageItemsHtml()}
+    </div>`;
+  }
+  return renderSavedPageItemsHtml();
+}
+
+function patchProfileResults() {
+  const slot = document.getElementById('profile-tab-results');
+  if (!slot) return;
+  slot.innerHTML = renderProfileTabResultsHtml();
+}
+
+function weeklyRhythmData() {
+  const now = new Date();
+  now.setHours(0, 0, 0, 0);
+  const days = [];
+  for (let i = 6; i >= 0; i -= 1) {
+    const startDate = new Date(now);
+    startDate.setDate(now.getDate() - i);
+    const start = startDate.getTime();
+    let label = '';
+    let full = '';
+    try {
+      label = new Intl.DateTimeFormat(undefined, { weekday: 'narrow' }).format(startDate);
+      full = new Intl.DateTimeFormat(undefined, { weekday: 'short' }).format(startDate);
+    } catch {
+      label = ['S', 'M', 'T', 'W', 'T', 'F', 'S'][startDate.getDay()];
+      full = label;
+    }
+    days.push({ start, end: start + 24 * 60 * 60 * 1000, label, full, count: 0 });
+  }
+  historyItemsList.forEach((item) => {
+    const ts = Date.parse(item?.openedAt || item?.viewedAt || '');
+    if (!Number.isFinite(ts)) return;
+    const day = days.find((entry) => ts >= entry.start && ts < entry.end);
+    if (day) day.count += 1;
+  });
+  const max = Math.max(1, ...days.map((day) => day.count));
+  return days.map((day) => ({
+    ...day,
+    heightPct: day.count > 0 ? Math.max(12, Math.round((day.count / max) * 100)) : 4
+  }));
+}
+
+function renderProfileRailHtml() {
+  const user = authState.user || {};
+  const continueEntries = continueEntriesRaw().slice(0, 2);
+  const selectedTopics = (topics || []).filter((topic) => state.selectedTopics.includes(topic.id));
+  const rhythm = weeklyRhythmData();
+  const rhythmTotal = rhythm.reduce((sum, day) => sum + day.count, 0);
+  const followed = state.followedFeedIds
+    .map((id) => blogById.get(id) || { id, title: id })
+    .filter(Boolean);
+  return `<section class="profile-card profile-rail-card" aria-label="Continue reading">
+      <div class="profile-rail-head">
+        <h2>Continue reading</h2>
+        <span>${continueEntries.length ? `${continueEntries.length} in progress` : ''}</span>
+      </div>
+      ${
+        continueEntries.length
+          ? continueEntries
+              .map((entry) => {
+                const article = articleById.get(entry.articleId);
+                const pct = Math.round(entry.ratio * 100);
+                return `<div class="profile-continue-item">
+                  <div class="profile-continue-body">
+                    <span class="profile-continue-blog">${esc(
+                      article ? resolveBlogForArticle(article)?.title : entry.feedTitle || 'Reading position'
+                    )}</span>
+                    <strong class="profile-continue-title" dir="auto">${esc(
+                      article?.title || entry.title || 'Saved reading position'
+                    )}</strong>
+                    <div class="continue-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Reading progress">
+                      <span class="continue-progress-fill" style="width: ${pct}%"></span>
+                    </div>
+                  </div>
+                  <button type="button" class="btn-secondary" data-action="open-continue-article" data-article-id="${esc(entry.articleId)}">
+                    Continue
+                  </button>
+                </div>`;
+              })
+              .join('')
+          : `<p class="list-row-sub">Nothing in progress right now. Open a post in the reader and your place is saved here.</p>`
+      }
+      <p class="profile-device-note">Reading positions stay on this device.</p>
+    </section>
+    <section class="profile-card profile-rail-card" aria-label="Taste and rhythm">
+      <div class="profile-rail-head">
+        <h2>Taste &amp; rhythm</h2>
+        <span>${user.publicProfile ? 'Public' : 'Private'}</span>
+      </div>
+      <div class="profile-topic-row">
+        ${
+          selectedTopics.length
+            ? selectedTopics
+                .map((topic) => `<span class="profile-topic-chip">${esc(topic.label)}</span>`)
+                .join('')
+            : `<span class="list-row-sub">No topics selected yet.</span>`
+        }
+      </div>
+      <div class="rhythm-chart" role="img" aria-label="Posts opened in the last 7 days: ${rhythmTotal}">
+        ${rhythm
+          .map(
+            (day) => `<div class="rhythm-col">
+              <span class="rhythm-bar" style="height: ${day.heightPct}%;"></span>
+              <span class="rhythm-day" aria-hidden="true">${esc(day.label)}</span>
+              <span class="sr-only">${esc(day.full)}: ${day.count} opened</span>
+            </div>`
+          )
+          .join('')}
+      </div>
+      <p class="profile-device-note">${
+        rhythmTotal
+          ? `${countLabel(rhythmTotal, 'post')} opened in the last 7 days.`
+          : 'No reading history in the last 7 days.'
+      }</p>
+    </section>
+    <section class="profile-card profile-rail-card" aria-label="Following blogs">
+      <div class="profile-rail-head">
+        <h2>Following blogs</h2>
+        <button type="button" class="btn-link" data-action="open-settings" data-section="feeds">Manage</button>
+      </div>
+      ${
+        followed.length
+          ? `<div class="following-avatar-row" aria-hidden="true">
+              ${followed
+                .slice(0, 8)
+                .map((blog) => {
+                  const accent = safeAccentHex(state.theme === 'dark' ? blog.accentDark : blog.accentLight);
+                  return `<span class="following-avatar" style="background: ${accent};">${esc(
+                    (blog.title || '?').trim()[0] || '?'
+                  )}</span>`;
+                })
+                .join('')}
+            </div>
+            <ul class="following-mini-list">
+              ${followed
+                .slice(0, 4)
+                .map(
+                  (blog) => `<li>
+                    <span class="following-mini-title" dir="auto">${esc(blog.title || blog.id)}</span>
+                    <span class="list-row-sub">${esc(blog.domain || '')}</span>
+                  </li>`
+                )
+                .join('')}
+            </ul>
+            ${followed.length > 4 ? `<p class="profile-device-note">+${followed.length - 4} more followed blogs.</p>` : ''}`
+          : `<p class="list-row-sub">No blogs followed yet.</p>
+             <button type="button" class="btn-secondary" data-action="open-browse">Browse blogs</button>`
+      }
+    </section>`;
+}
+
+function renderMobileBottomTabsHtml(active = 'profile') {
+  const tabs = [
+    ['feed', 'Feed', 'home'],
+    ['browse', 'Browse', 'compass'],
+    ['saved', 'Saved', 'bookmark'],
+    ['profile', 'Profile', 'user']
+  ];
+  return `<nav class="mobile-bottom-tabs" aria-label="Main navigation">
+    ${tabs
+      .map(
+        ([id, label, iconName]) => `<button
+          type="button"
+          class="mobile-bottom-tab${active === id ? ' is-active' : ''}"
+          data-action="profile-bottom-nav"
+          data-target="${id}"
+          ${active === id ? 'aria-current="page"' : ''}
+        >
+          ${icon(iconName, { size: 20 })}
+          <span>${label}</span>
+        </button>`
+      )
+      .join('')}
+  </nav>`;
+}
+
+function renderProfilePageHtml() {
+  const user = authState.user || {};
+  const username = String(user.username || '');
+  const displayName = displayNameForUser(user);
+  const website = safeHttpUrl(user.website);
+  const joined = formatJoinedDateLabel(user.createdAt);
+  const selectedTopics = (topics || []).filter((topic) => state.selectedTopics.includes(topic.id));
+  const counts = profileTabCounts();
+  const tabMeta = PROFILE_TABS.map(([id, label]) => ({ id, label, count: counts[id] || 0 }));
+  const searchPlaceholder =
+    profileTab === 'highlights'
+      ? 'Search highlights…'
+      : profileTab === 'liked'
+      ? 'Search liked articles…'
+      : profileTab === 'continue'
+      ? 'Search continue & history…'
+      : 'Search saved articles…';
+  return `<div class="sheet-backdrop is-profile-page" data-action="close-backdrop">
+    <section class="sheet-panel profile-page-panel" role="dialog" aria-modal="true" aria-labelledby="profile-page-title">
+      <header class="profile-topbar">
+        <button type="button" class="chrome-pill" data-action="close-profile">
+          ${icon('back', { size: 15 })}
+          <span>Stream</span>
+        </button>
+        <span class="profile-topbar-brand">
+          <span class="brand-orb" aria-hidden="true"></span>
+          <span class="brand-name">Riffle</span>
+        </span>
+        <button type="button" class="chrome-pill" data-action="open-settings" data-section="account">Settings</button>
+      </header>
+      <div class="profile-body">
+        <div class="profile-shell">
+          <header class="profile-header">
+            <span class="profile-avatar" aria-hidden="true">${esc(monogramForUser(user))}</span>
+            <div class="profile-meta">
+              <span class="profile-kicker">Reader profile</span>
+              <h1 id="profile-page-title" class="profile-name" dir="auto">${esc(displayName)}</h1>
+              <p class="profile-handle">@${esc(username)}${joined ? ` · Joined ${esc(joined)}` : ''}${
+                user.isAdmin ? ' · Admin' : ''
+              }</p>
+              ${
+                user.bio
+                  ? `<p class="profile-bio" dir="auto">${esc(user.bio)}</p>`
+                  : `<p class="profile-bio is-muted">No bio yet. Add a few words in Edit profile.</p>`
+              }
+              ${
+                website
+                  ? `<a class="profile-website" href="${esc(website)}" target="_blank" rel="noopener noreferrer">${esc(
+                      user.website
+                    )} ${icon('external', { size: 13 })}</a>`
+                  : ''
+              }
+              <div class="profile-topic-row" aria-label="Topics">
+                ${
+                  selectedTopics.length
+                    ? selectedTopics
+                        .map((topic) => `<span class="profile-topic-chip">${esc(topic.label)}</span>`)
+                        .join('')
+                    : `<span class="profile-topic-empty">No topics selected yet.</span>`
+                }
+              </div>
+              <div class="profile-actions">
+                <button type="button" class="btn-primary" data-action="open-profile-edit">Edit profile</button>
+                <button type="button" class="btn-secondary" data-action="share-profile" ${
+                  profileShareBusy ? 'disabled' : ''
+                }>${profileShareBusy ? 'Sharing…' : 'Share profile'}</button>
+                <button type="button" class="btn-secondary" data-action="view-public-profile">View public profile</button>
+              </div>
+              <p class="profile-visibility-note">${
+                user.publicProfile
+                  ? `Public page active at /u/${esc(username)}`
+                  : 'Private by default. Turn on Public profile in Edit profile to share.'
+              }</p>
+            </div>
+          </header>
+          ${
+            profileEditing
+              ? `<section class="profile-card profile-edit-panel" aria-label="Edit profile">
+                  ${renderSettingsSectionHeadHtml(
+                    'Edit profile',
+                    'profile-edit-title',
+                    'Edit profile',
+                    'Changes save to your account and update this page right away.'
+                  )}
+                  ${renderProfileFormHtml({ surface: 'profile' })}
+                </section>`
+              : ''
+          }
+          <div class="profile-layout">
+            <div class="profile-main">
+              <div class="profile-tabs" role="group" aria-label="Profile shelves">
+                ${tabMeta
+                  .map(
+                    (tab) => `<button
+                      type="button"
+                      class="profile-tab-btn"
+                      data-action="set-profile-tab"
+                      data-value="${tab.id}"
+                      aria-pressed="${profileTab === tab.id ? 'true' : 'false'}"
+                    >
+                      <span>${esc(tab.label)}</span>
+                      <span class="profile-tab-count">${tab.count}</span>
+                    </button>`
+                  )
+                  .join('')}
+              </div>
+              <div class="profile-tools">
+                <label class="search-input-wrap">
+                  ${icon('search', { size: 17 })}
+                  <input
+                    id="profile-search"
+                    class="search-input"
+                    type="search"
+                    placeholder="${searchPlaceholder}"
+                    value="${esc(savedQuery)}"
+                    autocomplete="off"
+                    aria-label="${searchPlaceholder.replace('…', '')}"
+                  />
+                </label>
+                ${
+                  profileTab === 'articles'
+                    ? `<div class="segmented-row profile-filter-row" role="group" aria-label="Filter saved posts">
+                        ${[
+                          ['all', 'All'],
+                          ['quick', 'Quick (<5m)'],
+                          ['deep', 'Long (5m+)']
+                        ]
+                          .map(
+                            ([val, label]) => `<button
+                              type="button"
+                              class="seg-btn"
+                              data-action="set-saved-filter"
+                              data-value="${val}"
+                              aria-pressed="${savedFilter === val ? 'true' : 'false'}"
+                            >${label}</button>`
+                          )
+                          .join('')}
+                      </div>`
+                    : ''
+                }
+              </div>
+              <div id="profile-tab-results" class="profile-results">
+                ${renderProfileTabResultsHtml()}
+              </div>
+            </div>
+            <aside class="profile-rail" aria-label="Profile overview">
+              ${renderProfileRailHtml()}
+            </aside>
+          </div>
+        </div>
+      </div>
+      ${renderMobileBottomTabsHtml('profile')}
+    </section>
+  </div>`;
+}
+
+function deriveReaderTopics(data) {
+  const ids = new Set();
+  const add = (list) => {
+    if (!Array.isArray(list)) return;
+    list.forEach((id) => {
+      if (typeof id === 'string' && id.trim()) ids.add(id.trim());
+    });
+  };
+  (data?.followedBlogs || []).forEach((blog) => add(blog?.topics));
+  (data?.sharedSaved || []).forEach((item) => {
+    add(item?.topics);
+    add(item?.blog?.topics);
+  });
+  return Array.from(ids).slice(0, 8).map(topicLabelById);
+}
+
+async function loadPublicProfile(username) {
+  const token = ++publicProfileToken;
+  publicProfileLoading = true;
+  publicProfileError = '';
+  publicProfileErrorStatus = 0;
+  if (publicProfileUsername === username) renderSheet();
+  try {
+    const data = await getReaderProfile(username);
+    if (token !== publicProfileToken || publicProfileUsername !== username) return;
+    publicProfileData = data && typeof data === 'object' ? data : null;
+  } catch (err) {
+    if (token !== publicProfileToken || publicProfileUsername !== username) return;
+    publicProfileErrorStatus = Number(err?.status || 0);
+    publicProfileError =
+      publicProfileErrorStatus === 404
+        ? 'This reader profile is private or doesn’t exist.'
+        : errorMessageForAction(err, 'Could not load this reader profile. Try again when online.');
+  } finally {
+    if (token === publicProfileToken && publicProfileUsername === username) {
+      publicProfileLoading = false;
+      renderSheet();
+      if (document.activeElement === document.body) focusInsideModal(sheetMount);
+    }
+  }
+}
+
+async function openPublicProfile(username, { replaceHistory = false } = {}) {
+  if (!isAuthenticatedStreamActive()) return;
+  const clean = String(username || '').trim();
+  if (!clean) return;
+  captureFocusForModal();
+  if (readerState) closeReaderState();
+  if (savedShelfOpen) savedShelfOpen = false;
+  if (accountOpen) accountOpen = false;
+  if (browseOpen) browseOpen = false;
+  if (searchOpen) searchOpen = false;
+  if (creatorFeedId) clearCreatorProfileState();
+  if (profileOpen) closeProfileState();
+  if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
+  pushOrReplaceUiLayer('public-profile', `/u/${encodeURIComponent(clean)}`, {
+    replace: replaceHistory
+  });
+  publicProfileUsername = clean;
+  publicProfileData = null;
+  publicProfileLoading = true;
+  publicProfileError = '';
+  publicProfileErrorStatus = 0;
+  publicProfileTab = 'saved';
+  publicProfileFollowBusy = false;
+  renderSheet();
+  syncBackgroundInert();
+  focusInsideModal(sheetMount);
+  await loadPublicProfile(clean);
+}
+
+async function toggleFollowReader(username) {
+  if (!username || publicProfileFollowBusy) return;
+  if (publicProfileData?.profile?.isSelf) return;
+  const currentlyFollowing = Boolean(publicProfileData?.profile?.isFollowing);
+  publicProfileFollowBusy = true;
+  renderSheet();
+  try {
+    const res = currentlyFollowing ? await unfollowReader(username) : await followReader(username);
+    if (publicProfileUsername !== username) return;
+    if (publicProfileData?.profile) {
+      publicProfileData.profile.isFollowing =
+        typeof res?.isFollowing === 'boolean' ? res.isFollowing : !currentlyFollowing;
+    }
+    publicProfileFollowBusy = false;
+    renderSheet();
+    showToast(currentlyFollowing ? `Unfollowed @${username}` : `Following @${username}`, {
+      undoLabel: 'Undo',
+      onUndo: () => {
+        toggleFollowReader(username).catch(() => {});
+      }
+    });
+  } catch (err) {
+    if (publicProfileUsername === username) {
+      publicProfileFollowBusy = false;
+      renderSheet();
+    }
+    showToast(err?.payload?.error || 'Could not update follow. Try again.');
+  }
+}
+
+async function handleShareProfile() {
+  const user = authState.user || {};
+  const username = String(user.username || '');
+  if (!username || profileShareBusy) return;
+  profileShareBusy = true;
+  renderSheet();
+  let enabledNow = false;
+  try {
+    if (!user.publicProfile) {
+      const res = await updateProfile({ publicProfile: true });
+      applyAuthenticatedUser(res?.user || { publicProfile: true });
+      enabledNow = true;
+    }
+  } catch (err) {
+    profileShareBusy = false;
+    renderSheet();
+    showToast(err?.payload?.error || 'Could not enable public profile.');
+    return;
+  }
+  profileShareBusy = false;
+  const url = `${location.origin}/u/${encodeURIComponent(username)}`;
+  const ok = await copyTextToClipboard(url);
+  renderSheet();
+  renderStream();
+  showToast(
+    ok
+      ? enabledNow
+        ? 'Public profile enabled · Link copied'
+        : 'Profile link copied'
+      : `Share link: ${url}`
+  );
+}
+
+async function openPublicSavedArticle(articleId) {
+  if (!articleId) return;
+  const shared =
+    (publicProfileData?.sharedSaved || []).find((item) => (item.id || item.articleId) === articleId) || null;
+  let article = articleById.get(articleId) || null;
+  if ((!article || !article.readerHtml) && shared && !shared.snapshotOnly) {
+    try {
+      const full = await getArticle(articleId);
+      if (full) {
+        registerArticle(full);
+        article = articleById.get(articleId) || full;
+      }
+    } catch {}
+  }
+  if ((!article || !article.readerHtml) && shared) {
+    if (!shared.readerHtml && !Array.isArray(shared.blocks)) {
+      showToast('This shared article is no longer available');
+      return;
+    }
+    const flat = {
+      ...shared,
+      id: shared.id || articleId,
+      feedId: shared.feedId || shared.blog?.id || '',
+      hookExcerpt: shared.hookExcerpt || '',
+      readerHtml: shared.readerHtml || '',
+      blocks: Array.isArray(shared.blocks) ? shared.blocks : [],
+      slides: Array.isArray(shared.slides) ? shared.slides : [],
+      feedTitle: shared.feedTitle || shared.blog?.title || '',
+      feedDomain: shared.feedDomain || shared.blog?.domain || '',
+      blog: shared.blog || null
+    };
+    registerArticle(flat);
+    article = articleById.get(articleId) || flat;
+  }
+  if (!article) {
+    showToast('Could not open article');
+    return;
+  }
+  closePublicProfileState();
+  renderSheet();
+  openReaderFor(article, null);
+}
+
+function renderPublicHighlightCardHtml(h) {
+  const quote = normalizeHighlightText(h?.quote);
+  const source = h?.feedTitle || h?.feedDomain || 'Shared highlight';
+  const date = h?.createdAt ? formatRelativeTime(h.createdAt) : '';
+  return `<article class="saved-card highlight-card">
+    <div class="saved-card-top">
+      <span class="saved-card-blog">${esc(source)}</span>
+      <span class="saved-card-meta">${esc(date || 'Highlight')}</span>
+    </div>
+    <blockquote class="highlight-card-quote">“${esc(quote.length > 340 ? `${quote.slice(0, 340).trim()}…` : quote)}”</blockquote>
+    ${
+      h?.articleTitle
+        ? `<p class="highlight-card-source">From <strong>${esc(h.articleTitle)}</strong></p>`
+        : ''
+    }
+    ${h?.feedDomain ? `<p class="highlight-card-source">${esc(h.feedDomain)}</p>` : ''}
+    ${h?.note ? `<p class="highlight-card-note">Note: ${esc(normalizeHighlightText(h.note))}</p>` : ''}
+  </article>`;
+}
+
+function renderPublicProfileBodyHtml(data) {
+  const profile = data?.profile || {};
+  const stats = data?.stats || {};
+  const username = String(profile.username || publicProfileUsername || '');
+  const displayName = displayNameForUser(profile);
+  const joined = formatJoinedDateLabel(profile.createdAt);
+  const website = safeHttpUrl(profile.website);
+  const topicLabels = deriveReaderTopics(data);
+  const sharedSaved = Array.isArray(data?.sharedSaved) ? data.sharedSaved : [];
+  const sharedHighlights = Array.isArray(data?.sharedHighlights) ? data.sharedHighlights : [];
+  const followedBlogs = Array.isArray(data?.followedBlogs) ? data.followedBlogs : [];
+  const savedCount = Number(stats.sharedSavedCount ?? sharedSaved.length) || 0;
+  const highlightCount = Number(stats.sharedHighlightsCount ?? sharedHighlights.length) || 0;
+  const followingCount = Number(stats.followingBlogCount ?? followedBlogs.length) || 0;
+
+  let tabHtml = '';
+  if (publicProfileTab === 'highlights') {
+    tabHtml = sharedHighlights.length
+      ? `<div class="saved-grid">${sharedHighlights.map(renderPublicHighlightCardHtml).join('')}</div>`
+      : `<p class="saved-empty">No shared highlights yet.</p>`;
+  } else if (publicProfileTab === 'following') {
+    tabHtml = followedBlogs.length
+      ? `<div class="browse-list">${followedBlogs
+          .map((blog) => {
+            const accent = safeAccentHex(state.theme === 'dark' ? blog.accentDark : blog.accentLight);
+            const topics = (Array.isArray(blog.topics) ? blog.topics : []).map(topicLabelById);
+            return `<article class="browse-item public-following-item">
+              <div class="browse-item-top">
+                <span class="browse-identity">
+                  <span class="blog-dot" style="background: ${accent};" aria-hidden="true">${esc(
+                    (blog.title || '?').trim()[0] || '?'
+                  )}</span>
+                  <span class="browse-identity-text">
+                    <span class="discovery-item-title" dir="auto">${esc(blog.title || 'Untitled Blog')}</span>
+                    <span class="discovery-item-domain">${esc(blog.domain || '')}</span>
+                  </span>
+                </span>
+              </div>
+              ${blog.bio ? `<p class="discovery-item-bio">${esc(blog.bio)}</p>` : ''}
+              ${
+                topics.length
+                  ? `<div class="browse-tags">${topics
+                      .map((label) => `<span class="creator-topic">${esc(label)}</span>`)
+                      .join('')}</div>`
+                  : ''
+              }
+            </article>`;
+          })
+          .join('')}</div>`
+      : `<p class="saved-empty">No followed blogs to show.</p>`;
+  } else {
+    tabHtml = sharedSaved.length
+      ? `<div class="saved-grid">${sharedSaved
+          .map((item) => {
+            const artId = item.id || item.articleId;
+            const mins = Number(item.estimatedReadMinutes) || 1;
+            const safeUrl = safeHttpUrl(item.canonicalUrl);
+            const actionsHtml = `
+              <button type="button" class="btn-primary saved-open-btn" data-action="open-public-saved-article" data-article-id="${esc(artId)}">
+                Open
+              </button>
+              ${
+                safeUrl
+                  ? `<a class="btn-secondary" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">Original</a>`
+                  : ''
+              }
+            `;
+            return renderSavedArticleCard({
+              blogTitle: item.blog?.title || item.feedTitle || 'Shared article',
+              metaText: `${mins} min read`,
+              title: item.title || 'Untitled',
+              hook: item.hookExcerpt,
+              actionsHtml
+            });
+          })
+          .join('')}</div>`
+      : `<p class="saved-empty">Nothing shared on this shelf yet.</p>`;
+  }
+
+  return `<header class="profile-header">
+      <span class="profile-avatar" aria-hidden="true">${esc(
+        (displayName.trim()[0] || '?').toUpperCase()
+      )}</span>
+      <div class="profile-meta">
+        <span class="profile-kicker">Reader profile</span>
+        <h1 id="public-profile-title" class="profile-name" dir="auto">${esc(displayName)}</h1>
+        <p class="profile-handle">@${esc(username)}${joined ? ` · Joined ${esc(joined)}` : ''}</p>
+        ${
+          profile.bio
+            ? `<p class="profile-bio" dir="auto">${esc(profile.bio)}</p>`
+            : `<p class="profile-bio is-muted">No bio yet.</p>`
+        }
+        ${
+          website
+            ? `<a class="profile-website" href="${esc(website)}" target="_blank" rel="noopener noreferrer">${esc(
+                profile.website
+              )} ${icon('external', { size: 13 })}</a>`
+            : ''
+        }
+        ${
+          topicLabels.length
+            ? `<div class="profile-topic-row" aria-label="Topics">${topicLabels
+                .map((label) => `<span class="profile-topic-chip">${esc(label)}</span>`)
+                .join('')}</div>`
+            : ''
+        }
+        <div class="profile-actions">
+          ${
+            profile.isSelf
+              ? `<button type="button" class="btn-secondary" data-action="open-profile">Open your profile</button>`
+              : `<button
+                  type="button"
+                  class="btn-primary ${profile.isFollowing ? 'is-following' : ''}"
+                  data-action="toggle-follow-reader"
+                  data-username="${esc(username)}"
+                  aria-pressed="${profile.isFollowing ? 'true' : 'false'}"
+                  ${publicProfileFollowBusy ? 'disabled' : ''}
+                >
+                  ${icon(profile.isFollowing ? 'following' : 'follow', { size: 15 })}
+                  <span>${profile.isFollowing ? 'Following' : 'Follow'}</span>
+                </button>`
+          }
+        </div>
+        <div class="profile-stats" aria-label="Reader stats">
+          <div class="profile-stat"><strong>${savedCount}</strong><span>shared saved</span></div>
+          <div class="profile-stat"><strong>${highlightCount}</strong><span>highlights</span></div>
+          <div class="profile-stat"><strong>${followingCount}</strong><span>blogs followed</span></div>
+        </div>
+      </div>
+    </header>
+    <div class="profile-tabs" role="group" aria-label="Reader shelves">
+      ${[
+        ['saved', 'Shared shelf', savedCount],
+        ['highlights', 'Highlights', highlightCount],
+        ['following', 'Following', followingCount]
+      ]
+        .map(
+          ([id, label, count]) => `<button
+            type="button"
+            class="profile-tab-btn"
+            data-action="set-public-profile-tab"
+            data-value="${id}"
+            aria-pressed="${publicProfileTab === id ? 'true' : 'false'}"
+          >
+            <span>${esc(label)}</span>
+            <span class="profile-tab-count">${count}</span>
+          </button>`
+        )
+        .join('')}
+    </div>
+    <div class="profile-results" id="public-profile-results">${tabHtml}</div>`;
+}
+
+function renderPublicProfilePageHtml() {
+  const username = publicProfileUsername || '';
+  let bodyHtml = '';
+  if (publicProfileLoading && !publicProfileData) {
+    bodyHtml = `<p class="saved-empty" role="status">Loading reader profile…</p>`;
+  } else if (publicProfileError) {
+    bodyHtml = `<div class="profile-card public-profile-error">
+      <p class="profile-error-message" role="alert">${esc(publicProfileError)}</p>
+      <p class="list-row-sub">${
+        publicProfileErrorStatus === 404
+          ? 'Riffle reader profiles are private until the reader turns them on.'
+          : 'Check your connection and try again.'
+      }</p>
+      ${
+        publicProfileErrorStatus && publicProfileErrorStatus !== 404
+          ? `<button type="button" class="btn-secondary" data-action="retry-public-profile" data-username="${esc(
+              username
+            )}">Try again</button>`
+          : ''
+      }
+    </div>`;
+  } else if (publicProfileData) {
+    bodyHtml = renderPublicProfileBodyHtml(publicProfileData);
+  }
+  return `<div class="sheet-backdrop is-profile-page" data-action="close-backdrop">
+    <section class="sheet-panel profile-page-panel" role="dialog" aria-modal="true" aria-label="Reader profile">
+      <header class="profile-topbar">
+        <button type="button" class="chrome-pill" data-action="close-public-profile">
+          ${icon('back', { size: 15 })}
+          <span>Back</span>
+        </button>
+        <span class="profile-topbar-brand">
+          <span class="brand-orb" aria-hidden="true"></span>
+          <span class="brand-name">Riffle</span>
+        </span>
+        <span class="profile-topbar-handle">@${esc(username)}</span>
+      </header>
+      <div class="profile-body">
+        <div class="profile-shell profile-shell-public">
+          ${bodyHtml}
+        </div>
+      </div>
+    </section>
+  </div>`;
+}
+
+function bindExplorationSlider() {
+  const slider = document.getElementById('exploration-slider');
+  if (!slider) return;
+  slider.addEventListener('input', (e) => {
+    const valEl = document.getElementById('exploration-value');
+    const text = `${e.target.value}% exploration`;
+    if (valEl) valEl.textContent = text;
+    e.target.setAttribute('aria-valuetext', text);
+  });
+  slider.addEventListener('change', async (e) => {
+    const ratio = Number(e.target.value) / 100;
+    const nextDials = { ...state.dials, explorationRatio: ratio };
+    const card = currentCard();
+    const restoreSlide = slideIndex;
+    persistTastePatch({ dials: nextDials }, { localOnly: true });
+    invalidateStreamCaches();
+    try {
+      await putTaste({ dials: nextDials });
+    } catch {}
+    await loadActiveDeck({
+      restorePostId: card?.id || null,
+      restoreSlide
+    });
+  });
+}
+
 function renderSheet() {
   syncDocumentTitle();
   const focusDesc = captureFocusDescriptor();
-  const tuneUiState = tuneDrawerOpen ? captureTuneUiState() : null;
+  const tuneUiState = isTuneSurfaceOpen() ? captureTuneUiState() : null;
   renderSheetInner();
+  bindExplorationSlider();
   if (tuneUiState) {
     restoreTuneUiState(tuneUiState);
     patchBackfillStatuses();
@@ -8246,6 +10254,18 @@ function renderSheet() {
 function renderSheetInner() {
   if (creatorFeedId) {
     sheetMount.innerHTML = renderCreatorProfileSheetHtml();
+    return;
+  }
+  if (settingsOpen) {
+    sheetMount.innerHTML = renderSettingsPageHtml();
+    return;
+  }
+  if (profileOpen) {
+    sheetMount.innerHTML = renderProfilePageHtml();
+    return;
+  }
+  if (publicProfileUsername) {
+    sheetMount.innerHTML = renderPublicProfilePageHtml();
     return;
   }
   if (accountOpen) {
@@ -8551,310 +10571,7 @@ function renderSheetInner() {
   }
 
   if (tuneDrawerOpen) {
-    const explorationPct = Math.round((state.dials.explorationRatio ?? 0.25) * 100);
-    const followed = state.followedFeedIds
-      .map((id) => blogById.get(id) || { id, title: id })
-      .filter(Boolean);
-    const muted = state.mutedFeedIds
-      .map((id) => blogById.get(id) || { id, title: id })
-      .filter(Boolean);
-    const syncing = refreshInProgress || isStatusSyncing(syncStatus);
-    const offline = Boolean(syncStatus?.offline || syncStatus?.status === 'offline' || isOffline);
-
-    sheetMount.innerHTML = `
-      <div class="sheet-backdrop" data-action="close-backdrop">
-        <section class="sheet-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-tune-title">
-          <header class="sheet-header">
-            <h2 id="sheet-tune-title" class="sheet-title">Tune Your Stream</h2>
-            <div class="sheet-header-actions">
-              <button type="button" class="chrome-pill tune-account-jump" data-action="jump-tune-account">
-                Account
-              </button>
-              <button type="button" class="sheet-close-btn" data-action="close-tune" aria-label="Close">
-                ${icon('close', { size: 18 })}
-              </button>
-            </div>
-          </header>
-
-          <div class="sheet-body">
-            <div class="tune-box tune-browse-box">
-              <div>
-                <strong>Browse blogs</strong>
-                <div class="list-row-sub">See every independent blog in the catalog by topic.</div>
-              </div>
-              <button type="button" class="btn-secondary" data-action="open-browse">
-                Browse all blogs
-              </button>
-            </div>
-            <div class="tune-box">
-              <div class="sync-status-row">
-                <strong>Familiar ↔ Surprise me</strong>
-                <output id="exploration-value" for="exploration-slider">${explorationPct}% exploration</output>
-              </div>
-              <input
-                id="exploration-slider"
-                class="range-input"
-                type="range"
-                min="10"
-                max="50"
-                step="5"
-                value="${explorationPct}"
-                aria-label="Exploration ratio"
-                aria-valuetext="${explorationPct}% exploration"
-              />
-              <p class="list-row-sub">Familiar keeps close to your topics and follows; Surprise me explores more broadly.</p>
-            </div>
-
-            <div class="tune-box">
-              <strong>Article length</strong>
-              <div class="segmented-row" role="group" aria-label="Reading length preference">
-                ${[
-                  ['quick', 'Quick Bites'],
-                  ['balanced', 'Balanced'],
-                  ['deep', 'Deep Dives']
-                ]
-                  .map(
-                    ([val, label]) => `
-                  <button
-                    type="button"
-                    class="seg-btn"
-                    data-action="set-length-pref"
-                    data-value="${val}"
-                    aria-pressed="${state.dials.lengthPreference === val ? 'true' : 'false'}"
-                  >
-                    ${label}
-                  </button>
-                `
-                  )
-                  .join('')}
-              </div>
-            </div>
-
-            <div class="tune-box">
-              <strong>Appearance</strong>
-              <div class="segmented-row" style="grid-template-columns: 1fr 1fr;" role="group" aria-label="Theme">
-                <button
-                  type="button"
-                  class="seg-btn"
-                  data-action="set-theme"
-                  data-value="light"
-                  aria-pressed="${state.theme === 'light' ? 'true' : 'false'}"
-                >
-                  Archival Paper
-                </button>
-                <button
-                  type="button"
-                  class="seg-btn"
-                  data-action="set-theme"
-                  data-value="dark"
-                  aria-pressed="${state.theme === 'dark' ? 'true' : 'false'}"
-                >
-                  Espresso
-                </button>
-              </div>
-            </div>
-
-            <div id="tune-topics-box" class="tune-box">
-              <h3 class="sheet-section-label">Active Topics</h3>
-              <div class="topic-grid" role="group" aria-label="Active topics">
-                ${topics
-                  .map((t) => {
-                    const active = state.selectedTopics.includes(t.id);
-                    return `
-                      <button
-                        type="button"
-                        class="topic-chip"
-                        data-action="toggle-topic"
-                        data-topic-id="${esc(t.id)}"
-                        aria-pressed="${active ? 'true' : 'false'}"
-                      >
-                        ${icon(t.id, { size: 15 })}
-                        <span>${esc(t.label)}</span>
-                      </button>
-                    `;
-                  })
-                  .join('')}
-              </div>
-            </div>
-
-            ${
-              followed.length > 0 || muted.length > 0
-                ? `
-              <div class="tune-box">
-                <strong>Followed &amp; Muted Blogs</strong>
-                <div style="display: flex; flex-wrap: wrap; gap: 8px;">
-                  ${followed
-                    .map(
-                      (b) => `
-                    <button type="button" class="chrome-pill" data-action="follow-blog" data-blog-id="${esc(b.id)}">
-                      ${icon('following', { size: 14 })}
-                      <span>${esc(b.title)} (Unfollow)</span>
-                    </button>
-                  `
-                    )
-                    .join('')}
-                  ${muted
-                    .map(
-                      (b) => `
-                    <button type="button" class="chrome-pill" data-action="mute-blog" data-blog-id="${esc(b.id)}">
-                      ${icon('mute', { size: 14 })}
-                      <span>${esc(b.title)} (Unmute)</span>
-                    </button>
-                  `
-                    )
-                    .join('')}
-                </div>
-              </div>
-            `
-                : ''
-            }
-
-            <div class="tune-box">
-              <strong>Your Feeds (OPML)</strong>
-              <div class="tune-add-feed">
-                <label class="auth-field">
-                  <span>Add feed by URL</span>
-                  <input
-                    id="add-feed-url"
-                    type="url"
-                    inputmode="url"
-                    placeholder="https://example.org/feed.xml"
-                    autocomplete="off"
-                  />
-                </label>
-                <label class="auth-field">
-                  <span>Title (optional)</span>
-                  <input id="add-feed-title" type="text" maxlength="120" autocomplete="off" />
-                </label>
-                <details class="tune-add-topics">
-                  <summary>Topics (optional)</summary>
-                  <div class="topic-grid tune-topic-checks">
-                    ${topics
-                      .map(
-                        (t) => `
-                      <label class="tune-topic-check">
-                        <input type="checkbox" name="add-feed-topic" value="${esc(t.id)}" />
-                        <span>${esc(t.label)}</span>
-                      </label>
-                    `
-                      )
-                      .join('')}
-                  </div>
-                </details>
-                <div class="tune-add-feed-actions">
-                  <button type="button" class="btn-primary" data-action="add-feed">Add feed</button>
-                  <button type="button" class="btn-secondary" data-action="discover-feed">Find feed</button>
-                </div>
-                <p id="add-feed-error" class="tune-feed-error" role="alert" hidden></p>
-                <p id="add-feed-status" class="list-row-sub" role="status"></p>
-                <div id="discover-candidates"></div>
-              </div>
-              <div class="tune-imported-head">
-                <span>Imported feeds</span>
-                <span>${tuneFeeds.length > 0 ? `${tuneFeeds.length} ${tuneFeeds.length === 1 ? 'feed' : 'feeds'}` : ''}</span>
-              </div>
-              <div class="tune-imported-list">${renderTuneFeedsHtml()}</div>
-              <div class="tune-ops-actions">
-                <button type="button" class="btn-secondary" data-action="import-opml">Import OPML</button>
-                <a class="btn-secondary" href="${esc(exportOpmlUrl())}" download="riffle-feeds.opml">Export OPML</a>
-              </div>
-              <p class="list-row-sub">${
-                state.followedFeedIds.length === 0 && tuneFeeds.length === 0
-                  ? 'Follow or import feeds to include them in OPML export.'
-                  : 'OPML export includes followed and imported feeds.'
-              }</p>
-            </div>
-
-            ${renderTuneHealthHtml()}
-
-            <div id="sync-status-box" class="tune-box">
-              <strong>Feed &amp; Sync Status</strong>
-              <div class="sync-status-row" role="status" aria-live="polite">
-                <span>
-                  <span class="status-dot ${syncing ? 'is-syncing' : offline ? 'is-offline' : ''}"></span>
-                  <span data-sync-text>${esc(formatSyncSummary())}</span>
-                </span>
-              </div>
-              <button
-                type="button"
-                class="btn-secondary"
-                data-action="refresh-feeds"
-                ${syncing ? 'disabled' : ''}
-              >
-                ${syncing ? 'Syncing…' : 'Refresh feeds now'}
-              </button>
-            </div>
-
-            <div id="tune-account-box" class="tune-box account-box">
-              <strong>Account</strong>
-              <div class="list-row-sub">Signed in as ${esc(authState.user?.username || '')}${
-                authState.user?.displayName && authState.user.displayName !== authState.user.username
-                  ? ` (${esc(authState.user.displayName)})`
-                  : ''
-              }</div>
-              <div class="account-actions">
-                <button type="button" class="btn-secondary" data-action="logout">Log out</button>
-                <button type="button" class="btn-secondary" data-action="logout-all">Log out everywhere</button>
-                <a class="btn-secondary" href="/api/export" download="riffle-export.json">Export my data</a>
-              </div>
-              ${renderPasswordChangeSectionHtml()}
-              ${
-                authState.user?.isAdmin
-                  ? `<details class="auth-admin-details">
-                       <summary>Create another account</summary>
-                       <form class="auth-admin-form" data-account-form="create-user" novalidate>
-                         <label class="auth-field">
-                           <span>Username</span>
-                           <input id="new-user-username" type="text" autocomplete="off" minlength="2" maxlength="32" />
-                         </label>
-                         <label class="auth-field">
-                           <span>Display name (optional)</span>
-                           <input id="new-user-display" type="text" autocomplete="off" maxlength="80" />
-                         </label>
-                         <label class="auth-field">
-                           <span>Password</span>
-                           <input id="new-user-password" type="password" autocomplete="new-password" minlength="8" maxlength="128" />
-                         </label>
-                         <button type="submit" class="btn-secondary">Create account</button>
-                         <p id="auth-admin-status" class="list-row-sub" role="${accountAdminMessageKind}">${esc(accountAdminMessage)}</p>
-                       </form>
-                     </details>
-                     <details class="auth-admin-details">
-                       <summary>Manage accounts</summary>
-                       <div class="auth-admin-form">${renderTuneUsersHtml()}</div>
-                     </details>`
-                  : ''
-              }
-            </div>
-          </div>
-        </section>
-      </div>
-    `;
-
-    const slider = document.getElementById('exploration-slider');
-    if (slider) {
-      slider.addEventListener('input', (e) => {
-        const valEl = document.getElementById('exploration-value');
-        const text = `${e.target.value}% exploration`;
-        if (valEl) valEl.textContent = text;
-        e.target.setAttribute('aria-valuetext', text);
-      });
-      slider.addEventListener('change', async (e) => {
-        const ratio = Number(e.target.value) / 100;
-        const nextDials = { ...state.dials, explorationRatio: ratio };
-        const card = currentCard();
-        const restoreSlide = slideIndex;
-        persistTastePatch({ dials: nextDials }, { localOnly: true });
-        invalidateStreamCaches();
-        try {
-          await putTaste({ dials: nextDials });
-        } catch {}
-        await loadActiveDeck({
-          restorePostId: card?.id || null,
-          restoreSlide
-        });
-      });
-    }
+    sheetMount.innerHTML = renderTuneCompactSheetHtml();
     return;
   }
 
@@ -8973,6 +10690,21 @@ window.addEventListener('popstate', async (event) => {
   } else if (layer === 'tune') {
     openTuneDrawer();
     return;
+  } else if (layer === 'settings' && location.pathname === '/settings') {
+    openSettingsPage(settingsSection || 'reading', { replaceHistory: true });
+    return;
+  } else if (layer === 'profile' && location.pathname === '/profile') {
+    openProfilePage({ replaceHistory: true });
+    return;
+  } else if (layer === 'public-profile') {
+    const publicMatch = location.pathname.match(/^\/u\/([^/]+)$/);
+    if (publicMatch) {
+      const username = safeDecodeRouteSegment(publicMatch[1]);
+      if (username) {
+        await openPublicProfile(username, { replaceHistory: true });
+        return;
+      }
+    }
   } else if (layer === 'search') {
     openSearchSheet();
     return;
@@ -9221,6 +10953,14 @@ appEl.addEventListener('click', async (e) => {
       if (!state.onboardingComplete) {
         renderOnboarding();
         restoreFocusDescriptor(focusDesc);
+      } else if (isTuneSurfaceOpen()) {
+        const card = currentCard();
+        await loadActiveDeck({
+          restorePostId: card?.id || null,
+          restoreSlide: slideIndex
+        });
+        renderSheet();
+        restoreFocusDescriptor(focusDesc);
       } else {
         trigger.setAttribute('aria-pressed', exists ? 'false' : 'true');
         const card = currentCard();
@@ -9228,11 +10968,13 @@ appEl.addEventListener('click', async (e) => {
           restorePostId: card?.id || null,
           restoreSlide: slideIndex
         });
+        restoreFocusDescriptor(focusDesc);
       }
       break;
     }
     case 'finish-onboarding': {
-      if (state.selectedTopics.length < 3 && state.importedFeeds.length === 0) return;
+      const skip = trigger.getAttribute('data-skip') === 'true';
+      if (!skip && state.selectedTopics.length < 3 && state.importedFeeds.length === 0) return;
       persistTastePatch({ onboardingComplete: true });
       heroEnteredAt = performance.now();
       renderOnboarding();
@@ -9311,22 +11053,20 @@ appEl.addEventListener('click', async (e) => {
     case 'set-reader-font': {
       const val = trigger.getAttribute('data-value');
       applyReaderTypographyPreservingScroll({ fontFamily: val });
+      if (isTuneSurfaceOpen()) renderSheet();
       break;
     }
     case 'set-reader-size': {
       const val = trigger.getAttribute('data-value');
       applyReaderTypographyPreservingScroll({ fontSize: val });
+      if (isTuneSurfaceOpen()) renderSheet();
       break;
     }
     case 'set-theme': {
       const val = trigger.getAttribute('data-value');
       persistTastePatch({ theme: val });
       if (aaPopoverOpen) patchAaPopoverInPlace();
-      if (tuneDrawerOpen) {
-        sheetMount.querySelectorAll('[data-action="set-theme"]').forEach((btn) => {
-          btn.setAttribute('aria-pressed', btn.getAttribute('data-value') === val ? 'true' : 'false');
-        });
-      }
+      if (isTuneSurfaceOpen()) renderSheet();
       renderStream();
       break;
     }
@@ -9618,7 +11358,7 @@ appEl.addEventListener('click', async (e) => {
         }
       }
       if (!article) break;
-      savedShelfOpen = false;
+      closeSheetSurfacesForReader();
       renderSheet();
       openReaderFor(article, null);
       break;
@@ -9702,7 +11442,7 @@ appEl.addEventListener('click', async (e) => {
         savedHighlights = savedHighlights.map(patchPending);
         readerNoteEditingId = null;
         patchReaderHighlights();
-        if (savedShelfOpen && savedView === 'highlights') patchSavedResultsAndCount();
+        patchHighlightShelfUi();
         showToast(note ? 'Note saved offline' : 'Note cleared offline');
         break;
       }
@@ -9721,7 +11461,7 @@ appEl.addEventListener('click', async (e) => {
         }
         readerNoteEditingId = null;
         patchReaderHighlights();
-        if (savedShelfOpen && savedView === 'highlights') patchSavedResultsAndCount();
+        patchHighlightShelfUi();
         showToast(updated?.note ? 'Note saved' : 'Note cleared');
       } catch {
         if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
@@ -9743,7 +11483,7 @@ appEl.addEventListener('click', async (e) => {
         savedHighlights = savedHighlights.filter((item) => item.id !== highlightId);
         patchReaderHighlights();
         applyReaderHighlights();
-        if (savedShelfOpen && savedView === 'highlights') patchSavedResultsAndCount();
+        patchHighlightShelfUi();
         showToast('Queued highlight removed', {
           undoLabel: pendingItem ? 'Undo' : null,
           onUndo: () => restorePendingHighlight(pendingItem)
@@ -9782,7 +11522,8 @@ appEl.addEventListener('click', async (e) => {
         if (readerNoteEditingId === highlightId) readerNoteEditingId = null;
         savedHighlights = savedHighlights.filter((item) => item.id !== highlightId);
         readerHighlights = readerHighlights.filter((item) => item.id !== highlightId);
-        if (savedShelfOpen) patchSavedResultsAndCount();
+        if (profileOpen) renderSheet();
+        else if (savedShelfOpen) patchSavedResultsAndCount();
         if (readerState) {
           patchReaderHighlights();
           applyReaderHighlights();
@@ -9834,14 +11575,14 @@ appEl.addEventListener('click', async (e) => {
         }
       }
       if (!art) break;
-      savedShelfOpen = false;
+      closeSheetSurfacesForReader();
       renderSheet();
       openReaderFor(art, null);
       break;
     }
     case 'open-article-from-saved': {
       const art = articleById.get(trigger.getAttribute('data-article-id'));
-      savedShelfOpen = false;
+      closeSheetSurfacesForReader();
       renderSheet();
       openReaderFor(art, null);
       break;
@@ -9863,9 +11604,6 @@ appEl.addEventListener('click', async (e) => {
       });
       break;
     }
-    case 'jump-tune-account':
-      focusTuneAccountBox();
-      break;
     case 'open-account':
       openAccountSheet();
       break;
@@ -9873,9 +11611,128 @@ appEl.addEventListener('click', async (e) => {
       closeActiveModal();
       break;
     case 'open-account-settings':
-      accountOpen = false;
-      openTuneDrawer();
-      requestAnimationFrame(focusTuneAccountBox);
+      openSettingsPage('account');
+      break;
+    case 'open-settings':
+      openSettingsPage(trigger.getAttribute('data-section') || 'reading');
+      break;
+    case 'close-settings':
+      closeActiveModal();
+      break;
+    case 'set-settings-section': {
+      const section = trigger.getAttribute('data-section');
+      if (SETTINGS_SECTIONS.some(([id]) => id === section)) {
+        settingsSection = section;
+        renderSheet();
+        const body = sheetMount.querySelector('.settings-body');
+        if (body) body.scrollTop = 0;
+      }
+      break;
+    }
+    case 'toggle-show-card-meta': {
+      const next = state.readerPrefs.showCardMeta === false;
+      persistTastePatch({ readerPrefs: { ...state.readerPrefs, showCardMeta: next } });
+      renderSheet();
+      renderStream();
+      break;
+    }
+    case 'toggle-large-reader-text': {
+      const next = state.readerPrefs.fontSize === 'lg' ? 'md' : 'lg';
+      persistTastePatch({ readerPrefs: { ...state.readerPrefs, fontSize: next } });
+      if (aaPopoverOpen) patchAaPopoverInPlace();
+      if (isTuneSurfaceOpen()) renderSheet();
+      renderStream();
+      break;
+    }
+    case 'toggle-reduce-motion': {
+      const next = !state.readerPrefs.reduceMotion;
+      persistTastePatch({ readerPrefs: { ...state.readerPrefs, reduceMotion: next } });
+      if (isTuneSurfaceOpen()) renderSheet();
+      break;
+    }
+    case 'open-profile':
+      openProfilePage();
+      break;
+    case 'close-profile':
+      closeActiveModal();
+      break;
+    case 'open-profile-edit':
+      profileEditing = true;
+      renderSheet();
+      requestAnimationFrame(() => {
+        const input = document.getElementById('profile-display-name');
+        if (input instanceof HTMLInputElement) input.focus({ preventScroll: true });
+      });
+      break;
+    case 'cancel-profile-edit':
+      profileEditing = false;
+      renderSheet();
+      break;
+    case 'share-profile':
+      await handleShareProfile();
+      break;
+    case 'view-public-profile': {
+      const user = authState.user || {};
+      if (!user.username) break;
+      if (!user.publicProfile) {
+        showToast('Your profile is private. Turn on Public profile in Edit profile to share it.');
+        break;
+      }
+      await openPublicProfile(user.username);
+      break;
+    }
+    case 'set-profile-tab': {
+      const next = trigger.getAttribute('data-value');
+      if (PROFILE_TABS.some(([id]) => id === next)) {
+        profileTab = next;
+        renderSheet();
+      }
+      break;
+    }
+    case 'profile-bottom-nav': {
+      const target = trigger.getAttribute('data-target');
+      if (target === 'profile') {
+        const body = sheetMount.querySelector('.profile-body');
+        if (body) body.scrollTo({ top: 0, behavior: scrollBehavior() });
+        break;
+      }
+      if (target === 'browse') {
+        closeProfileState();
+        try {
+          history.replaceState({ riffleLayer: 'base' }, '', '/');
+        } catch {}
+        openBrowseSheet();
+        break;
+      }
+      if (target === 'saved') {
+        closeProfileState();
+        openSavedPage('articles');
+        break;
+      }
+      closeActiveModal();
+      break;
+    }
+    case 'close-public-profile':
+      closeActiveModal();
+      break;
+    case 'retry-public-profile': {
+      const username = trigger.getAttribute('data-username') || publicProfileUsername;
+      if (username) await loadPublicProfile(username);
+      break;
+    }
+    case 'set-public-profile-tab': {
+      const next = trigger.getAttribute('data-value');
+      if (['saved', 'highlights', 'following'].includes(next)) {
+        publicProfileTab = next;
+        renderSheet();
+      }
+      break;
+    }
+    case 'toggle-follow-reader':
+      await toggleFollowReader(trigger.getAttribute('data-username'));
+      break;
+    case 'open-public-saved-article':
+      await openPublicSavedArticle(trigger.getAttribute('data-article-id'));
       break;
     case 'close-tune':
       closeActiveModal();
@@ -10109,7 +11966,7 @@ appEl.addEventListener('click', async (e) => {
           );
         }
         showToast(nextStatus === 'paused' ? 'Feed paused' : 'Feed resumed');
-        if (tuneDrawerOpen) renderSheet();
+        if (isTuneSurfaceOpen()) renderSheet();
       } catch (err) {
         if (trigger instanceof HTMLButtonElement) trigger.disabled = false;
         const message = err?.payload?.error || 'Could not update feed.';
@@ -10147,7 +12004,7 @@ appEl.addEventListener('click', async (e) => {
         }
         invalidateStreamCaches();
         showToast('Feed removed');
-        if (tuneDrawerOpen) renderSheet();
+        if (isTuneSurfaceOpen()) renderSheet();
         const card = currentCard();
         loadActiveDeck({ restorePostId: card?.id || null, restoreSlide: slideIndex }).catch(() => {});
       } catch (err) {
@@ -10183,7 +12040,7 @@ toastRegion.addEventListener('click', (e) => {
 
 sheetMount.addEventListener('input', (e) => {
   const target = e.target;
-  if (!(target instanceof HTMLInputElement)) return;
+  if (!(target instanceof HTMLInputElement) && !(target instanceof HTMLTextAreaElement)) return;
   if (target.id === 'search-input') {
     searchQuery = target.value;
     scheduleSearch();
@@ -10194,9 +12051,23 @@ sheetMount.addEventListener('input', (e) => {
     patchSavedResultsAndCount();
     return;
   }
+  if (target.id === 'profile-search') {
+    savedQuery = target.value;
+    patchProfileResults();
+    return;
+  }
   if (target.id === 'browse-search') {
     browseQuery = target.value;
     patchBrowseResults();
+    return;
+  }
+  if (
+    target.id === 'profile-display-name' ||
+    target.id === 'profile-bio' ||
+    target.id === 'profile-website'
+  ) {
+    updateProfileEditPreview();
+    return;
   }
   if (target.id === 'add-feed-url') {
     discoverSiteUrl = '';
@@ -10206,6 +12077,12 @@ sheetMount.addEventListener('input', (e) => {
 sheetMount.addEventListener('change', (e) => {
   if (e.target instanceof HTMLSelectElement && e.target.id === 'tune-admin-backfill-feed') {
     patchBackfillStatuses();
+  }
+  if (
+    e.target instanceof HTMLInputElement &&
+    ['profile-public', 'profile-show-saved', 'profile-show-highlights'].includes(e.target.id)
+  ) {
+    updateProfileEditPreview();
   }
 });
 
@@ -10219,6 +12096,8 @@ sheetMount.addEventListener('submit', (e) => {
     handleChangePassword(submit);
   } else if (form.getAttribute('data-account-form') === 'create-user') {
     handleCreateUser(submit);
+  } else if (form.getAttribute('data-account-form') === 'profile') {
+    handleProfileSave(form, submit);
   }
 });
 
@@ -10287,7 +12166,7 @@ opmlFileInput.addEventListener('change', async (e) => {
       renderOnboarding();
     } else {
       await loadActiveDeck();
-      if (tuneDrawerOpen) await refreshTuneFeeds();
+      if (isTuneSurfaceOpen()) await refreshTuneFeeds();
     }
   } catch (err) {
     const message = errorMessageForAction(err, 'Could not import that OPML file.');
@@ -10473,7 +12352,7 @@ attachGestures({
     if (c) toggleMuteBlog(c.feedId);
   },
   onToggleTune: () => {
-    if (tuneDrawerOpen) {
+    if (tuneDrawerOpen || settingsOpen) {
       closeActiveModal();
     } else {
       openTuneDrawer();

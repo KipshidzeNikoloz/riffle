@@ -249,6 +249,35 @@ export async function changePassword({ currentPassword, newPassword }) {
   });
 }
 
+export async function updateProfile(payload = {}) {
+  return requestJson('/api/auth/profile', {
+    method: 'PATCH',
+    body: JSON.stringify(payload)
+  });
+}
+
+export async function getReaderProfile(username) {
+  return requestJson(`/api/readers/${encodeURIComponent(username)}`);
+}
+
+export async function followReader(username) {
+  return requestJson(`/api/readers/${encodeURIComponent(username)}/follow`, {
+    method: 'POST',
+    body: JSON.stringify({})
+  });
+}
+
+export async function unfollowReader(username) {
+  return requestJson(`/api/readers/${encodeURIComponent(username)}/follow`, {
+    method: 'DELETE',
+    body: JSON.stringify({})
+  });
+}
+
+export async function listReaders() {
+  return requestJson('/api/readers');
+}
+
 export async function listUsers() {
   return requestJson('/api/users');
 }
