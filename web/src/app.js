@@ -320,7 +320,6 @@ function clearInMemorySessionState() {
   savedShelfOpen = false;
   tuneDrawerOpen = false;
   settingsOpen = false;
-  profileOpen = false;
   publicProfileUsername = null;
   publicProfileData = null;
   moreSheetArticleId = null;
@@ -331,9 +330,7 @@ function clearInMemorySessionState() {
   discoveryDeckOpen = false;
   discoveryDeckItems = [];
   discoveryDeckIndex = 0;
-  moreBlogId = null;
   creatorFeedId = null;
-  accountOpen = false;
   discoveryDeckControls = loadDiscoveryDeckControls();
 }
 
@@ -371,14 +368,7 @@ let creatorProfileError = '';
 let creatorArchiveLoading = false;
 let creatorArchiveError = '';
 let creatorProfileToken = 0;
-let creatorTab = 'latest';
-let moreBlogId = null;
-let moreBlogProfile = null;
-let moreBlogArticles = [];
-let moreBlogRelated = [];
-let moreBlogLoading = false;
-let moreBlogError = '';
-let moreBlogToken = 0;
+let creatorTab = 'posts';
 let discoveryData = null;
 let discoveryLoading = false;
 let discoveryError = '';
@@ -413,9 +403,8 @@ let tuneFeedsLoading = false;
 let tuneFeedsError = '';
 let settingsOpen = false;
 let settingsSection = 'reading';
-let profileOpen = false;
-let profileTab = 'articles';
-let profileEditing = false;
+let settingsOrigin = { type: 'stream' };
+let settingsSectionSteps = 0;
 let profileShareBusy = false;
 let profileShareUrl = '';
 let publicProfileUsername = null;
@@ -469,7 +458,6 @@ let searchBlogAppendToken = 0;
 let searchBlogsHasMore = false;
 let searchBlogsLoadingMore = false;
 let browseOpen = false;
-let accountOpen = false;
 let browseFeeds = [];
 let browseFeedsLoading = false;
 let browseFeedsError = '';
@@ -1163,15 +1151,12 @@ function isModalOpen() {
       creatorFeedId ||
       tuneDrawerOpen ||
       settingsOpen ||
-      profileOpen ||
       publicProfileUsername ||
       moreSheetArticleId ||
       searchOpen ||
       browseOpen ||
       packId ||
-      discoveryDeckOpen ||
-      moreBlogId ||
-      accountOpen
+      discoveryDeckOpen
   );
 }
 
@@ -1213,15 +1198,12 @@ function hasSheetOverlayOpen() {
       creatorFeedId ||
       tuneDrawerOpen ||
       settingsOpen ||
-      profileOpen ||
       publicProfileUsername ||
       moreSheetArticleId ||
       searchOpen ||
       browseOpen ||
       packId ||
-      discoveryDeckOpen ||
-      moreBlogId ||
-      accountOpen
+      discoveryDeckOpen
   );
 }
 
@@ -1285,16 +1267,13 @@ const OVERLAY_HISTORY_LAYERS = new Set([
   'saved',
   'tune',
   'settings',
-  'profile',
   'public-profile',
   'more',
-  'more-blog',
   'search',
   'creator',
   'browse',
   'pack',
-  'deck',
-  'account'
+  'deck'
 ]);
 const DISCOVERY_HISTORY_LAYERS = new Set(['browse', 'pack', 'deck']);
 
@@ -1372,16 +1351,13 @@ function restoreFocusDescriptor(desc) {
 function layerForOpenModal() {
   if (searchOpen) return 'search';
   if (moreSheetArticleId) return 'more';
-  if (moreBlogId) return 'more-blog';
   if (savedShelfOpen) return 'saved';
   if (tuneDrawerOpen) return 'tune';
   if (settingsOpen) return 'settings';
-  if (profileOpen) return 'profile';
   if (publicProfileUsername) return 'public-profile';
   if (packId) return 'pack';
   if (discoveryDeckOpen) return 'deck';
   if (browseOpen) return 'browse';
-  if (accountOpen) return 'account';
   if (creatorFeedId) return 'creator';
   if (readerState) return 'reader';
   return null;
@@ -1396,19 +1372,15 @@ function canonicalUrlForHistoryLayer(layer) {
   if (layer === 'reader' && readerState?.articleId) {
     return `/articles/${encodeURIComponent(readerState.articleId)}`;
   }
-  if (layer === 'settings') return '/settings';
-  if (layer === 'profile') return '/profile';
+  if (layer === 'settings') return `/settings/${settingsSection || 'reading'}`;
   if (layer === 'public-profile' && publicProfileUsername) {
     return `/u/${encodeURIComponent(publicProfileUsername)}`;
   }
   if (layer === 'saved') return savedViewRoute(savedView);
   if (layer === 'creator' && creatorFeedId) {
-    return `/feeds/${encodeURIComponent(creatorFeedId)}`;
+    return `/blogs/${encodeURIComponent(creatorFeedId)}`;
   }
-  if (layer === 'more-blog' && moreBlogId) {
-    return `/feeds/${encodeURIComponent(moreBlogId)}`;
-  }
-  if (layer === 'browse') return '/browse';
+  if (layer === 'browse') return '/discover';
   if (layer === 'pack' && packId) return `/browse/packs/${encodeURIComponent(packId)}`;
   if (layer === 'deck') return '/browse/deck';
   if (layer === 'blog' && scopedBlogId) {
@@ -1442,10 +1414,7 @@ function pushOrReplaceUiLayer(layer, url = null, { replace = false, from = null 
       if (DISCOVERY_HISTORY_LAYERS.has(cur)) {
         payload.riffleUnder = cur;
         history.pushState(payload, '', targetUrl);
-      } else if (
-        layer === 'reader' &&
-        ['saved', 'profile', 'public-profile', 'creator'].includes(cur)
-      ) {
+      } else if (layer === 'reader' && ['saved', 'public-profile', 'creator'].includes(cur)) {
         payload.riffleUnder = cur;
         history.pushState(payload, '', targetUrl);
       } else if (OVERLAY_HISTORY_LAYERS.has(cur)) {
@@ -1473,10 +1442,8 @@ function updateLayerUrl(url) {
 
 function syncDocumentTitle() {
   let title = 'Riffle';
-  if (moreBlogId) {
-    title = `${blogById.get(moreBlogId)?.title || 'Blog'} · More from blog · Riffle`;
-  } else if (creatorFeedId) {
-    title = creatorProfile?.title ? `${creatorProfile.title} · Riffle` : 'Creator · Riffle';
+  if (creatorFeedId) {
+    title = creatorProfile?.title ? `${creatorProfile.title} · Riffle` : 'Blog · Riffle';
   } else if (readerState) {
     const article = articleById.get(readerState.articleId);
     title = article?.title ? `${article.title} · Riffle` : 'Reader · Riffle';
@@ -1488,15 +1455,11 @@ function syncDocumentTitle() {
     title = 'Discover · Riffle';
   } else if (settingsOpen) {
     title = 'Settings · Riffle';
-  } else if (profileOpen) {
-    title = 'Profile · Riffle';
   } else if (publicProfileUsername) {
     const name = publicProfileData?.profile?.displayName || `@${publicProfileUsername}`;
     title = `${name} · Riffle`;
-  } else if (accountOpen) {
-    title = 'Account · Riffle';
   } else if (savedShelfOpen) {
-    title = `${SAVED_VIEW_LABELS[savedView] || 'Saved'} · Riffle`;
+    title = `${SAVED_VIEW_LABELS[savedView] || 'Library'} · Riffle`;
   } else if (scopedBlogId) {
     title = `${blogById.get(scopedBlogId)?.title || 'Blog'} · Riffle`;
   }
@@ -1515,10 +1478,7 @@ function popOverlayHistoryLayer() {
     } catch {}
     return;
   }
-  if (
-    currentLayer !== 'reader' &&
-    ['saved', 'profile', 'public-profile', 'creator'].includes(under)
-  ) {
+  if (currentLayer !== 'reader' && ['saved', 'public-profile', 'creator'].includes(under)) {
     // Let popstate reopen the overlay that was underneath (e.g. reader -> blog profile).
     try {
       history.back();
@@ -2364,27 +2324,21 @@ async function enterBlogStream(blogId, { avoidArticleId = null, replaceHistory =
     creatorFeedId ||
     tuneDrawerOpen ||
     settingsOpen ||
-    profileOpen ||
     publicProfileUsername ||
     moreSheetArticleId ||
     searchOpen ||
     browseOpen ||
     packId ||
-    discoveryDeckOpen ||
-    moreBlogId ||
-    accountOpen
+    discoveryDeckOpen
   ) {
     if (readerState) closeReaderState();
     savedShelfOpen = false;
     if (creatorFeedId) clearCreatorProfileState();
     if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
-    if (profileOpen) closeProfileState();
     if (publicProfileUsername) closePublicProfileState();
     moreSheetArticleId = null;
     searchOpen = false;
     if (browseOpen || packId || discoveryDeckOpen) clearDiscoveryPageState();
-    if (moreBlogId) clearMoreBlogState();
-    accountOpen = false;
     renderSheet();
     syncBackgroundInert();
   }
@@ -2603,14 +2557,6 @@ function captureReaderOrigin() {
       filter: savedFilter
     };
   }
-  if (profileOpen) {
-    return {
-      type: 'profile',
-      tab: profileTab,
-      query: savedQuery,
-      filter: savedFilter
-    };
-  }
   if (publicProfileUsername) {
     return {
       type: 'public-profile',
@@ -2644,14 +2590,6 @@ function restoreReaderOrigin(origin) {
     savedFilter = origin.filter || 'all';
     return true;
   }
-  if (origin.type === 'profile') {
-    profileOpen = true;
-    profileEditing = false;
-    profileTab = origin.tab;
-    savedQuery = origin.query || '';
-    savedFilter = origin.filter || 'all';
-    return true;
-  }
   if (origin.type === 'public-profile') {
     publicProfileUsername = origin.username;
     publicProfileTab = origin.tab || 'saved';
@@ -2664,7 +2602,7 @@ function restoreReaderOrigin(origin) {
   }
   if (origin.type === 'creator') {
     creatorFeedId = origin.feedId;
-    creatorTab = origin.tab || 'latest';
+    creatorTab = origin.tab === 'blogroll' ? 'blogroll' : 'posts';
     creatorProfile = origin.profile;
     creatorRelatedBlogs = origin.related || [];
     creatorArchive = origin.archive || [];
@@ -2680,15 +2618,15 @@ function restoreReaderOrigin(origin) {
 
 function readerBackUi() {
   const origin = readerState?.returnContext || null;
-  let destination = 'stream';
+  let destination = 'Stream';
   if (origin) {
-    if (origin.type === 'saved') destination = 'Saved';
-    else if (origin.type === 'profile' || origin.type === 'public-profile') destination = 'Profile';
+    if (origin.type === 'saved') destination = 'Library';
+    else if (origin.type === 'public-profile') destination = 'Profile';
     else if (origin.type === 'creator') destination = 'Blog';
   } else if (readerState?.returnToSearchQuery) {
     destination = 'Search';
   }
-  const full = destination === 'stream' ? 'Back to stream' : `Back to ${destination}`;
+  const full = `Back to ${destination}`;
   return { full, short: 'Back' };
 }
 
@@ -2796,13 +2734,6 @@ function closeTuneDrawerState() {
   pollObservedSyncing = false;
 }
 
-function closeProfileState() {
-  profileOpen = false;
-  profileEditing = false;
-  profileShareBusy = false;
-  profileShareUrl = '';
-}
-
 function closePublicProfileState() {
   publicProfileToken += 1;
   publicProfileUsername = null;
@@ -2816,7 +2747,6 @@ function closePublicProfileState() {
 
 function closeSheetSurfacesForReader() {
   savedShelfOpen = false;
-  closeProfileState();
   if (publicProfileUsername) closePublicProfileState();
   if (settingsOpen || tuneDrawerOpen) closeTuneDrawerState();
 }
@@ -2873,9 +2803,6 @@ function closeActiveModal() {
   if (moreSheetArticleId) {
     moreSheetArticleId = null;
     renderSheet();
-  } else if (moreBlogId) {
-    clearMoreBlogState();
-    renderSheet();
   } else if (creatorFeedId) {
     clearCreatorProfileState();
     renderSheet();
@@ -2883,13 +2810,15 @@ function closeActiveModal() {
     savedShelfOpen = false;
     renderSheet();
   } else if (settingsOpen) {
+    if (!suppressHistoryBackOnClose) {
+      closeSettingsPage();
+      return;
+    }
     closeTuneDrawerState();
+    settingsOrigin = { type: 'stream' };
     renderSheet();
   } else if (tuneDrawerOpen) {
     closeTuneDrawerState();
-    renderSheet();
-  } else if (profileOpen) {
-    closeProfileState();
     renderSheet();
   } else if (publicProfileUsername) {
     closePublicProfileState();
@@ -2904,9 +2833,6 @@ function closeActiveModal() {
     renderSheet();
   } else if (browseOpen) {
     browseOpen = false;
-    renderSheet();
-  } else if (accountOpen) {
-    accountOpen = false;
     renderSheet();
   } else if (readerState) {
     const returnQuery = closeReaderState();
@@ -3406,31 +3332,16 @@ function loadTuneSupportData() {
     });
 }
 
-function isDesktopSettingsViewport() {
-  return (
-    typeof window !== 'undefined' &&
-    typeof window.matchMedia === 'function' &&
-    window.matchMedia('(min-width: 900px)').matches
-  );
-}
-
 function openTuneDrawer() {
-  if (isDesktopSettingsViewport()) {
-    openSettingsPage('reading');
-    return;
-  }
   if (!isAuthenticatedStreamActive()) return;
   captureFocusForModal();
   if (readerState) closeReaderState();
   if (savedShelfOpen) savedShelfOpen = false;
-  if (accountOpen) accountOpen = false;
   if (browseOpen || packId || discoveryDeckOpen) clearDiscoveryPageState();
-  if (moreBlogId) clearMoreBlogState();
   if (searchOpen) searchOpen = false;
   if (creatorFeedId) clearCreatorProfileState();
-  if (profileOpen) closeProfileState();
   if (publicProfileUsername) closePublicProfileState();
-  if (settingsOpen) settingsOpen = false;
+  if (settingsOpen) closeTuneDrawerState();
   pushOrReplaceUiLayer('tune');
   tuneDrawerOpen = true;
   resetTuneSupportState();
@@ -3449,18 +3360,8 @@ function clearCreatorProfileState() {
   creatorProfileError = '';
   creatorArchiveLoading = false;
   creatorArchiveError = '';
-  creatorTab = 'latest';
+  creatorTab = 'posts';
   creatorProfileToken += 1;
-}
-
-function clearMoreBlogState() {
-  moreBlogId = null;
-  moreBlogProfile = null;
-  moreBlogArticles = [];
-  moreBlogRelated = [];
-  moreBlogLoading = false;
-  moreBlogError = '';
-  moreBlogToken += 1;
 }
 
 function clearPackState() {
@@ -3493,7 +3394,6 @@ function clearDiscoveryPageState() {
 function closeExistingSurfacesForDiscovery() {
   if (readerState) closeReaderState();
   if (savedShelfOpen) savedShelfOpen = false;
-  if (accountOpen) accountOpen = false;
   if (searchOpen) {
     searchOpen = false;
     clearTimeout(searchDebounceTimer);
@@ -3505,9 +3405,7 @@ function closeExistingSurfacesForDiscovery() {
   }
   if (creatorFeedId) clearCreatorProfileState();
   if (moreSheetArticleId) moreSheetArticleId = null;
-  if (moreBlogId) clearMoreBlogState();
   if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
-  if (profileOpen) closeProfileState();
   if (publicProfileUsername) closePublicProfileState();
 }
 
@@ -3555,14 +3453,11 @@ async function openCreatorProfile(
     searchBlogsLoadingMore = false;
   }
   if (moreSheetArticleId) moreSheetArticleId = null;
-  if (moreBlogId) clearMoreBlogState();
   if (savedShelfOpen) savedShelfOpen = false;
   if (browseOpen || packId || discoveryDeckOpen) clearDiscoveryPageState();
-  if (accountOpen) accountOpen = false;
   if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
-  if (profileOpen) closeProfileState();
   if (publicProfileUsername) closePublicProfileState();
-  pushOrReplaceUiLayer('creator', `/feeds/${encodeURIComponent(feedId)}`, {
+  pushOrReplaceUiLayer('creator', `/blogs/${encodeURIComponent(feedId)}`, {
     replace: replaceHistory
   });
   creatorFeedId = feedId;
@@ -3573,9 +3468,11 @@ async function openCreatorProfile(
   creatorProfileError = '';
   creatorArchiveLoading = false;
   creatorArchiveError = '';
-  creatorTab = ['latest', 'archive', 'about', 'related'].includes(initialTab)
+  creatorTab = ['posts', 'blogroll'].includes(initialTab)
     ? initialTab
-    : 'latest';
+    : initialTab === 'related'
+    ? 'blogroll'
+    : 'posts';
   const token = ++creatorProfileToken;
   renderSheet();
   syncBackgroundInert();
@@ -3648,6 +3545,42 @@ async function loadMoreCreatorArchive() {
   }
 }
 
+function renderCreatorPostListHtml(articles) {
+  return `<div class="creator-archive-list">
+    ${articles
+      .map((article) => {
+        const mins = Number(article.estimatedReadMinutes) || 1;
+        const coverUrl = article.heroImage
+          ? proxiedMediaUrl(article.heroImage.proxiedUrl || article.heroImage.url)
+          : '';
+        const excerpt = article.hookExcerpt ? trimHeroExcerpt(article.hookExcerpt, 170) : '';
+        return `<button
+          type="button"
+          class="creator-archive-item"
+          data-action="open-creator-article"
+          data-article-id="${esc(article.id)}"
+        >
+          ${
+            coverUrl
+              ? `<span class="creator-archive-thumb"><img src="${esc(coverUrl)}" alt="" draggable="false" loading="lazy" decoding="async" /></span>`
+              : ''
+          }
+          <span class="creator-archive-text">
+            <span class="creator-archive-title" dir="auto">${esc(article.title || 'Untitled')}</span>
+            ${excerpt ? `<span class="creator-archive-excerpt" dir="auto">${esc(excerpt)}</span>` : ''}
+            <span class="creator-archive-meta">${esc(formatAge(article.publishedAt))} · ${mins} min read</span>
+          </span>
+        </button>`;
+      })
+      .join('')}
+  </div>`;
+}
+
+function creatorArchiveRest() {
+  const lead = creatorArchive[0] || null;
+  return lead ? creatorArchive.slice(1) : creatorArchive;
+}
+
 function renderCreatorArchiveItemsHtml() {
   if (creatorArchiveLoading && creatorArchive.length === 0) {
     return `<p class="saved-empty" role="status">Loading posts…</p>`;
@@ -3655,29 +3588,13 @@ function renderCreatorArchiveItemsHtml() {
   if (creatorArchiveError && creatorArchive.length === 0) {
     return `<p class="saved-empty" role="alert">${esc(creatorArchiveError)}</p>`;
   }
-  if (creatorArchive.length === 0) {
-    return `<p class="saved-empty">No posts indexed from this blog yet.</p>`;
+  const rest = creatorArchiveRest();
+  if (rest.length === 0) {
+    return `<p class="saved-empty">${
+      creatorArchive.length > 0 ? 'No older posts indexed yet.' : 'No posts indexed from this blog yet.'
+    }</p>`;
   }
-  return `
-    <div class="creator-archive-list">
-      ${creatorArchive
-        .map((article) => {
-          const mins = Number(article.estimatedReadMinutes) || 1;
-          return `
-            <button
-              type="button"
-              class="creator-archive-item"
-              data-action="open-creator-article"
-              data-article-id="${esc(article.id)}"
-            >
-              <span class="creator-archive-title" dir="auto">${esc(article.title || 'Untitled')}</span>
-              <span class="creator-archive-meta">${esc(formatAge(article.publishedAt))} · ${mins} min read</span>
-            </button>
-          `;
-        })
-        .join('')}
-    </div>
-  `;
+  return renderCreatorPostListHtml(rest);
 }
 
 function renderCreatorArchiveMoreHtml() {
@@ -3766,7 +3683,7 @@ function renderCreatorLinkedCardsHtml() {
   </div>`;
 }
 
-function renderCreatorLatestTabHtml(profile) {
+function renderCreatorPostsTabHtml(profile) {
   const lead = creatorArchive[0] || null;
   if (creatorArchiveLoading && !lead) {
     return `<p class="saved-empty" role="status">Loading posts…</p>`;
@@ -3791,8 +3708,7 @@ function renderCreatorLatestTabHtml(profile) {
   const coverUrl = lead.heroImage
     ? proxiedMediaUrl(lead.heroImage.proxiedUrl || lead.heroImage.url)
     : '';
-  const rest = creatorArchive.slice(1, 7);
-  const relatedChips = creatorRelatedBlogs.slice(0, 4);
+  const rest = creatorArchiveRest();
   return `
     <section class="creator-featured-card" aria-label="Latest post">
       ${
@@ -3801,7 +3717,7 @@ function renderCreatorLatestTabHtml(profile) {
           : ''
       }
       <div class="creator-featured-body">
-        <span class="creator-section-title">Latest post</span>
+        <span class="creator-section-title">Featured latest post</span>
         <h3 class="creator-featured-title" dir="auto">${esc(lead.title || 'Untitled')}</h3>
         ${
           lead.hookExcerpt
@@ -3822,189 +3738,67 @@ function renderCreatorLatestTabHtml(profile) {
           <button
             type="button"
             class="btn-secondary"
-            data-action="set-creator-tab"
-            data-value="archive"
+            data-action="enter-blog-stream"
+            data-blog-id="${esc(profile.id)}"
           >
-            Browse all posts
+            Read stream
           </button>
         </div>
       </div>
     </section>
-    ${
-      rest.length
-        ? `<section class="creator-recent" aria-label="Recent posts">
-            <div class="creator-section-head">
-              <h3 class="creator-section-title">Recent posts</h3>
-              <span class="creator-archive-count">${creatorArchive.length} loaded</span>
-            </div>
-            <div class="creator-archive-list">
-              ${rest
-                .map((article) => {
-                  const mins = Number(article.estimatedReadMinutes) || 1;
-                  return `
-                    <button
-                      type="button"
-                      class="creator-archive-item"
-                      data-action="open-creator-article"
-                      data-article-id="${esc(article.id)}"
-                    >
-                      <span class="creator-archive-title" dir="auto">${esc(article.title || 'Untitled')}</span>
-                      <span class="creator-archive-meta">${esc(formatAge(article.publishedAt))} · ${mins} min read</span>
-                    </button>`;
-                })
-                .join('')}
-            </div>
-          </section>`
-        : ''
-    }
-    ${
-      relatedChips.length
-        ? `<section class="creator-linked-compact" aria-label="Linked by this blog">
-            <div class="creator-section-head">
-              <h3 class="creator-section-title">Linked by this blog</h3>
-              <button type="button" class="btn-link" data-action="set-creator-tab" data-value="related">See all</button>
-            </div>
-            <div class="creator-linked-chips">
-              ${relatedChips
-                .map(
-                  (peer) => `<button
-                    type="button"
-                    class="creator-linked-chip"
-                    data-action="open-creator-profile"
-                    data-blog-id="${esc(peer.id)}"
-                  >${esc(peer.title || 'Untitled Blog')}</button>`
-                )
-                .join('')}
-            </div>
-          </section>`
-        : ''
-    }
+    <section class="creator-archive" aria-label="All posts">
+      <div class="creator-section-head">
+        <h3 class="creator-section-title">All posts</h3>
+        <span class="creator-archive-count">${
+          creatorArchive.length
+            ? `${creatorArchive.length}${creatorArchiveCursor ? '+' : ''} ${creatorArchive.length === 1 ? 'post' : 'posts'}`
+            : ''
+        }</span>
+      </div>
+      <div id="creator-archive-list">${renderCreatorArchiveItemsHtml()}</div>
+      <div id="creator-archive-more">${renderCreatorArchiveMoreHtml()}</div>
+    </section>
   `;
 }
 
-function renderCreatorArchiveTabHtml() {
-  return `<section class="creator-archive" aria-label="Archive">
-    <div class="creator-section-head">
-      <h3 class="creator-section-title">All posts</h3>
-      <span class="creator-archive-count">${
-        creatorArchive.length
-          ? `${creatorArchive.length} ${creatorArchive.length === 1 ? 'post' : 'posts'} loaded`
-          : ''
-      }</span>
-    </div>
-    <div id="creator-archive-list">${renderCreatorArchiveItemsHtml()}</div>
-    <div id="creator-archive-more">${renderCreatorArchiveMoreHtml()}</div>
-  </section>`;
-}
-
-function renderCreatorAboutTabHtml(profile) {
-  const isFollowing = state.followedFeedIds.includes(profile.id);
-  const isMuted = state.mutedFeedIds.includes(profile.id);
-  const topicLabels = creatorTopicLabels(profile);
-  const siteUrl = safeHttpUrl(profile.siteUrl);
-  const loadedCount = creatorArchive.length;
-  const postCountLabel =
-    loadedCount === 0
-      ? 'No indexed posts yet'
-      : creatorArchiveCursor
-      ? `${loadedCount}+ posts indexed`
-      : `${loadedCount} ${loadedCount === 1 ? 'post' : 'posts'} indexed`;
-  const updatedLabel = profile.lastFetchedAt
-    ? formatRelativeTime(profile.lastFetchedAt)
-    : 'Not synced yet';
-  return `
-    <section class="creator-about-card" aria-label="About this blog">
-      <span class="creator-section-title">About this blog</span>
-      <p class="creator-bio">${
-        profile.bio ? esc(profile.bio) : 'No bio has been added for this blog yet.'
-      }</p>
-      <dl class="creator-about-facts">
-        <div><dt>Domain</dt><dd>${esc(profile.domain || '—')}</dd></div>
-        ${profile.author ? `<div><dt>Author</dt><dd>${esc(profile.author)}</dd></div>` : ''}
-        <div><dt>Updated</dt><dd>${esc(updatedLabel)}</dd></div>
-        <div><dt>Posts</dt><dd>${esc(postCountLabel)}</dd></div>
-      </dl>
-      ${
-        topicLabels.length
-          ? `<div class="creator-topics" aria-label="Topics">${topicLabels
-              .map((label) => `<span class="creator-topic">${esc(label)}</span>`)
-              .join('')}</div>`
-          : ''
-      }
-      ${
-        siteUrl
-          ? `<a class="creator-about-site" href="${esc(siteUrl)}" target="_blank" rel="noopener noreferrer" data-action="creator-visit-site">Visit ${esc(profile.domain || 'site')} ${icon('external', { size: 13 })}</a>`
-          : ''
-      }
-    </section>
-    <section class="creator-relationship-card" aria-label="Reading relationship">
-      <span class="creator-section-title">Reading relationship</span>
-      <p class="creator-about-note">${
-        isFollowing
-          ? `You follow this blog. New posts can appear in Following and in your ranked stream.`
-          : `You are not following this blog yet. Follow it to keep up with new posts from this blog.`
-      }${isMuted ? ' This blog is muted, so its posts stay out of your stream until you unmute it.' : ''}</p>
-      <div class="creator-related-actions">
-        <button
-          type="button"
-          class="btn-primary ${isFollowing ? 'is-following' : ''}"
-          data-action="follow-blog"
-          data-blog-id="${esc(profile.id)}"
-          aria-pressed="${isFollowing ? 'true' : 'false'}"
-        >
-          ${icon(isFollowing ? 'following' : 'follow', { size: 15 })}
-          <span>${isFollowing ? 'Following' : 'Follow'}</span>
-        </button>
-        <button
-          type="button"
-          class="btn-secondary ${isMuted ? 'is-muted' : ''}"
-          data-action="mute-blog"
-          data-blog-id="${esc(profile.id)}"
-          aria-pressed="${isMuted ? 'true' : 'false'}"
-        >
-          ${icon('mute', { size: 15 })}
-          <span>${isMuted ? 'Unmute' : 'Mute'}</span>
-        </button>
-      </div>
-    </section>`;
-}
-
 function renderCreatorRelatedTabHtml() {
-  return `<section class="creator-related" aria-label="Linked by this blog">
+  return `<section class="creator-related" aria-label="Blogroll">
     <div class="creator-section-head">
-      <h3 class="creator-section-title">Linked by this blog</h3>
+      <h3 class="creator-section-title">Blogroll</h3>
       <span class="creator-archive-count">${creatorRelatedBlogs.length || ''}</span>
     </div>
-    <p class="creator-about-note">From this blog’s saved blogroll links.</p>
+    <p class="creator-about-note">Related blogs linked from this blog’s saved blogroll.</p>
     ${renderCreatorLinkedCardsHtml()}
   </section>`;
 }
 
 function renderCreatorTabPanelHtml(profile) {
-  if (creatorTab === 'archive') return renderCreatorArchiveTabHtml();
-  if (creatorTab === 'about') return renderCreatorAboutTabHtml(profile);
-  if (creatorTab === 'related') return renderCreatorRelatedTabHtml();
-  return renderCreatorLatestTabHtml(profile);
+  if (creatorTab === 'blogroll') return renderCreatorRelatedTabHtml();
+  return renderCreatorPostsTabHtml(profile);
 }
 
 function renderCreatorProfileSheetHtml() {
   const profile = creatorProfile;
+  const topbar = `<header class="discovery-topbar blog-topbar">
+    <button type="button" class="chrome-pill discovery-back-btn" data-action="close-creator" aria-label="Back">
+      ${icon('back', { size: 15 })}
+      <span>Back</span>
+    </button>
+    <span class="discovery-topbar-brand">
+      <span class="brand-orb" aria-hidden="true"></span>
+      <span class="brand-name">Riffle</span>
+    </span>
+    ${renderAppNavHtml('')}
+    ${renderPageTopbarUtilsHtml()}
+  </header>`;
   if (!profile) {
     return `
-      <div class="sheet-backdrop" data-action="close-backdrop">
-        <section class="sheet-panel creator-profile-panel" role="dialog" aria-modal="true" aria-labelledby="creator-profile-title">
-          <header class="sheet-header">
-            <div class="creator-profile-heading">
-              <span class="creator-profile-eyebrow">Blog profile</span>
-              <h2 id="creator-profile-title" class="sheet-title">${creatorProfileError ? 'Blog profile' : 'Loading…'}</h2>
-            </div>
-            <button type="button" class="sheet-close-btn" data-action="close-creator" aria-label="Close blog profile">
-              ${icon('close', { size: 18 })}
-            </button>
-          </header>
-          <div class="sheet-body creator-profile-body">
+      <div class="sheet-backdrop is-blog-page" data-action="close-backdrop">
+        <section class="sheet-panel blog-page-panel" role="dialog" aria-modal="true" aria-labelledby="blog-page-title">
+          ${topbar}
+          <div class="sheet-body creator-profile-body blog-page-body">
             <p class="saved-empty" role="${creatorProfileError ? 'alert' : 'status'}">${esc(
-              creatorProfileError || 'Loading blog profile…'
+              creatorProfileError || 'Loading blog…'
             )}</p>
             ${
               creatorProfileError
@@ -4012,6 +3806,7 @@ function renderCreatorProfileSheetHtml() {
                 : ''
             }
           </div>
+          ${renderMobileBottomTabsHtml('')}
         </section>
       </div>
     `;
@@ -4023,30 +3818,20 @@ function renderCreatorProfileSheetHtml() {
   const isMuted = state.mutedFeedIds.includes(profile.id);
   const topicLabels = creatorTopicLabels(profile);
   const tabs = [
-    ['latest', 'Latest'],
-    ['archive', 'Archive'],
-    ['about', 'About'],
-    ['related', 'Related']
+    ['posts', 'Posts'],
+    ['blogroll', 'Blogroll']
   ];
   return `
-    <div class="sheet-backdrop is-creator-profile" data-action="close-backdrop">
-      <section class="sheet-panel creator-profile-panel" role="dialog" aria-modal="true" aria-labelledby="creator-profile-title">
-        <header class="sheet-header creator-profile-header">
-          <div class="creator-profile-heading">
-            <span class="creator-profile-eyebrow">Blog profile</span>
-            <h2 id="creator-profile-title" class="sheet-title" dir="auto">${esc(profile.title)}</h2>
-          </div>
-          <button type="button" class="sheet-close-btn" data-action="close-creator" aria-label="Close blog profile">
-            ${icon('close', { size: 18 })}
-          </button>
-        </header>
-        <div class="sheet-body creator-profile-body">
+    <div class="sheet-backdrop is-blog-page" data-action="close-backdrop">
+      <section class="sheet-panel blog-page-panel" role="dialog" aria-modal="true" aria-labelledby="blog-page-title">
+        ${topbar}
+        <div class="sheet-body creator-profile-body blog-page-body">
           <section class="creator-masthead" aria-label="${esc(profile.title)} publication">
             <div class="creator-cover" style="--creator-accent: ${accent};" aria-hidden="true"></div>
             <div class="creator-masthead-inner">
               <span class="blog-monogram creator-avatar" style="background: ${accent};" aria-hidden="true">${letter}</span>
               <div class="creator-identity">
-                <h3 class="creator-name" dir="auto">${esc(profile.title)}</h3>
+                <h1 id="blog-page-title" class="creator-name" dir="auto">${esc(profile.title)}</h1>
                 <p class="creator-domain">${esc(profile.domain || '')}${profile.author ? ` · ${esc(profile.author)}` : ''}</p>
               </div>
             </div>
@@ -4108,7 +3893,7 @@ function renderCreatorProfileSheetHtml() {
             </div>
           </section>
           ${creatorProfileError ? `<p class="creator-inline-error" role="alert">${esc(creatorProfileError)}</p>` : ''}
-          <div class="creator-tabs" role="group" aria-label="Blog profile sections">
+          <div class="creator-tabs" role="tablist" aria-label="Blog sections">
             ${tabs
               .map(
                 ([id, label]) => `<button
@@ -4116,6 +3901,8 @@ function renderCreatorProfileSheetHtml() {
                   class="creator-tab-btn"
                   data-action="set-creator-tab"
                   data-value="${id}"
+                  role="tab"
+                  aria-selected="${creatorTab === id ? 'true' : 'false'}"
                   aria-pressed="${creatorTab === id ? 'true' : 'false'}"
                 >${label}</button>`
               )
@@ -4125,248 +3912,7 @@ function renderCreatorProfileSheetHtml() {
             ${renderCreatorTabPanelHtml(profile)}
           </div>
         </div>
-      </section>
-    </div>
-  `;
-}
-
-async function loadMoreBlogData(feedId) {
-  if (!feedId) return;
-  const token = ++moreBlogToken;
-  moreBlogLoading = true;
-  moreBlogError = '';
-  if (moreBlogId === feedId) renderSheet();
-  const [detailRes, articlesRes] = await Promise.allSettled([
-    getFeed(feedId),
-    getFeedArticles(feedId, null, 6)
-  ]);
-  if (token !== moreBlogToken || moreBlogId !== feedId) return;
-  if (detailRes.status === 'fulfilled' && detailRes.value) {
-    const feed = detailRes.value.feed;
-    if (feed) {
-      registerBlog(feed);
-      moreBlogProfile = feed;
-    }
-    if (Array.isArray(detailRes.value.relatedBlogs)) {
-      detailRes.value.relatedBlogs.forEach(registerBlog);
-      moreBlogRelated = detailRes.value.relatedBlogs;
-    }
-  } else {
-    moreBlogError =
-      Number(detailRes.reason?.status || 0) === 404
-        ? 'This blog is not in the directory.'
-        : 'Could not load this blog right now.';
-  }
-  if (articlesRes.status === 'fulfilled' && articlesRes.value) {
-    const items = Array.isArray(articlesRes.value.items) ? articlesRes.value.items : [];
-    items.forEach(registerArticle);
-    moreBlogArticles = items;
-  } else if (!moreBlogProfile) {
-    moreBlogArticles = [];
-  }
-  moreBlogLoading = false;
-  if (moreBlogId === feedId) {
-    renderSheet();
-    if (document.activeElement === document.body) focusInsideModal(sheetMount);
-  }
-}
-
-function openMoreBlogSheet(blogId, { replaceHistory = false } = {}) {
-  if (!blogId || !isAuthenticatedStreamActive()) return;
-  if (!moreBlogId) captureFocusForModal();
-  if (readerState) closeReaderState();
-  if (searchOpen) {
-    searchOpen = false;
-    clearTimeout(searchDebounceTimer);
-    searchDebounceTimer = null;
-    searchRequestToken += 1;
-    searchLoading = false;
-    searchLoadingMore = false;
-  }
-  if (moreSheetArticleId) moreSheetArticleId = null;
-  if (creatorFeedId) clearCreatorProfileState();
-  if (savedShelfOpen) savedShelfOpen = false;
-  if (browseOpen || packId || discoveryDeckOpen) clearDiscoveryPageState();
-  if (accountOpen) accountOpen = false;
-  if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
-  if (profileOpen) closeProfileState();
-  if (publicProfileUsername) closePublicProfileState();
-  pushOrReplaceUiLayer('more-blog', null, { replace: replaceHistory });
-  try {
-    const st = history.state && typeof history.state === 'object' ? history.state : {};
-    history.replaceState({ ...st, riffleLayer: 'more-blog', moreBlogId: blogId }, '', location.href);
-  } catch {}
-  moreBlogId = blogId;
-  moreBlogProfile = blogById.get(blogId) || null;
-  moreBlogArticles = Array.isArray(deck)
-    ? deck.filter((card) => card && card.feedId === blogId).slice(0, 5)
-    : [];
-  moreBlogRelated = blogRelatedBlogs
-    .filter((peer) => peer && peer.id && peer.id !== blogId)
-    .slice(0, 6);
-  moreBlogLoading = true;
-  moreBlogError = '';
-  renderSheet();
-  syncBackgroundInert();
-  focusInsideModal(sheetMount);
-  loadMoreBlogData(blogId);
-}
-
-function renderMoreBlogSheetHtml() {
-  const profile = moreBlogProfile || (moreBlogId ? blogById.get(moreBlogId) : null);
-  if (!profile) {
-    return `
-      <div class="sheet-backdrop is-more-blog" data-action="close-backdrop">
-        <section class="sheet-panel more-blog-panel" role="dialog" aria-modal="true" aria-labelledby="more-blog-title">
-          <header class="sheet-header more-blog-header">
-            <div class="creator-profile-heading">
-              <span class="creator-profile-eyebrow">More from this blog</span>
-              <h2 id="more-blog-title" class="sheet-title">${moreBlogError ? 'Blog' : 'Loading…'}</h2>
-            </div>
-            <button type="button" class="sheet-close-btn" data-action="close-more-blog" aria-label="Close more from blog">
-              ${icon('close', { size: 18 })}
-            </button>
-          </header>
-          <div class="sheet-body more-blog-body">
-            <p class="saved-empty" role="${moreBlogError ? 'alert' : 'status'}">${esc(
-              moreBlogError || 'Loading blog…'
-            )}</p>
-            ${
-              moreBlogError
-                ? `<button type="button" class="btn-secondary" data-action="retry-more-blog" data-blog-id="${esc(moreBlogId || '')}">Try again</button>`
-                : ''
-            }
-          </div>
-        </section>
-      </div>
-    `;
-  }
-  const accent = safeAccentHex(state.theme === 'dark' ? profile.accentDark : profile.accentLight);
-  const letter = esc((profile.title || '?').trim()[0] || '?');
-  const siteUrl = safeHttpUrl(profile.siteUrl);
-  const isFollowing = state.followedFeedIds.includes(profile.id);
-  const isMuted = state.mutedFeedIds.includes(profile.id);
-  const topicLabels = creatorTopicLabels(profile);
-  const picks = moreBlogArticles.slice(0, 5);
-  const related = moreBlogRelated.slice(0, 8);
-  return `
-    <div class="sheet-backdrop is-more-blog" data-action="close-backdrop">
-      <section class="sheet-panel more-blog-panel" role="dialog" aria-modal="true" aria-labelledby="more-blog-title">
-        <header class="sheet-header more-blog-header">
-          <div class="creator-profile-heading">
-            <span class="creator-profile-eyebrow">More from this blog</span>
-            <h2 id="more-blog-title" class="sheet-title" dir="auto">${esc(profile.title || 'Blog')}</h2>
-          </div>
-          <button type="button" class="sheet-close-btn" data-action="close-more-blog" aria-label="Close more from blog">
-            ${icon('close', { size: 18 })}
-          </button>
-        </header>
-        <div class="sheet-body more-blog-body">
-          <section class="more-blog-summary" aria-label="${esc(profile.title || 'Blog')}">
-            <div class="more-blog-identity">
-              <span class="blog-monogram creator-avatar" style="background: ${accent};" aria-hidden="true">${letter}</span>
-              <div class="creator-identity">
-                <h3 class="creator-name" dir="auto">${esc(profile.title || 'Untitled Blog')}</h3>
-                <p class="creator-domain">${esc(profile.domain || '')}${profile.author ? ` · ${esc(profile.author)}` : ''}</p>
-              </div>
-            </div>
-            ${profile.bio ? `<p class="creator-bio">${esc(profile.bio)}</p>` : ''}
-            ${
-              topicLabels.length
-                ? `<div class="creator-topics" aria-label="Topics">${topicLabels
-                    .map((label) => `<span class="creator-topic">${esc(label)}</span>`)
-                    .join('')}</div>`
-                : ''
-            }
-            <div class="creator-actions more-blog-actions">
-              <button
-                type="button"
-                class="btn-primary ${isFollowing ? 'is-following' : ''}"
-                data-action="follow-blog"
-                data-blog-id="${esc(profile.id)}"
-                aria-pressed="${isFollowing ? 'true' : 'false'}"
-              >
-                ${icon(isFollowing ? 'following' : 'follow', { size: 15 })}
-                <span>${isFollowing ? 'Following' : 'Follow'}</span>
-              </button>
-              <button
-                type="button"
-                class="btn-secondary ${isMuted ? 'is-muted' : ''}"
-                data-action="mute-blog"
-                data-blog-id="${esc(profile.id)}"
-                aria-pressed="${isMuted ? 'true' : 'false'}"
-              >
-                ${icon('mute', { size: 15 })}
-                <span>${isMuted ? 'Unmute' : 'Mute'}</span>
-              </button>
-              ${
-                siteUrl
-                  ? `<a class="btn-secondary" href="${esc(siteUrl)}" target="_blank" rel="noopener noreferrer">
-                       Visit site ${icon('external', { size: 14 })}
-                     </a>`
-                  : ''
-              }
-              <button
-                type="button"
-                class="btn-secondary"
-                data-action="more-blog-browse"
-                data-blog-id="${esc(profile.id)}"
-              >
-                Browse all posts
-              </button>
-            </div>
-            ${moreBlogError ? `<p class="creator-inline-error" role="alert">${esc(moreBlogError)}</p>` : ''}
-          </section>
-          <section class="more-blog-posts" aria-label="Recent posts">
-            <div class="creator-section-head">
-              <h3 class="creator-section-title">Recent posts</h3>
-              <span class="creator-archive-count">${moreBlogLoading ? 'Loading…' : picks.length ? `${picks.length} loaded` : ''}</span>
-            </div>
-            ${
-              moreBlogLoading && picks.length === 0
-                ? `<p class="saved-empty" role="status">Loading posts…</p>`
-                : picks.length
-                ? `<div class="creator-archive-list">
-                    ${picks
-                      .map((article) => {
-                        const mins = Number(article.estimatedReadMinutes) || 1;
-                        return `<button
-                          type="button"
-                          class="creator-archive-item"
-                          data-action="more-blog-article"
-                          data-article-id="${esc(article.id)}"
-                        >
-                          <span class="creator-archive-title" dir="auto">${esc(article.title || 'Untitled')}</span>
-                          <span class="creator-archive-meta">${esc(formatAge(article.publishedAt))} · ${mins} min read</span>
-                        </button>`;
-                      })
-                      .join('')}
-                  </div>`
-                : `<p class="saved-empty">No indexed posts from this blog yet.</p>`
-            }
-          </section>
-          <section class="more-blog-linked" aria-label="Linked by this blog">
-            <div class="creator-section-head">
-              <h3 class="creator-section-title">Linked by this blog</h3>
-            </div>
-            ${
-              related.length
-                ? `<div class="more-blog-linked-chips">
-                    ${related
-                      .map(
-                        (peer) => `<button
-                          type="button"
-                          class="creator-linked-chip"
-                          data-action="open-creator-profile"
-                          data-blog-id="${esc(peer.id)}"
-                        >${esc(peer.title || 'Untitled Blog')}</button>`
-                      )
-                      .join('')}
-                  </div>`
-                : `<p class="saved-empty">No linked blogs recorded yet.</p>`
-            }
-          </section>
-        </div>
+        ${renderMobileBottomTabsHtml('')}
       </section>
     </div>
   `;
@@ -4393,7 +3939,6 @@ async function openSummaryArticle(articleId, { feedId = null } = {}) {
     return;
   }
   if (feedId && !article.feedId) article.feedId = feedId;
-  if (moreBlogId) clearMoreBlogState();
   if (browseOpen || packId || discoveryDeckOpen) clearDiscoveryPageState();
   renderSheet();
   openReaderFor(article, null);
@@ -4794,13 +4339,10 @@ function openSearchSheet(initialQuery = '') {
   captureFocusForModal();
   if (moreSheetArticleId) moreSheetArticleId = null;
   if (creatorFeedId) clearCreatorProfileState();
-  if (moreBlogId) clearMoreBlogState();
   if (savedShelfOpen) savedShelfOpen = false;
   if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
-  if (profileOpen) closeProfileState();
   if (publicProfileUsername) closePublicProfileState();
   if (browseOpen || packId || discoveryDeckOpen) clearDiscoveryPageState();
-  if (accountOpen) accountOpen = false;
   pushOrReplaceUiLayer('search');
   searchOpen = true;
   searchQuery = String(initialQuery || '');
@@ -4899,7 +4441,7 @@ function toggleLike(articleId, { withBurst = false } = {}) {
     persistTastePatch({ likedIds: previousLiked }, { localOnly: true });
     renderStream();
     patchReaderActionUi(articleId);
-    if (profileOpen || (savedShelfOpen && savedView === 'liked')) renderSheet();
+    if (savedShelfOpen) renderSheet();
     showToast('Could not update Like. Try again.');
   });
 
@@ -4931,14 +4473,7 @@ function toggleLike(articleId, { withBurst = false } = {}) {
       const svg = btn.querySelector('svg');
       if (svg) svg.outerHTML = icon(nowLiked ? 'heartFilled' : 'heart', { size: 17 });
     });
-  if (profileOpen) {
-    if (exists) {
-      likedItemsList = likedItemsList.filter((item) => (item.id || item.articleId) !== articleId);
-    } else {
-      refreshLikedShelf();
-    }
-    renderSheet();
-  } else if (savedShelfOpen && savedView === 'liked') {
+  if (savedShelfOpen) {
     if (exists) {
       likedItemsList = likedItemsList.filter((item) => (item.id || item.articleId) !== articleId);
       patchSavedResultsAndCount();
@@ -4987,7 +4522,7 @@ function toggleSave(articleId) {
       persistTastePatch({ savedIds: previousSaved }, { localOnly: true });
       renderStream();
       patchReaderActionUi(articleId);
-      if (profileOpen || savedShelfOpen) renderSheet();
+      if (savedShelfOpen) renderSheet();
       showToast('Could not update Saved. Try again.');
     });
   }
@@ -5014,19 +4549,7 @@ function toggleSave(articleId) {
       saveBtn.innerHTML = icon(nowSaved ? 'bookmarkFilled' : 'bookmark', { size: 17 });
     }
   }
-  if (profileOpen) {
-    const focusBefore = captureFocusDescriptor();
-    if (exists) {
-      savedItemsList = savedItemsList.filter((item) => (item.articleId || item.id) !== articleId);
-    } else if (article && !savedItemsList.some((item) => (item.id || item.articleId) === articleId)) {
-      savedItemsList = [article, ...savedItemsList];
-    }
-    renderSheet();
-    if (focusBefore && focusBefore.rootId === 'overlay-sheet' && !restoreFocusDescriptor(focusBefore)) {
-      const fallback = sheetMount.querySelector('.sheet-panel button:not([disabled]), .sheet-panel [href]');
-      if (fallback instanceof HTMLElement) fallback.focus({ preventScroll: true });
-    }
-  } else if (savedShelfOpen) {
+  if (savedShelfOpen) {
     if (exists) {
       const focusBefore = captureFocusDescriptor();
       savedItemsList = savedItemsList.filter((item) => (item.articleId || item.id) !== articleId);
@@ -5250,13 +4773,7 @@ async function toggleMuteBlog(feedId) {
     renderReader();
   }
   if (!exists && scopedBlogId === feedId) {
-    if (moreBlogId === feedId) {
-      // Keep the scoped blog stream open while its More sheet is showing;
-      // muting hides it from ranked streams and can be undone in place.
-      renderStream();
-    } else {
-      await exitBlogStream();
-    }
+    await exitBlogStream();
   } else if (!exists) {
     deck = deck.filter((c) => c.feedId !== feedId);
     postIndex = Math.min(postIndex, Math.max(0, deck.length - 1));
@@ -5281,7 +4798,6 @@ async function toggleMuteBlog(feedId) {
 
   if (isTuneSurfaceOpen()) renderSheet();
   if (creatorFeedId) renderSheet();
-  if (moreBlogId) renderSheet();
   syncBackgroundInert();
 
   if (!exists) {
@@ -5582,20 +5098,18 @@ async function startManualRefresh() {
 }
 
 function patchHighlightShelfUi() {
-  if (profileOpen) {
-    renderSheet();
-    return;
-  }
-  if (savedShelfOpen && savedView === 'highlights') patchSavedResultsAndCount();
+  if (savedShelfOpen) patchSavedResultsAndCount();
 }
 
 function patchSavedResultsAndCount() {
-  const slot = document.getElementById('saved-page-results');
-  if (slot) slot.innerHTML = renderSavedResultsHtml();
-  const countEl = sheetMount.querySelector('.saved-page-count');
-  if (countEl) {
-    countEl.textContent = savedViewCountLabel(savedView, savedViewEntriesCount(savedView));
-  }
+  const resultsEl = document.getElementById('library-results');
+  if (resultsEl) resultsEl.innerHTML = renderLibraryResultsHtml();
+  const counts = libraryTabCounts();
+  sheetMount.querySelectorAll('.library-tab-btn').forEach((btn) => {
+    const id = btn.getAttribute('data-value');
+    const countEl = btn.querySelector('.profile-tab-count');
+    if (countEl && id in counts) countEl.textContent = String(counts[id] || 0);
+  });
 }
 
 function filteredSavedArticles() {
@@ -5615,26 +5129,38 @@ function filteredSavedArticles() {
 }
 
 const SAVED_VIEW_LABELS = {
-  articles: 'Saved',
+  articles: 'Library',
   highlights: 'Highlights',
   liked: 'Liked',
-  continue: 'Continue',
+  continue: 'History',
   history: 'History'
 };
 
+const LIBRARY_TABS = [
+  ['articles', 'Saved'],
+  ['highlights', 'Highlights'],
+  ['liked', 'Liked'],
+  ['history', 'History']
+];
+
 function savedViewRoute(view) {
-  if (view === 'highlights') return '/saved/highlights';
-  if (view === 'liked') return '/saved/liked';
-  if (view === 'continue') return '/saved/continue';
-  if (view === 'history') return '/saved/history';
-  return '/saved';
+  if (view === 'highlights') return '/library/highlights';
+  if (view === 'liked') return '/library/liked';
+  if (view === 'history' || view === 'continue') return '/library/history';
+  return '/library';
 }
 
 function savedViewFromPath(path) {
-  if (path === '/saved/highlights') return 'highlights';
-  if (path === '/saved/liked') return 'liked';
-  if (path === '/saved/continue') return 'continue';
-  if (path === '/saved/history') return 'history';
+  if (path === '/library/highlights' || path === '/saved/highlights') return 'highlights';
+  if (path === '/library/liked' || path === '/saved/liked') return 'liked';
+  if (
+    path === '/library/history' ||
+    path === '/library/continue' ||
+    path === '/saved/history' ||
+    path === '/saved/continue'
+  ) {
+    return 'history';
+  }
   return 'articles';
 }
 
@@ -5659,7 +5185,6 @@ function continueEntriesRaw() {
 function savedViewEntriesCount(view) {
   if (view === 'highlights') return filteredSavedHighlights().length;
   if (view === 'liked') return filteredLikedArticles().length;
-  if (view === 'continue') return filteredContinueEntries().length;
   if (view === 'history') return filteredHistoryItems().length;
   return filteredSavedArticles().length;
 }
@@ -5667,14 +5192,21 @@ function savedViewEntriesCount(view) {
 function savedViewCountLabel(view, count) {
   if (view === 'highlights') return `${count} ${count === 1 ? 'highlight' : 'highlights'}`;
   if (view === 'liked') return `${count} liked`;
-  if (view === 'continue') return `${count} in progress`;
   if (view === 'history') return `${count} viewed`;
-  return `${count} ${count === 1 ? 'article' : 'articles'}`;
+  return `${count} saved ${count === 1 ? 'article' : 'articles'}`;
+}
+
+function articleMatchesSavedFilter(article) {
+  const mins = Number(article?.estimatedReadMinutes || 3);
+  if (savedFilter === 'quick' && mins >= 5) return false;
+  if (savedFilter === 'deep' && mins < 5) return false;
+  return true;
 }
 
 function filteredLikedArticles() {
   const q = savedQuery.trim().toLowerCase();
   return likedItemsList.filter((a) => {
+    if (!articleMatchesSavedFilter(a)) return false;
     if (!q) return true;
     const b = resolveBlogForArticle(a);
     return [a.title, a.hookExcerpt, b?.title, b?.domain].filter(Boolean).join(' ').toLowerCase().includes(q);
@@ -5684,10 +5216,11 @@ function filteredLikedArticles() {
 function filteredContinueEntries() {
   const q = savedQuery.trim().toLowerCase();
   return continueEntriesRaw().filter((entry) => {
-    if (!q) return true;
     const article = articleById.get(entry.articleId);
+    if (article && !articleMatchesSavedFilter(article)) return false;
+    if (!q) return true;
     const b = article ? resolveBlogForArticle(article) : null;
-    return [entry.articleId, article?.title, b?.title, b?.domain]
+    return [entry.articleId, article?.title, entry.title, b?.title, b?.domain, entry.feedTitle]
       .filter(Boolean)
       .join(' ')
       .toLowerCase()
@@ -5768,60 +5301,11 @@ function renderLikedPageItemsHtml() {
     .join('')}</div>`;
 }
 
-function renderContinuePageItemsHtml() {
-  const entries = filteredContinueEntries();
-  if (continueLoading && entries.length === 0) {
-    return `<p class="saved-empty" role="status">Loading reading positions…</p>`;
-  }
-  if (entries.length === 0) {
-    return `<p class="saved-empty">${
-      savedQuery.trim()
-        ? `No reading positions match “${esc(savedQuery.trim())}”.`
-        : 'Nothing in progress yet. Open an article in Full Reader and your place will appear here. Reading positions stay on this device.'
-    }</p>`;
-  }
-  return `<p class="saved-note">Reading positions are saved on this device.</p><div class="saved-grid">${entries
-    .map((entry) => {
-      const article = articleById.get(entry.articleId);
-      const b = article ? resolveBlogForArticle(article) : null;
-      const pct = Math.round(entry.ratio * 100);
-      const updated = entry.updatedAt ? formatRelativeTime(new Date(entry.updatedAt).toISOString()) : '';
-      const safeUrl = safeHttpUrl(article?.canonicalUrl || entry.canonicalUrl);
-      const actionsHtml = `
-        <button type="button" class="btn-primary saved-open-btn" data-action="open-continue-article" data-article-id="${esc(entry.articleId)}">
-          Continue
-        </button>
-        ${
-          safeUrl
-            ? `<a class="btn-secondary" href="${esc(safeUrl)}" target="_blank" rel="noopener noreferrer">Original</a>`
-            : ''
-        }
-      `;
-      const progressHtml = `
-        <div class="continue-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Reading progress">
-          <span class="continue-progress-fill" style="width: ${pct}%"></span>
-        </div>
-      `;
-      return renderSavedArticleCard({
-        blogTitle: b?.title || entry.feedTitle || article?.feedTitle || 'Reading position',
-        metaText: `${pct}% read${updated ? ` · ${updated}` : ''}`,
-        title: article?.title || entry.title || 'Saved reading position',
-        progressHtml,
-        actionsHtml,
-        className: 'continue-card'
-      });
-    })
-    .join('')}</div>`;
-}
-
 async function refreshLikedShelf() {
   const token = ++likedShelfToken;
   likedLoading = true;
   likedError = '';
-  renderSheetForShelfRefresh({
-    profile: profileOpen,
-    saved: savedShelfOpen && savedView === 'liked'
-  });
+  renderSheetForShelfRefresh();
   try {
     const data = await getLiked();
     if (token !== likedShelfToken) return;
@@ -5840,11 +5324,8 @@ async function refreshLikedShelf() {
   } finally {
     if (token === likedShelfToken) {
       likedLoading = false;
-      if (profileOpen || (savedShelfOpen && savedView === 'liked')) {
-        renderSheetForShelfRefresh({
-          profile: profileOpen,
-          saved: savedShelfOpen && savedView === 'liked'
-        });
+      if (savedShelfOpen) {
+        renderSheetForShelfRefresh();
         if (document.activeElement === document.body) focusInsideModal(sheetMount);
       }
     }
@@ -5856,10 +5337,7 @@ async function refreshContinueShelf() {
   const entries = continueEntriesRaw();
   const queue = entries.filter((entry) => !articleById.has(entry.articleId));
   continueLoading = queue.length > 0;
-  renderSheetForShelfRefresh({
-    profile: profileOpen,
-    saved: savedShelfOpen && savedView === 'continue'
-  });
+  renderSheetForShelfRefresh();
   if (queue.length > 0) {
     const worker = async () => {
       while (queue.length > 0 && token === continueShelfToken) {
@@ -5876,11 +5354,8 @@ async function refreshContinueShelf() {
   }
   if (token !== continueShelfToken) return;
   continueLoading = false;
-  if (profileOpen || (savedShelfOpen && savedView === 'continue')) {
-    renderSheetForShelfRefresh({
-      profile: profileOpen,
-      saved: savedShelfOpen && savedView === 'continue'
-    });
+  if (savedShelfOpen) {
+    renderSheetForShelfRefresh();
     if (document.activeElement === document.body) focusInsideModal(sheetMount);
   }
 }
@@ -6045,11 +5520,8 @@ async function refreshHighlightsShelf() {
   } finally {
     if (token === highlightsShelfToken) {
       savedHighlightsLoading = false;
-      if (profileOpen || (savedShelfOpen && savedView === 'highlights')) {
-        renderSheetForShelfRefresh({
-          profile: profileOpen,
-          saved: savedShelfOpen && savedView === 'highlights'
-        });
+      if (savedShelfOpen) {
+        renderSheetForShelfRefresh();
         if (document.activeElement === document.body) focusInsideModal(sheetMount);
       }
     }
@@ -6059,6 +5531,7 @@ async function refreshHighlightsShelf() {
 function filteredHistoryItems() {
   const q = savedQuery.trim().toLowerCase();
   return historyItemsList.filter((a) => {
+    if (!articleMatchesSavedFilter(a)) return false;
     if (!q) return true;
     const b = resolveBlogForArticle(a);
     return [a.title, a.hookExcerpt, b?.title, b?.domain, a.feedTitle, a.feedDomain]
@@ -6116,10 +5589,7 @@ async function refreshHistoryShelf() {
   const token = ++historyShelfToken;
   historyLoading = true;
   historyError = '';
-  renderSheetForShelfRefresh({
-    profile: profileOpen,
-    saved: savedShelfOpen && savedView === 'history'
-  });
+  renderSheetForShelfRefresh();
   try {
     const data = await getHistory(50, 0);
     if (token !== historyShelfToken) return;
@@ -6132,52 +5602,12 @@ async function refreshHistoryShelf() {
   } finally {
     if (token === historyShelfToken) {
       historyLoading = false;
-      if (profileOpen || (savedShelfOpen && savedView === 'history')) {
-        renderSheetForShelfRefresh({
-          profile: profileOpen,
-          saved: savedShelfOpen && savedView === 'history'
-        });
+      if (savedShelfOpen) {
+        renderSheetForShelfRefresh();
         if (document.activeElement === document.body) focusInsideModal(sheetMount);
       }
     }
   }
-}
-
-function renderSavedResultsHtml() {
-  if (savedView === 'highlights') return renderHighlightsPageItemsHtml();
-  if (savedView === 'liked') return renderLikedPageItemsHtml();
-  if (savedView === 'continue') return renderContinuePageItemsHtml();
-  if (savedView === 'history') return renderHistoryPageItemsHtml();
-  return renderSavedPageItemsHtml();
-}
-
-function openSavedPage(view = 'articles', { replaceHistory = false } = {}) {
-  captureFocusForModal();
-  if (creatorFeedId) clearCreatorProfileState();
-  if (moreBlogId) clearMoreBlogState();
-  if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
-  if (profileOpen) closeProfileState();
-  if (publicProfileUsername) closePublicProfileState();
-  if (searchOpen) searchOpen = false;
-  if (browseOpen || packId || discoveryDeckOpen) clearDiscoveryPageState();
-  if (accountOpen) accountOpen = false;
-  const nextView = ['articles', 'highlights', 'liked', 'continue', 'history'].includes(view)
-    ? view
-    : 'articles';
-  pushOrReplaceUiLayer('saved', savedViewRoute(nextView), {
-    replace: replaceHistory
-  });
-  savedShelfOpen = true;
-  savedQuery = '';
-  savedView = nextView;
-  renderSheet();
-  syncBackgroundInert();
-  focusInsideModal(sheetMount);
-  if (nextView === 'highlights') refreshHighlightsShelf();
-  else if (nextView === 'liked') refreshLikedShelf();
-  else if (nextView === 'continue') refreshContinueShelf();
-  else if (nextView === 'history') refreshHistoryShelf();
-  else refreshSavedShelf();
 }
 
 function safeDecodeRouteSegment(raw) {
@@ -6193,53 +5623,26 @@ async function installRouteRestoreAfterBoot() {
   const path = location.pathname.replace(/\/+$/, '') || '/';
   const params = new URLSearchParams(location.search);
   const articleMatch = path.match(/^\/articles\/([^/]+)$/);
-  const packRouteMatch = !articleMatch ? path.match(/^\/browse\/packs\/([^/]+)$/) : null;
-  const deckRoute = !articleMatch && !packRouteMatch && path === '/browse/deck';
-  const browseRoute = !articleMatch && !packRouteMatch && !deckRoute && path === '/browse';
-  const feedMatch =
-    !articleMatch && !packRouteMatch && !deckRoute && !browseRoute
-      ? path.match(/^\/feeds\/([^/]+)$/)
-      : null;
-  const publicProfileMatch =
-    !articleMatch && !feedMatch && !packRouteMatch && !deckRoute && !browseRoute
-      ? path.match(/^\/u\/([^/]+)$/)
-      : null;
-  const settingsRoute =
-    !articleMatch &&
-    !feedMatch &&
-    !packRouteMatch &&
-    !deckRoute &&
-    !browseRoute &&
-    !publicProfileMatch &&
-    path === '/settings';
-  const profileRoute =
-    !articleMatch &&
-    !feedMatch &&
-    !packRouteMatch &&
-    !deckRoute &&
-    !browseRoute &&
-    !publicProfileMatch &&
-    path === '/profile';
-  const savedRoute =
-    !articleMatch &&
-    !feedMatch &&
-    !packRouteMatch &&
-    !deckRoute &&
-    !browseRoute &&
-    !publicProfileMatch &&
-    !settingsRoute &&
-    !profileRoute &&
+  const packRouteMatch = path.match(/^\/browse\/packs\/([^/]+)$/);
+  const deckRoute = path === '/browse/deck';
+  const browseRoute = path === '/browse' || path === '/discover';
+  const blogMatch = path.match(/^\/blogs\/([^/]+)$/) || path.match(/^\/feeds\/([^/]+)$/);
+  const publicProfileMatch = path.match(/^\/u\/([^/]+)$/);
+  const settingsMatch = path.match(/^\/settings(?:\/([^/]+))?$/);
+  const libraryRoute =
+    path === '/library' ||
+    /^\/library\/[^/]+$/.test(path) ||
+    path === '/profile' ||
     ['/saved', '/saved/highlights', '/saved/liked', '/saved/continue', '/saved/history'].includes(path);
   if (
     !articleMatch &&
-    !feedMatch &&
     !packRouteMatch &&
     !deckRoute &&
     !browseRoute &&
-    !savedRoute &&
-    !settingsRoute &&
-    !profileRoute &&
-    !publicProfileMatch
+    !blogMatch &&
+    !publicProfileMatch &&
+    !settingsMatch &&
+    !libraryRoute
   ) {
     return;
   }
@@ -6261,14 +5664,14 @@ async function installRouteRestoreAfterBoot() {
       return;
     }
     try {
-      history.pushState({ riffleLayer: 'browse' }, '', '/browse');
+      history.pushState({ riffleLayer: 'browse' }, '', '/discover');
     } catch {}
     await openPackPage(packIdValue, { from: 'browse' });
     return;
   }
   if (deckRoute) {
     try {
-      history.pushState({ riffleLayer: 'browse' }, '', '/browse');
+      history.pushState({ riffleLayer: 'browse' }, '', '/discover');
     } catch {}
     openDiscoveryDeckPage({ from: 'browse' });
     return;
@@ -6297,8 +5700,8 @@ async function installRouteRestoreAfterBoot() {
     showToast('Article not found');
     return;
   }
-  if (feedMatch) {
-    const feedId = safeDecodeRouteSegment(feedMatch[1]);
+  if (blogMatch) {
+    const feedId = safeDecodeRouteSegment(blogMatch[1]);
     if (!feedId) return;
     if (params.get('stream') === '1') {
       await enterBlogStream(feedId);
@@ -6307,12 +5710,8 @@ async function installRouteRestoreAfterBoot() {
     }
     return;
   }
-  if (settingsRoute) {
-    openSettingsPage('reading');
-    return;
-  }
-  if (profileRoute) {
-    openProfilePage();
+  if (settingsMatch) {
+    openSettingsPage(settingsMatch[1] || 'reading');
     return;
   }
   if (publicProfileMatch) {
@@ -6324,14 +5723,14 @@ async function installRouteRestoreAfterBoot() {
     showToast('Reader not found');
     return;
   }
-  openSavedPage(savedViewFromPath(path));
+  openLibrary(savedViewFromPath(path));
 }
 
 async function refreshSavedShelf() {
   const token = ++savedShelfToken;
   savedLoading = true;
   savedError = '';
-  renderSheetForShelfRefresh({ profile: profileOpen, saved: savedShelfOpen });
+  renderSheetForShelfRefresh();
   try {
     const data = await getSaved(savedFilter);
     if (token !== savedShelfToken) return;
@@ -6371,8 +5770,8 @@ async function refreshSavedShelf() {
   } finally {
     if (token === savedShelfToken) {
       savedLoading = false;
-      if (profileOpen || savedShelfOpen) {
-        renderSheetForShelfRefresh({ profile: profileOpen, saved: savedShelfOpen });
+      if (savedShelfOpen) {
+        renderSheetForShelfRefresh();
         if (document.activeElement === document.body) focusInsideModal(sheetMount);
       }
     }
@@ -6412,15 +5811,12 @@ function renderAuthScreen(mode = 'login') {
   readerState = null;
   savedShelfOpen = false;
   clearDiscoveryPageState();
-  clearMoreBlogState();
   clearCreatorProfileState();
   tuneDrawerOpen = false;
   moreSheetArticleId = null;
   searchOpen = false;
   browseOpen = false;
-  accountOpen = false;
   settingsOpen = false;
-  closeProfileState();
   closePublicProfileState();
   readerMount.innerHTML = '';
   sheetMount.innerHTML = '';
@@ -7093,7 +6489,7 @@ function renderCarouselSlide(card, blog, slide, slideNum) {
                   ? `<button type="button" class="btn-secondary" data-action="next-post">
                        Next from ${esc(blog.title)} ${icon('arrowDown', { size: 15 })}
                      </button>`
-                  : `<button type="button" class="btn-secondary" data-action="enter-blog-stream" data-blog-id="${esc(blog.id)}">
+                  : `<button type="button" class="btn-secondary" data-action="open-creator-profile" data-blog-id="${esc(blog.id)}">
                        More from ${esc(blog.title)} ›
                      </button>`
               }
@@ -7126,7 +6522,7 @@ function renderCarouselSlide(card, blog, slide, slideNum) {
               ${
                 !scopedBlogId
                   ? `<div class="outtro-actions">
-                       <button type="button" class="btn-secondary outtro-more-btn" data-action="enter-blog-stream" data-blog-id="${esc(blog.id)}">
+                       <button type="button" class="btn-secondary outtro-more-btn" data-action="open-creator-profile" data-blog-id="${esc(blog.id)}">
                          More from ${esc(blog.title)} ›
                        </button>
                      </div>`
@@ -7200,7 +6596,7 @@ function renderStarterFollowCard() {
       <div class="starter-follow-list">
         ${
           suggestions.length === 0
-            ? `<p class="discovery-card-sub" style="padding-top: 12px;">Browse For You and tap Follow on any blog you enjoy.</p>`
+            ? `<p class="discovery-card-sub" style="padding-top: 12px;">Open For You and tap Follow on any blog you enjoy.</p>`
             : suggestions
                 .map((b) => {
                   const accent = safeAccentHex(state.theme === 'dark' ? b.accentDark : b.accentLight);
@@ -7237,10 +6633,10 @@ function renderStarterFollowCard() {
 
       <div class="discovery-card-footer">
         <button type="button" class="btn-secondary" data-action="switch-stream-mode" data-mode="for-you">
-          Browse For You
+          Open For You
         </button>
         <button type="button" class="btn-secondary" data-action="open-browse">
-          All blogs
+          Discover blogs
         </button>
         <button
           type="button"
@@ -7373,6 +6769,39 @@ function followingTopicPillText() {
   return `Following · ${countLabel(count, 'blog')}`;
 }
 
+function renderAppNavHtml(active = '') {
+  const items = [
+    ['stream', 'Stream', 'home'],
+    ['discover', 'Discover', 'compass'],
+    ['library', 'Library', 'bookmark'],
+    ['settings', 'Settings', 'tune']
+  ];
+  return `<nav class="app-nav" aria-label="Primary">
+    ${items
+      .map(
+        ([id, label, iconName]) => `<button
+          type="button"
+          class="app-nav-btn${active === id ? ' is-active' : ''}"
+          data-action="app-nav"
+          data-destination="${id}"
+          ${active === id ? 'aria-current="page"' : ''}
+        >${icon(iconName, { size: 15 })}<span>${esc(label)}</span></button>`
+      )
+      .join('')}
+  </nav>`;
+}
+
+function renderPageTopbarUtilsHtml() {
+  return `<div class="page-topbar-utils">
+    <button type="button" class="chrome-pill search-trigger" data-action="open-search" aria-label="Search articles, blogs, and topics">
+      ${icon('search', { size: 15 })}
+      <span class="search-trigger-label">Search...</span>
+    </button>
+    ${renderSyncPillHtml({ className: 'page-sync-pill' })}
+    <button type="button" class="account-monogram settings-account-btn" data-action="open-account" aria-label="Account settings">${esc(accountMonogramLetter())}</button>
+  </div>`;
+}
+
 function renderTopChromeHtml(scopedBlog) {
   if (scopedBlog) {
     const isFollowing = state.followedFeedIds.includes(scopedBlog.id);
@@ -7399,28 +6828,14 @@ function renderTopChromeHtml(scopedBlog) {
           class="chrome-scope-meta"
           data-action="open-creator-profile"
           data-blog-id="${esc(scopedBlog.id)}"
+          aria-label="Open ${esc(scopedBlog.title)} blog page"
         >
           <span class="chrome-scope-title">${esc(scopedBlog.title)}</span>
           <span class="chrome-scope-count">· ${esc(countLabel)}</span>
-          <span class="sr-only">Open blog profile</span>
+          <span class="sr-only">Open blog page</span>
         </button>
+        ${renderAppNavHtml('stream')}
         <div class="chrome-scoped-actions">
-          <button
-            type="button"
-            class="chrome-icon-btn"
-            data-action="open-saved"
-            aria-label="Saved shelf"
-          >
-            ${icon('bookmark', { size: 18 })}
-          </button>
-          <button
-            type="button"
-            class="chrome-icon-btn tune-pill"
-            data-action="open-tune"
-            aria-label="Tune stream"
-          >
-            ${icon('tune', { size: 18 })}
-          </button>
           <button
             type="button"
             class="chrome-pill chrome-follow-btn ${isFollowing ? 'is-following' : ''}"
@@ -7441,11 +6856,12 @@ function renderTopChromeHtml(scopedBlog) {
   const syncing = refreshInProgress || isStatusSyncing(syncStatus);
   const offline = Boolean(syncStatus?.offline || syncStatus?.status === 'offline' || isOffline);
   const followingPill = followingTopicPillText();
-  const topicPillLabel = streamMode === 'following' && followingPill ? followingPill : activeTopicsLabel();
-  const topicPillAria =
-    streamMode === 'following' && followingPill
-      ? `Following: ${countLabel(state.followedFeedIds.length, 'blog')}. Open topics`
-      : `Topics: ${activeTopicsLabel()}`;
+  const followingModePill = streamMode === 'following' && Boolean(followingPill);
+  const topicPillLabel = followingModePill ? followingPill : activeTopicsLabel();
+  const topicPillAction = followingModePill ? 'open-following-blogs' : 'open-topics';
+  const topicPillAria = followingModePill
+    ? `Following: ${countLabel(state.followedFeedIds.length, 'blog')}. Manage followed blogs`
+    : `Topics: ${activeTopicsLabel()}. Open Tune`;
 
   return `
     <header class="top-chrome">
@@ -7453,6 +6869,7 @@ function renderTopChromeHtml(scopedBlog) {
         <span class="brand-orb" aria-hidden="true"></span>
         <span class="brand-name">Riffle</span>
       </div>
+      ${renderAppNavHtml('stream')}
       <nav class="stream-mode-tabs" aria-label="Streams">
         <button
           type="button"
@@ -7480,7 +6897,7 @@ function renderTopChromeHtml(scopedBlog) {
       <button
         type="button"
         class="chrome-pill topic-pill"
-        data-action="open-topics"
+        data-action="${topicPillAction}"
         aria-haspopup="dialog"
         aria-label="${esc(topicPillAria)}"
       >
@@ -7494,19 +6911,11 @@ function renderTopChromeHtml(scopedBlog) {
         <span class="sr-only">Search articles, blogs, and topics</span>
       </button>
       <div class="top-chrome-actions">
-        <button type="button" class="chrome-pill browse-pill" data-action="open-browse" aria-label="Browse all blogs">
-          ${icon('compass', { size: 15 })}
-          <span class="pill-label">Browse</span>
-        </button>
-        <button type="button" class="chrome-pill saved-pill" data-action="open-saved" aria-label="Saved shelf">
-          ${icon('bookmark', { size: 15 })}
-          <span class="pill-label">Saved</span>
-        </button>
         <button type="button" class="chrome-pill tune-pill" data-action="open-tune" aria-label="Tune stream">
           ${icon('tune', { size: 15 })}
           <span class="pill-label">Tune</span>
         </button>
-        <button type="button" class="chrome-pill account-pill" data-action="open-account" aria-label="Account menu">
+        <button type="button" class="chrome-pill account-pill" data-action="open-account" aria-label="Account settings">
           <span class="account-monogram" aria-hidden="true">${esc(accountMonogramLetter())}</span>
           <span class="pill-label">Account</span>
         </button>
@@ -7855,6 +7264,7 @@ function renderStream() {
             </article>
           </div>
         </main>
+        ${renderMobileBottomTabsHtml('stream')}
       </div>
     `;
     if (isSyncingNow && !scopedBlogId) {
@@ -7875,6 +7285,7 @@ function renderStream() {
             ${renderStarterFollowCard()}
           </div>
         </main>
+        ${renderMobileBottomTabsHtml('stream')}
       </div>
     `;
     return;
@@ -7915,6 +7326,7 @@ function renderStream() {
             </div>
           </div>
         </main>
+        ${renderMobileBottomTabsHtml('stream')}
       </div>
     `;
     return;
@@ -7936,6 +7348,7 @@ function renderStream() {
             </div>
           </div>
         </main>
+        ${renderMobileBottomTabsHtml('stream')}
       </div>
     `;
     return;
@@ -7968,7 +7381,7 @@ function renderStream() {
                   scopedBlogId
                     ? `<button type="button" class="btn-primary" data-action="exit-blog-stream">← Back to Stream</button>`
                     : streamMode === 'following'
-                    ? `<button type="button" class="btn-primary" data-action="switch-stream-mode" data-mode="for-you">Browse For You</button>`
+                    ? `<button type="button" class="btn-primary" data-action="switch-stream-mode" data-mode="for-you">Open For You</button>`
                     : ''
                 }
                 <button type="button" class="btn-secondary" data-action="open-tune">Open Tune Drawer</button>
@@ -7976,6 +7389,7 @@ function renderStream() {
             </div>
           </div>
         </main>
+        ${renderMobileBottomTabsHtml('stream')}
       </div>
     `;
     return;
@@ -8122,6 +7536,7 @@ function renderStream() {
 
         ${renderRightRailHtml()}
       </main>
+      ${renderMobileBottomTabsHtml('stream')}
     </div>
   `;
 
@@ -8653,8 +8068,7 @@ function markArticleSavedLocally(articleId) {
     const art = articleById.get(articleId);
     if (art) {
       savedItemsList = [art, ...savedItemsList];
-      if (profileOpen) renderSheetForShelfRefresh({ profile: true });
-      else if (savedShelfOpen && savedView === 'articles') patchSavedResultsAndCount();
+      if (savedShelfOpen && savedView === 'articles') patchSavedResultsAndCount();
     }
   }
 }
@@ -9138,7 +8552,7 @@ function renderReader() {
                 <button
                   type="button"
                   class="btn-secondary reader-next-btn"
-                  data-action="enter-blog-stream"
+                  data-action="open-creator-profile"
                   data-blog-id="${esc(blog.id)}"
                 >
                   More from ${esc(blog.title)}
@@ -9537,7 +8951,7 @@ function renderHubLibraryHtml() {
               data-action="enter-blog-stream"
               data-blog-id="${esc(feed.id)}"
             >
-              Read latest
+              Read stream
             </button>
           </div>
         </article>
@@ -9773,7 +9187,7 @@ function renderDiscoveryEditorialHtml() {
               </article>`;
             })
             .join('')}</div>`
-        : `<p class="saved-empty">No curated packs are available yet. Browse the starter library below to find blogs.</p>`
+        : `<p class="saved-empty">No curated packs are available yet. Explore the starter library below to find blogs.</p>`
     }
   </section>`;
   return out;
@@ -9804,20 +9218,14 @@ function renderHubPageHtml() {
   return `<div class="sheet-backdrop is-discovery-page" data-action="close-backdrop">
     <section class="sheet-panel discovery-page-panel" role="dialog" aria-modal="true" aria-labelledby="discovery-page-title">
       <header class="discovery-topbar">
-        <button type="button" class="chrome-pill discovery-back-btn" data-action="close-browse" aria-label="Back to stream">
-          ${icon('back', { size: 15 })}
-          <span>Stream</span>
-        </button>
         <span class="discovery-topbar-brand">
           <span class="brand-orb" aria-hidden="true"></span>
           <span class="brand-name">Riffle</span>
           <span class="discovery-topbar-label">Discover</span>
         </span>
+        ${renderAppNavHtml('discover')}
+        ${renderPageTopbarUtilsHtml()}
         <div class="discovery-topbar-actions">
-          <button type="button" class="btn-secondary discovery-import-btn" data-action="import-opml">
-            ${icon('arrowDown', { size: 15 })}
-            <span>Import OPML</span>
-          </button>
           <button type="button" class="btn-primary discovery-add-btn" data-action="open-add-blog">
             ${icon('plus', { size: 15 })}
             <span>Add a blog</span>
@@ -9861,7 +9269,7 @@ function renderHubPageHtml() {
           <div id="hub-readers-section">${renderHubReadersSectionHtml()}</div>
         </div>
       </div>
-      ${renderMobileBottomTabsHtml('browse')}
+      ${renderMobileBottomTabsHtml('discover')}
     </section>
   </div>`;
 }
@@ -9989,7 +9397,7 @@ function openBrowseHub({ replaceHistory = false } = {}) {
   captureFocusForModal();
   closeExistingSurfacesForDiscovery();
   clearDiscoveryPageState();
-  pushOrReplaceUiLayer('browse', '/browse', { replace: replaceHistory });
+  pushOrReplaceUiLayer('browse', '/discover', { replace: replaceHistory });
   browseOpen = true;
   renderSheet();
   syncBackgroundInert();
@@ -9999,10 +9407,6 @@ function openBrowseHub({ replaceHistory = false } = {}) {
   else loadBrowseFeeds();
   if (hubReadersLoaded) loadHubReaders({ refresh: true });
   else loadHubReaders();
-}
-
-function openBrowseSheet() {
-  openBrowseHub();
 }
 
 async function loadPackData(id) {
@@ -10154,6 +9558,8 @@ function renderPackPageHtml() {
       <span class="brand-orb" aria-hidden="true"></span>
       <span class="discovery-topbar-label">Curated pack</span>
     </span>
+    ${renderAppNavHtml('discover')}
+    ${renderPageTopbarUtilsHtml()}
   </header>`;
   let body = '';
   if (packLoading && !packData) {
@@ -10214,7 +9620,7 @@ function renderPackPageHtml() {
           </button>
           <a class="btn-secondary pack-opml-link" href="${esc(opmlUrl)}" download>
             ${icon('arrowDown', { size: 15 })}
-            <span>Import pack as OPML</span>
+            <span>Download pack OPML</span>
           </a>
         </div>
         <p id="pack-follow-status" class="pack-follow-status">${
@@ -10246,7 +9652,7 @@ function renderPackPageHtml() {
       <div class="discovery-body">
         <div class="discovery-shell pack-shell">${body}</div>
       </div>
-      ${renderMobileBottomTabsHtml('browse')}
+      ${renderMobileBottomTabsHtml('discover')}
     </section>
   </div>`;
 }
@@ -10742,6 +10148,8 @@ function renderDiscoveryDeckPageHtml() {
           <span class="brand-orb" aria-hidden="true"></span>
           <span class="discovery-topbar-label">Discovery Deck</span>
         </span>
+        ${renderAppNavHtml('discover')}
+        ${renderPageTopbarUtilsHtml()}
       </header>
       <div class="discovery-body">
         <div class="discovery-shell deck-shell">
@@ -10761,7 +10169,7 @@ function renderDiscoveryDeckPageHtml() {
           ${body}
         </div>
       </div>
-      ${renderMobileBottomTabsHtml('browse')}
+      ${renderMobileBottomTabsHtml('discover')}
     </section>
   </div>`;
 }
@@ -10827,89 +10235,13 @@ function renderPasswordChangeSectionHtml({ open = false } = {}) {
   </details>`;
 }
 
-function renderAccountSheetHtml() {
-  const user = authState.user || {};
-  const username = String(user.username || '');
-  const displayName = user.displayName && user.displayName !== username ? user.displayName : '';
-  return `
-    <div class="sheet-backdrop" data-action="close-backdrop">
-      <section class="sheet-panel account-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-account-title">
-        <header class="sheet-header">
-          <div class="saved-page-heading">
-            <h2 id="sheet-account-title" class="sheet-title">Account</h2>
-            <span class="browse-count">${esc(username)}</span>
-          </div>
-          <button type="button" class="sheet-close-btn" data-action="close-account" aria-label="Close account menu">
-            ${icon('close', { size: 18 })}
-          </button>
-        </header>
-        <div class="sheet-body account-sheet-body">
-          <section class="tune-box account-box">
-            <strong dir="auto">${esc(displayName || username || 'Signed in')}</strong>
-            <div class="list-row-sub">Signed in as ${esc(username)}${displayName ? ` · ${esc(displayName)}` : ''}</div>
-            <div class="account-actions">
-              <button type="button" class="btn-primary" data-action="open-profile">Profile</button>
-              <button type="button" class="btn-secondary" data-action="logout">Log out</button>
-              <button type="button" class="btn-secondary" data-action="logout-all">Log out everywhere</button>
-              <a class="btn-secondary" href="/api/export" download="riffle-export.json">Download backup</a>
-            </div>
-          </section>
-          ${renderPasswordChangeSectionHtml({ open: true })}
-          <section class="tune-box">
-            <div>
-              <strong>Settings</strong>
-              <div class="list-row-sub">Manage profile, reading preferences, feeds, appearance and privacy in Settings.</div>
-            </div>
-            <button type="button" class="btn-secondary" data-action="open-account-settings">
-              Open account settings
-            </button>
-          </section>
-        </div>
-      </section>
-    </div>
-  `;
-}
-
-function openAccountSheet({ replaceHistory = false } = {}) {
-  if (!isAuthenticatedStreamActive()) return;
-  captureFocusForModal();
-  if (searchOpen) {
-    searchOpen = false;
-    clearTimeout(searchDebounceTimer);
-    searchDebounceTimer = null;
-    searchRequestToken += 1;
-    searchLoading = false;
-    searchBlogsLoadingMore = false;
-  }
-  if (moreSheetArticleId) moreSheetArticleId = null;
-  if (savedShelfOpen) savedShelfOpen = false;
-  if (creatorFeedId) clearCreatorProfileState();
-  if (moreBlogId) clearMoreBlogState();
-  if (browseOpen || packId || discoveryDeckOpen) clearDiscoveryPageState();
-  if (profileOpen) closeProfileState();
-  if (publicProfileUsername) closePublicProfileState();
-  if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
-  pushOrReplaceUiLayer('account', null, { replace: replaceHistory });
-  accountOpen = true;
-  renderSheet();
-  syncBackgroundInert();
-  focusInsideModal(sheetMount);
-}
-
 const SETTINGS_SECTIONS = [
-  ['account', 'Account'],
-  ['reading', 'Reading & Stream'],
-  ['feeds', 'Feeds & Blogs'],
+  ['reading', 'Reading'],
+  ['feeds', 'Feeds & OPML'],
   ['appearance', 'Appearance'],
-  ['data', 'Data & Privacy'],
-  ['about', 'About']
-];
-
-const PROFILE_TABS = [
-  ['articles', 'Articles'],
-  ['highlights', 'Highlights'],
-  ['liked', 'Liked'],
-  ['continue', 'Continue & History']
+  ['profile', 'Profile & Security'],
+  ['data', 'Data & Export'],
+  ['admin', 'Admin']
 ];
 
 function displayNameForUser(user) {
@@ -11018,9 +10350,9 @@ function renderProfilePreviewHtml(data = {}) {
   </div>`;
 }
 
-function renderProfileFormHtml({ surface = 'settings' } = {}) {
+function renderProfileFormHtml() {
   const user = authState.user || {};
-  return `<form class="profile-form" data-account-form="profile" data-profile-surface="${esc(surface)}" novalidate>
+  return `<form class="profile-form" data-account-form="profile" novalidate>
     <div class="profile-edit-grid">
       <div class="profile-form-fields">
         <div class="profile-form-grid">
@@ -11085,17 +10417,25 @@ function renderProfileFormHtml({ surface = 'settings' } = {}) {
     <p id="profile-form-status" class="list-row-sub" role="status"></p>
     <div class="profile-form-actions">
       <button type="submit" id="profile-save-btn" class="btn-primary">Save profile</button>
+      <button type="button" class="btn-secondary" data-action="share-profile">${profileShareBusy ? 'Sharing…' : 'Share profile'}</button>
       ${
-        surface === 'profile'
-          ? `<button type="button" class="btn-secondary" data-action="cancel-profile-edit">Cancel</button>`
-          : `<button type="button" class="btn-secondary" data-action="open-profile">Open profile</button>
-             ${
-               user.publicProfile
-                 ? `<button type="button" class="btn-secondary" data-action="view-public-profile">View public profile</button>`
-                 : ''
-             }`
+        user.publicProfile
+          ? `<button type="button" class="btn-secondary" data-action="view-public-profile">View public profile</button>`
+          : ''
       }
+      <button type="button" class="btn-secondary" data-action="open-library">Open Library</button>
     </div>
+    ${
+      profileShareUrl
+        ? `<div class="profile-share-fallback" role="group" aria-label="Shareable profile link">
+            <label class="auth-field">
+              <span>Shareable profile link</span>
+              <input id="profile-share-url" type="text" readonly value="${esc(profileShareUrl)}" aria-label="Shareable profile link" />
+            </label>
+            <button type="button" class="btn-secondary" data-action="copy-profile-share-url">Copy link</button>
+          </div>`
+        : ''
+    }
   </form>`;
 }
 
@@ -11141,7 +10481,6 @@ async function handleProfileSave(form, submit) {
   const highlightsInput = field('profile-show-highlights');
   const followingInput = field('profile-show-following');
   const statusEl = field('profile-form-status');
-  const surface = form.getAttribute('data-profile-surface') === 'profile' ? 'profile' : 'settings';
   const setStatus = (message, kind = 'status') => {
     if (!statusEl) return;
     statusEl.textContent = message;
@@ -11193,16 +10532,12 @@ async function handleProfileSave(form, submit) {
   try {
     const res = await updateProfile(payload);
     if (res?.user) applyAuthenticatedUser(res.user);
-    profileEditing = false;
     skipDirtyFieldRestoreOnce = true;
     renderSheet();
     renderStream();
     showToast('Profile updated');
     requestAnimationFrame(() => {
-      const nextFocus =
-        surface === 'profile'
-          ? sheetMount.querySelector('[data-action="open-profile-edit"]')
-          : document.getElementById('profile-save-btn');
+      const nextFocus = document.getElementById('profile-save-btn');
       if (nextFocus instanceof HTMLElement) nextFocus.focus({ preventScroll: true });
     });
   } catch (err) {
@@ -11211,28 +10546,113 @@ async function handleProfileSave(form, submit) {
   }
 }
 
-function openSettingsPage(section = 'reading', { replaceHistory = false } = {}) {
-  if (!isAuthenticatedStreamActive()) return;
-  const nextSection = SETTINGS_SECTIONS.some(([id]) => id === section) ? section : 'reading';
-  if (settingsOpen) {
-    settingsSection = nextSection;
-    renderSheet();
+function normalizeSettingsSection(section) {
+  const raw = String(section || '').trim();
+  const alias = { account: 'profile', about: 'data', 'reading-stream': 'reading' };
+  const id = alias[raw] || raw;
+  return SETTINGS_SECTIONS.some(([value]) => value === id) ? id : 'reading';
+}
+
+function settingsBackLabel() {
+  const type = settingsOrigin && typeof settingsOrigin === 'object' ? settingsOrigin.type : 'stream';
+  if (type === 'discover') return 'Back to Discover';
+  if (type === 'library') return 'Back to Library';
+  if (type === 'profile') return 'Back to Profile';
+  return 'Back to Stream';
+}
+
+function currentSettingsOrigin() {
+  if (browseOpen || packId || discoveryDeckOpen) return { type: 'discover' };
+  if (savedShelfOpen) {
+    return {
+      type: 'library',
+      view: savedView,
+      query: savedQuery,
+      filter: savedFilter
+    };
+  }
+  if (publicProfileUsername) {
+    return { type: 'profile', username: publicProfileUsername, tab: publicProfileTab };
+  }
+  return { type: 'stream' };
+}
+
+function setSettingsSection(section, { replace = false } = {}) {
+  if (!settingsOpen) return;
+  const nextSection = normalizeSettingsSection(section);
+  if (nextSection === settingsSection && replace) {
+    updateLayerUrl(`/settings/${nextSection}`);
     return;
   }
+  const url = `/settings/${nextSection}`;
+  if (replace || currentHistoryLayer() !== 'settings') {
+    updateLayerUrl(url);
+  } else if (nextSection !== settingsSection) {
+    try {
+      const st = history.state && typeof history.state === 'object' ? history.state : {};
+      const nextStep = (Number(st.settingsStep) || 0) + 1;
+      history.pushState({ ...st, riffleLayer: 'settings', settingsStep: nextStep }, '', url);
+      settingsSectionSteps = nextStep;
+    } catch {}
+  }
+  settingsSection = nextSection;
+  renderSheet();
+  const body = sheetMount.querySelector('.settings-body');
+  if (body) body.scrollTop = 0;
+}
+
+function closeSettingsPage() {
+  if (!settingsOpen) return;
+  const steps = Math.max(0, settingsSectionSteps);
+  settingsOpen = false;
+  closeTuneDrawerState();
+  settingsOrigin = { type: 'stream' };
+  settingsSectionSteps = 0;
+  renderSheet();
+  syncBackgroundInert();
+  restoreFocusAfterModal();
+  if (currentHistoryLayer() === 'settings') {
+    try {
+      history.go(-(steps + 1));
+    } catch {
+      try {
+        history.replaceState({ riffleLayer: 'base' }, '', '/');
+      } catch {}
+    }
+  } else {
+    try {
+      history.replaceState({ riffleLayer: 'base' }, '', '/');
+    } catch {}
+  }
+  syncDocumentTitle();
+}
+
+function openSettingsPage(section = 'reading', { replaceHistory = false, origin = null } = {}) {
+  if (!isAuthenticatedStreamActive()) return;
+  const nextSection = normalizeSettingsSection(section);
+  if (settingsOpen) {
+    setSettingsSection(nextSection);
+    return;
+  }
+  const resolvedOrigin = origin || currentSettingsOrigin();
   captureFocusForModal();
   if (readerState) closeReaderState();
   if (savedShelfOpen) savedShelfOpen = false;
-  if (accountOpen) accountOpen = false;
   if (browseOpen || packId || discoveryDeckOpen) clearDiscoveryPageState();
-  if (moreBlogId) clearMoreBlogState();
   if (searchOpen) searchOpen = false;
   if (creatorFeedId) clearCreatorProfileState();
-  if (profileOpen) closeProfileState();
-  if (publicProfileUsername) closePublicProfileState();
   if (tuneDrawerOpen) closeTuneDrawerState();
+  if (publicProfileUsername) closePublicProfileState();
   resetTuneSupportState();
   sheetMount.innerHTML = '';
-  pushOrReplaceUiLayer('settings', '/settings', { replace: replaceHistory });
+  settingsOrigin = resolvedOrigin;
+  settingsSectionSteps = 0;
+  try {
+    const payload = { riffleLayer: 'settings', settingsStep: 0 };
+    const url = `/settings/${nextSection}`;
+    if (replaceHistory) history.replaceState(payload, '', url);
+    else history.pushState(payload, '', url);
+  } catch {}
   settingsOpen = true;
   settingsSection = nextSection;
   renderSheet();
@@ -11244,27 +10664,22 @@ function openSettingsPage(section = 'reading', { replaceHistory = false } = {}) 
 }
 
 function renderSettingsTopbarHtml() {
+  const backLabel = settingsBackLabel();
   return `<header class="settings-topbar">
     <div class="settings-topbar-left">
       <span class="top-brand">
         <span class="brand-orb" aria-hidden="true"></span>
         <span class="brand-name">Riffle</span>
       </span>
-      <button type="button" class="chrome-pill settings-back-btn" data-action="close-settings" aria-label="Back to stream">
+      ${renderAppNavHtml('settings')}
+      <button type="button" class="chrome-pill settings-back-btn" data-action="close-settings" aria-label="${esc(backLabel)}">
         ${icon('back', { size: 15 })}
-        <span>Back to stream</span>
+        <span>${esc(backLabel)}</span>
       </button>
     </div>
     <h1 id="settings-page-title" class="settings-title">Settings</h1>
     <div class="settings-topbar-right">
-      ${renderSyncPillHtml({ className: 'settings-sync-pill' })}
-      <button
-        type="button"
-        class="account-monogram settings-account-btn"
-        data-action="set-settings-section"
-        data-section="account"
-        aria-label="Account settings"
-      >${esc(accountMonogramLetter())}</button>
+      ${renderPageTopbarUtilsHtml()}
     </div>
   </header>`;
 }
@@ -11295,7 +10710,7 @@ function renderQuickKeysCardHtml() {
   const rows = [
     ['B / F', 'Like'],
     ['S', 'Save'],
-    ['T', 'Tune / Settings'],
+    ['T', 'Tune sheet'],
     ['J / K', 'Next / previous post'],
     ['H / L', 'Previous / next page'],
     ['D', 'Toggle theme'],
@@ -11316,36 +10731,6 @@ function renderQuickKeysCardHtml() {
   </section>`;
 }
 
-function renderAccountPreviewCardHtml() {
-  const user = authState.user || {};
-  const username = String(user.username || '');
-  const name = displayNameForUser(user);
-  const joined = formatJoinedDateLabel(user.createdAt);
-  return `<section class="settings-card settings-account-preview" aria-label="Account preview">
-    <strong>Account</strong>
-    <div class="account-preview-row">
-      <span class="account-monogram account-monogram-lg" aria-hidden="true">${esc(monogramForUser(user))}</span>
-      <div class="account-preview-text">
-        <span class="account-preview-name" dir="auto">${esc(name)}</span>
-        <span class="list-row-sub">@${esc(username)}${joined ? ` · Joined ${esc(joined)}` : ''}</span>
-      </div>
-    </div>
-    <p class="list-row-sub">${
-      user.publicProfile
-        ? `Public profile at /u/${esc(username)}`
-        : 'Private profile · only you can see this page.'
-    }</p>
-    <div class="settings-inline-actions">
-      <button type="button" class="btn-secondary" data-action="open-profile">Open profile</button>
-      ${
-        user.publicProfile
-          ? `<button type="button" class="btn-secondary" data-action="view-public-profile">View public profile</button>`
-          : ''
-      }
-    </div>
-  </section>`;
-}
-
 function renderSessionSecurityCardHtml() {
   return `<section class="settings-card settings-session-card" aria-label="Session and security">
     <strong>Session &amp; security</strong>
@@ -11359,14 +10744,11 @@ function renderSessionSecurityCardHtml() {
 }
 
 function renderSettingsAsideHtml(section) {
-  if (section === 'account') {
-    // The profile form already carries the live profile preview; avoid a duplicate card.
-    return renderSessionSecurityCardHtml();
-  }
-  if (section === 'reading' || section === 'feeds' || section === 'about') {
+  if (section === 'profile') return renderQuickKeysCardHtml();
+  if (['reading', 'feeds', 'data', 'admin'].includes(section)) {
     return `${renderSyncStatusCardHtml()}${renderQuickKeysCardHtml()}`;
   }
-  return `${renderAccountPreviewCardHtml()}${renderQuickKeysCardHtml()}`;
+  return renderQuickKeysCardHtml();
 }
 
 function renderAddFeedFormHtml() {
@@ -11421,10 +10803,10 @@ function renderSettingsReadingSectionHtml() {
   const reduceMotion = Boolean(state.readerPrefs.reduceMotion);
   return `<section class="settings-section" aria-labelledby="settings-reading-title">
     ${renderSettingsSectionHeadHtml(
-      'Reading & Stream',
+      'Reading',
       'settings-reading-title',
-      'Shape your stream',
-      'Tune how familiar or surprising the stream feels, how reading text looks, and which topics stay active.'
+      'Reading',
+      'Shape how familiar or surprising the stream feels, how reading text looks, and which topics stay active.'
     )}
     <div class="settings-card">
       <div class="sync-status-row">
@@ -11449,9 +10831,9 @@ function renderSettingsReadingSectionHtml() {
       <strong>Article length</strong>
       <div class="segmented-row" role="group" aria-label="Reading length preference">
         ${[
-          ['quick', 'Quick Bites'],
+          ['quick', 'Quick reads'],
           ['balanced', 'Balanced'],
-          ['deep', 'Deep Dives']
+          ['deep', 'Long reads']
         ]
           .map(
             ([val, label]) => `<button
@@ -11562,9 +10944,9 @@ function renderSettingsFeedsSectionHtml() {
     .filter(Boolean);
   return `<section class="settings-section" aria-labelledby="settings-feeds-title">
     ${renderSettingsSectionHeadHtml(
-      'Feeds & Blogs',
+      'Feeds & OPML',
       'settings-feeds-title',
-      'Feeds & blogs',
+      'Feeds & OPML',
       'Add or import feeds, check feed health, and manage the blogs you follow or mute.'
     )}
     <div class="settings-card">
@@ -11610,10 +10992,10 @@ function renderSettingsFeedsSectionHtml() {
                 )
                 .join('')}
             </div>`
-          : `<p class="list-row-sub">No followed or muted blogs yet. Follow blogs from Browse or the stream.</p>`
+          : `<p class="list-row-sub">No followed or muted blogs yet. Follow blogs from Discover or the stream.</p>`
       }
       <div class="settings-inline-actions">
-        <button type="button" class="btn-secondary" data-action="open-browse">Browse blogs</button>
+        <button type="button" class="btn-secondary" data-action="open-discover">Discover blogs</button>
       </div>
     </div>
     ${renderTuneHealthHtml()}
@@ -11670,18 +11052,27 @@ function renderSettingsDataSectionHtml() {
   const user = authState.user || {};
   return `<section class="settings-section" aria-labelledby="settings-data-title">
     ${renderSettingsSectionHeadHtml(
-      'Data & Privacy',
+      'Data & Export',
       'settings-data-title',
-      'Data & privacy',
-      'Take your feeds and reading data with you, and control what a public profile shows.'
+      'Data & Export',
+      'Download a server export of your feeds and reading data, and see what stays on this device.'
     )}
     <div class="settings-card">
-      <strong>Backup &amp; portable data</strong>
-      <p class="list-row-sub">Export your feeds as OPML or download a complete JSON backup of saved items, highlights, history and preferences.</p>
+      <strong>Server export</strong>
+      <p class="list-row-sub">Downloads a JSON backup of your feeds, saved items, highlights, likes and history from this server. Device-local reading positions are not included in the server export.</p>
       <div class="settings-inline-actions">
-        <button type="button" class="btn-secondary" data-action="import-opml">Import OPML</button>
-        <a class="btn-secondary" href="${esc(exportOpmlUrl())}" download="riffle-feeds.opml">Export OPML</a>
-        <a class="btn-primary" href="/api/export" download="riffle-export.json">Download backup</a>
+        <a class="btn-primary" href="/api/export" download="riffle-export.json">Download server export</a>
+      </div>
+    </div>
+    <div class="settings-card">
+      <strong>What stays on this device</strong>
+      <ul class="settings-guardrail-list">
+        <li>Reading positions for Continue reading stay in this browser and are not part of the server export.</li>
+        <li>Theme, reader preferences and active topics sync with your account.</li>
+        <li>OPML feed import and export live in Feeds &amp; OPML.</li>
+      </ul>
+      <div class="settings-inline-actions">
+        <button type="button" class="btn-secondary" data-action="set-settings-section" data-section="feeds">Open Feeds &amp; OPML</button>
       </div>
     </div>
     <div class="settings-card">
@@ -11698,58 +11089,15 @@ function renderSettingsDataSectionHtml() {
         <li>Following list: <strong>${user.showFollowing !== false ? 'On' : 'Off'}</strong></li>
       </ul>
       <div class="settings-inline-actions">
-        <button type="button" class="btn-secondary" data-action="set-settings-section" data-section="account">Edit privacy settings</button>
+        <button type="button" class="btn-secondary" data-action="set-settings-section" data-section="profile">Review privacy settings</button>
       </div>
     </div>
-    ${
-      user.isAdmin
-        ? `<div class="settings-card">
-            <strong>Household accounts</strong>
-            <p class="list-row-sub">Admin controls for accounts on this Riffle instance.</p>
-            <details class="auth-admin-details">
-              <summary>Create another account</summary>
-              <form class="auth-admin-form" data-account-form="create-user" novalidate>
-                <label class="auth-field">
-                  <span>Username</span>
-                  <input id="new-user-username" type="text" autocomplete="off" minlength="2" maxlength="32" />
-                </label>
-                <label class="auth-field">
-                  <span>Display name (optional)</span>
-                  <input id="new-user-display" type="text" autocomplete="off" maxlength="80" />
-                </label>
-                <label class="auth-field">
-                  <span>Password</span>
-                  <input id="new-user-password" type="password" autocomplete="new-password" minlength="8" maxlength="128" />
-                </label>
-                <button type="submit" id="create-user-submit-btn" class="btn-secondary">Create account</button>
-                <p id="auth-admin-status" class="list-row-sub" role="${accountAdminMessageKind}">${esc(accountAdminMessage)}</p>
-              </form>
-            </details>
-            <details class="auth-admin-details">
-              <summary>Manage accounts</summary>
-              <div class="auth-admin-form">${renderTuneUsersHtml()}</div>
-            </details>
-          </div>`
-        : ''
-    }
-  </section>`;
-}
-
-function renderSettingsAboutSectionHtml() {
-  const user = authState.user || {};
-  return `<section class="settings-section" aria-labelledby="settings-about-title">
-    ${renderSettingsSectionHeadHtml(
-      'About',
-      'settings-about-title',
-      'About Riffle',
-      'A self-hosted, calm swipe reader for the independent web.'
-    )}
     <div class="settings-card settings-about-card">
       <div class="settings-about-brand">
         <span class="brand-orb" aria-hidden="true"></span>
         <div>
-          <strong>Riffle</strong>
-          <div class="list-row-sub">Amber Tide interface · self-hosted</div>
+          <strong>About Riffle</strong>
+          <div class="list-row-sub">A self-hosted, calm swipe reader for the independent web. Amber Tide interface.</div>
         </div>
       </div>
       <dl class="settings-about-meta">
@@ -11758,38 +11106,88 @@ function renderSettingsAboutSectionHtml() {
         <div><dt>Sync</dt><dd>${esc(formatTopSyncText())}</dd></div>
         <div><dt>Data</dt><dd>Stored on this server</dd></div>
       </dl>
+      <p class="list-row-sub">Calm by default: no unread counters, folders, streaks or follower counts.</p>
     </div>
+  </section>`;
+}
+
+function renderSettingsAdminSectionHtml() {
+  const user = authState.user || {};
+  if (!user.isAdmin) {
+    return `<section class="settings-section" aria-labelledby="settings-admin-title">
+      ${renderSettingsSectionHeadHtml(
+        'Admin',
+        'settings-admin-title',
+        'Admin',
+        'Admin tools are available to admin accounts on this instance.'
+      )}
+      <div class="settings-card">
+        <p class="list-row-sub">You are signed in as a reader account. Household account management stays with the instance admin.</p>
+      </div>
+    </section>`;
+  }
+  return `<section class="settings-section" aria-labelledby="settings-admin-title">
+    ${renderSettingsSectionHeadHtml(
+      'Admin',
+      'settings-admin-title',
+      'Admin',
+      'Manage household accounts on this Riffle instance.'
+    )}
     <div class="settings-card">
-      <strong>Calm by default</strong>
-      <ul class="settings-guardrail-list">
-        <li>No unread counters, folders or inbox guilt.</li>
-        <li>No reading streaks or follower counts.</li>
-        <li>No article-format badges cluttering cards.</li>
-        <li>Reading positions stay on this device unless you download a backup.</li>
-      </ul>
+      <strong>Household accounts</strong>
+      <p class="list-row-sub">Admin controls for accounts on this Riffle instance.</p>
+      <details class="auth-admin-details">
+        <summary>Create another account</summary>
+        <form class="auth-admin-form" data-account-form="create-user" novalidate>
+          <label class="auth-field">
+            <span>Username</span>
+            <input id="new-user-username" type="text" autocomplete="off" minlength="2" maxlength="32" />
+          </label>
+          <label class="auth-field">
+            <span>Display name (optional)</span>
+            <input id="new-user-display" type="text" autocomplete="off" maxlength="80" />
+          </label>
+          <label class="auth-field">
+            <span>Password</span>
+            <input id="new-user-password" type="password" autocomplete="new-password" minlength="8" maxlength="128" />
+          </label>
+          <button type="submit" id="create-user-submit-btn" class="btn-secondary">Create account</button>
+          <p id="auth-admin-status" class="list-row-sub" role="${accountAdminMessageKind}">${esc(accountAdminMessage)}</p>
+        </form>
+      </details>
+      <details class="auth-admin-details">
+        <summary>Manage accounts</summary>
+        <div class="auth-admin-form">${renderTuneUsersHtml()}</div>
+      </details>
     </div>
   </section>`;
 }
 
 function renderSettingsSectionHtml(section) {
-  if (section === 'account') {
-    return `<section class="settings-section" aria-labelledby="settings-account-title">
-      ${renderSettingsSectionHeadHtml(
-        'Account',
-        'settings-account-title',
-        'Profile & account',
-        'Edit how your reader profile appears and choose what is shared when your profile is public.'
-      )}
-      <div class="settings-card">
-        ${renderProfileFormHtml({ surface: 'settings' })}
-      </div>
-    </section>`;
-  }
   if (section === 'reading') return renderSettingsReadingSectionHtml();
   if (section === 'feeds') return renderSettingsFeedsSectionHtml();
   if (section === 'appearance') return renderSettingsAppearanceSectionHtml();
+  if (section === 'profile') {
+    return `<section class="settings-section" aria-labelledby="settings-profile-title">
+      ${renderSettingsSectionHeadHtml(
+        'Profile & Security',
+        'settings-profile-title',
+        'Profile & Security',
+        'Edit how your reader profile appears, choose what is shared when your profile is public, and manage your sessions.'
+      )}
+      <div class="settings-card">
+        ${renderProfileFormHtml()}
+      </div>
+      ${renderSessionSecurityCardHtml()}
+      ${
+        authState.user?.publicProfile
+          ? `<p class="list-row-sub">Public profile preview: <button type="button" class="btn-link" data-action="view-public-profile">/u/${esc(authState.user.username || '')}</button></p>`
+          : ''
+      }
+    </section>`;
+  }
   if (section === 'data') return renderSettingsDataSectionHtml();
-  return renderSettingsAboutSectionHtml();
+  return renderSettingsAdminSectionHtml();
 }
 
 function renderSettingsPageHtml() {
@@ -11807,6 +11205,7 @@ function renderSettingsPageHtml() {
           </aside>
         </div>
       </div>
+      ${renderMobileBottomTabsHtml('settings')}
     </section>
   </div>`;
 }
@@ -11900,285 +11299,113 @@ async function hydrateReaderBlogs() {
     feeds.forEach((feed) => {
       if (feed && feed.id) registerBlog(feed);
     });
-    if (profileOpen && !isProfileFormEditing()) renderSheet();
+    if (savedShelfOpen) renderSheet();
   } catch {}
 }
 
-function openProfilePage({ replaceHistory = false } = {}) {
-  if (!isAuthenticatedStreamActive()) return;
-  captureFocusForModal();
-  if (readerState) closeReaderState();
-  if (savedShelfOpen) savedShelfOpen = false;
-  if (accountOpen) accountOpen = false;
-  if (browseOpen || packId || discoveryDeckOpen) clearDiscoveryPageState();
-  if (moreBlogId) clearMoreBlogState();
-  if (searchOpen) searchOpen = false;
-  if (creatorFeedId) clearCreatorProfileState();
-  if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
-  if (publicProfileUsername) closePublicProfileState();
-  pushOrReplaceUiLayer('profile', '/profile', { replace: replaceHistory });
-  profileOpen = true;
-  profileEditing = false;
-  profileTab = 'articles';
-  profileShareBusy = false;
-  profileShareUrl = '';
-  savedQuery = '';
-  savedFilter = 'all';
-  renderSheet();
-  syncBackgroundInert();
-  focusInsideModal(sheetMount);
-  refreshSavedShelf();
-  refreshHighlightsShelf();
-  refreshLikedShelf();
-  refreshContinueShelf();
-  refreshHistoryShelf();
-  hydrateReaderBlogs();
-}
-
-function profileTabCounts() {
+function libraryTabCounts() {
   return {
     articles: savedItemsList.length,
     highlights: savedHighlights.length,
     liked: likedItemsList.length,
-    continue: continueEntriesRaw().length + historyItemsList.length
+    history: historyItemsList.length
   };
 }
 
-function renderProfileTabResultsHtml() {
-  const tabLabel =
-    (PROFILE_TABS.find(([id]) => id === profileTab)?.[1] || 'Saved') +
-    (profileTab === 'articles' ? ' articles' : '');
-  const heading = `<h2 class="sr-only">${esc(tabLabel)}</h2>`;
-  if (profileTab === 'highlights') return heading + renderHighlightsPageItemsHtml();
-  if (profileTab === 'liked') return heading + renderLikedPageItemsHtml();
-  if (profileTab === 'continue') {
-    const continueCount = continueEntriesRaw().length;
-    return `${heading}<div class="profile-subsection">
-      <div class="profile-subsection-head">
-        <h3>Continue reading</h3>
-        <span>${esc(savedViewCountLabel('continue', continueCount))}</span>
-      </div>
-      ${renderContinuePageItemsHtml()}
+function renderLibraryContinueStripHtml() {
+  const entries = filteredContinueEntries().slice(0, 4);
+  if (entries.length === 0) return '';
+  return `<section class="library-continue-strip" aria-label="Continue reading">
+    <div class="library-continue-head">
+      <h2>Continue reading</h2>
+      <span>${esc(savedViewCountLabel('continue', filteredContinueEntries().length))}</span>
     </div>
-    <div class="profile-subsection">
-      <div class="profile-subsection-head">
-        <h3>History</h3>
-        <span>${esc(savedViewCountLabel('history', historyItemsList.length))}</span>
-        ${
-          historyItemsList.length > 0
-            ? `<button type="button" class="btn-link" data-action="clear-history">Clear history</button>`
-            : ''
-        }
-      </div>
-      ${renderHistoryPageItemsHtml()}
+    <div class="library-continue-items">
+      ${entries
+        .map((entry) => {
+          const article = articleById.get(entry.articleId);
+          const blog = article ? resolveBlogForArticle(article) : null;
+          const pct = Math.round(entry.ratio * 100);
+          return `<button
+            type="button"
+            class="library-continue-item"
+            data-action="open-continue-article"
+            data-article-id="${esc(entry.articleId)}"
+          >
+            <span class="library-continue-text">
+              <span class="library-continue-blog">${esc(
+                blog?.title || entry.feedTitle || article?.feedTitle || 'Reading position'
+              )}</span>
+              <strong class="library-continue-title" dir="auto">${esc(
+                article?.title || entry.title || 'Saved reading position'
+              )}</strong>
+              <span class="continue-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Reading progress">
+                <span class="continue-progress-fill" style="width: ${pct}%"></span>
+              </span>
+            </span>
+            <span class="library-continue-pct">${pct}%</span>
+          </button>`;
+        })
+        .join('')}
+    </div>
+    <p class="profile-device-note">Reading positions stay on this device.</p>
+  </section>`;
+}
+
+function librarySearchPlaceholder() {
+  if (savedView === 'highlights') return 'Search highlights…';
+  if (savedView === 'liked') return 'Search liked articles…';
+  if (savedView === 'history') return 'Search history…';
+  return 'Search saved articles…';
+}
+
+function renderLibraryResultsHtml() {
+  const tabLabel = LIBRARY_TABS.find(([id]) => id === savedView)?.[1] || 'Saved';
+  const count = savedViewEntriesCount(savedView);
+  return `<div class="library-results-head">
+      <h2>${esc(tabLabel)}</h2>
+      <span id="saved-page-count" class="saved-page-count">${esc(savedViewCountLabel(savedView, count))}</span>
+    </div>
+    <div id="saved-page-results">
+      ${savedView === 'highlights'
+        ? renderHighlightsPageItemsHtml()
+        : savedView === 'liked'
+        ? renderLikedPageItemsHtml()
+        : savedView === 'history'
+        ? renderHistoryPageItemsHtml()
+        : renderSavedPageItemsHtml()}
     </div>`;
-  }
-  return heading + renderSavedPageItemsHtml();
 }
 
-function patchProfileResults() {
-  const slot = document.getElementById('profile-tab-results');
-  if (!slot) return;
-  slot.innerHTML = renderProfileTabResultsHtml();
-}
-
-function weeklyRhythmData() {
-  const now = new Date();
-  now.setHours(0, 0, 0, 0);
-  const days = [];
-  for (let i = 6; i >= 0; i -= 1) {
-    const startDate = new Date(now);
-    startDate.setDate(now.getDate() - i);
-    const start = startDate.getTime();
-    let label = '';
-    let full = '';
-    try {
-      label = new Intl.DateTimeFormat(undefined, { weekday: 'narrow' }).format(startDate);
-      full = new Intl.DateTimeFormat(undefined, { weekday: 'short' }).format(startDate);
-    } catch {
-      label = ['S', 'M', 'T', 'W', 'T', 'F', 'S'][startDate.getDay()];
-      full = label;
-    }
-    days.push({ start, end: start + 24 * 60 * 60 * 1000, label, full, count: 0 });
-  }
-  historyItemsList.forEach((item) => {
-    const ts = Date.parse(item?.openedAt || item?.viewedAt || '');
-    if (!Number.isFinite(ts)) return;
-    const day = days.find((entry) => ts >= entry.start && ts < entry.end);
-    if (day) day.count += 1;
-  });
-  const max = Math.max(1, ...days.map((day) => day.count));
-  return days.map((day) => ({
-    ...day,
-    heightPct: day.count > 0 ? Math.max(12, Math.round((day.count / max) * 100)) : 4
-  }));
-}
-
-function renderProfileRailHtml() {
-  const user = authState.user || {};
-  const continueEntries = continueEntriesRaw().slice(0, 2);
-  const rhythm = weeklyRhythmData();
-  const rhythmTotal = rhythm.reduce((sum, day) => sum + day.count, 0);
-  const followed = state.followedFeedIds
-    .map((id) => blogById.get(id) || { id, title: id })
-    .filter(Boolean);
-  return `${
-    profileTab === 'continue'
-      ? ''
-      : `<section class="profile-card profile-rail-card" aria-label="Continue reading">
-      <div class="profile-rail-head">
-        <h2>Continue reading</h2>
-        <span>${continueEntries.length ? `${continueEntries.length} in progress` : ''}</span>
-      </div>
-      ${
-        continueEntries.length
-          ? continueEntries
-              .map((entry) => {
-                const article = articleById.get(entry.articleId);
-                const pct = Math.round(entry.ratio * 100);
-                return `<div class="profile-continue-item">
-                  <div class="profile-continue-body">
-                    <span class="profile-continue-blog">${esc(
-                      article ? resolveBlogForArticle(article)?.title : entry.feedTitle || 'Reading position'
-                    )}</span>
-                    <strong class="profile-continue-title" dir="auto">${esc(
-                      article?.title || entry.title || 'Saved reading position'
-                    )}</strong>
-                    <div class="continue-progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Reading progress">
-                      <span class="continue-progress-fill" style="width: ${pct}%"></span>
-                    </div>
-                  </div>
-                  <button type="button" class="btn-secondary" data-action="open-continue-article" data-article-id="${esc(entry.articleId)}">
-                    Continue
-                  </button>
-                </div>`;
-              })
-              .join('')
-          : `<p class="list-row-sub">Nothing in progress right now. Open a post in the reader and your place is saved here.</p>`
-      }
-      <p class="profile-device-note">Reading positions stay on this device.</p>
-    </section>`
-  }
-    <section class="profile-card profile-rail-card" aria-label="Reading rhythm">
-      <div class="profile-rail-head">
-        <h2>Reading rhythm</h2>
-        <span>${user.publicProfile ? 'Public' : 'Private'}</span>
-      </div>
-      <div class="rhythm-chart" role="img" aria-label="Posts opened in the last 7 days: ${rhythmTotal}">
-        ${rhythm
-          .map(
-            (day) => `<div class="rhythm-col">
-              <span class="rhythm-bar" style="height: ${day.heightPct}%;"></span>
-              <span class="rhythm-day" aria-hidden="true">${esc(day.label)}</span>
-              <span class="sr-only">${esc(day.full)}: ${day.count} opened</span>
-            </div>`
-          )
-          .join('')}
-      </div>
-      <p class="profile-device-note">${
-        rhythmTotal
-          ? `${countLabel(rhythmTotal, 'post')} opened in the last 7 days.`
-          : 'No reading history in the last 7 days.'
-      }</p>
-    </section>
-    <section class="profile-card profile-rail-card" aria-label="Following blogs">
-      <div class="profile-rail-head">
-        <h2>Following blogs</h2>
-        <button type="button" class="btn-link" data-action="open-settings" data-section="feeds">Manage</button>
-      </div>
-      ${
-        followed.length
-          ? `<div class="following-avatar-row" aria-hidden="true">
-              ${followed
-                .slice(0, 8)
-                .map((blog) => {
-                  const accent = safeAccentHex(state.theme === 'dark' ? blog.accentDark : blog.accentLight);
-                  return `<span class="following-avatar" style="background: ${accent};">${esc(
-                    (blog.title || '?').trim()[0] || '?'
-                  )}</span>`;
-                })
-                .join('')}
-            </div>
-            <ul class="following-mini-list">
-              ${followed
-                .slice(0, 4)
-                .map(
-                  (blog) => `<li>
-                    <span class="following-mini-title" dir="auto">${esc(blog.title || blog.id)}</span>
-                    <span class="list-row-sub">${esc(blog.domain || '')}</span>
-                  </li>`
-                )
-                .join('')}
-            </ul>
-            ${followed.length > 4 ? `<p class="profile-device-note">+${followed.length - 4} more followed blogs.</p>` : ''}`
-          : `<p class="list-row-sub">No blogs followed yet.</p>
-             <button type="button" class="btn-secondary" data-action="open-browse">Browse blogs</button>`
-      }
-    </section>`;
-}
-
-function renderMobileBottomTabsHtml(active = 'profile') {
-  const tabs = [
-    ['feed', 'Feed', 'home'],
-    ['browse', 'Browse', 'compass'],
-    ['saved', 'Saved', 'bookmark'],
-    ['profile', 'Profile', 'user']
-  ];
-  return `<nav class="mobile-bottom-tabs" aria-label="Hub navigation">
-    ${tabs
-      .map(
-        ([id, label, iconName]) => `<button
-          type="button"
-          class="mobile-bottom-tab${active === id ? ' is-active' : ''}"
-          data-action="profile-bottom-nav"
-          data-target="${id}"
-          ${active === id ? 'aria-current="page"' : ''}
-        >
-          ${icon(iconName, { size: 20 })}
-          <span>${label}</span>
-        </button>`
-      )
-      .join('')}
-  </nav>`;
-}
-
-function renderProfilePageHtml() {
+function renderLibraryPageHtml() {
   const user = authState.user || {};
   const username = String(user.username || '');
   const displayName = displayNameForUser(user);
   const website = safeHttpUrl(user.website);
   const joined = formatJoinedDateLabel(user.createdAt);
   const selectedTopics = (topics || []).filter((topic) => state.selectedTopics.includes(topic.id));
-  const counts = profileTabCounts();
-  const tabMeta = PROFILE_TABS.map(([id, label]) => ({ id, label, count: counts[id] || 0 }));
-  const searchPlaceholder =
-    profileTab === 'highlights'
-      ? 'Search highlights…'
-      : profileTab === 'liked'
-      ? 'Search liked articles…'
-      : profileTab === 'continue'
-      ? 'Search continue & history…'
-      : 'Search saved articles…';
-  return `<div class="sheet-backdrop is-profile-page" data-action="close-backdrop">
-    <section class="sheet-panel profile-page-panel" role="dialog" aria-modal="true" aria-labelledby="profile-page-title">
-      <header class="profile-topbar">
-        <button type="button" class="chrome-pill" data-action="close-profile">
-          ${icon('back', { size: 15 })}
-          <span>Stream</span>
-        </button>
+  const counts = libraryTabCounts();
+  const searchPlaceholder = librarySearchPlaceholder();
+  return `<div class="sheet-backdrop is-library-page" data-action="close-backdrop">
+    <section class="sheet-panel library-page-panel" role="dialog" aria-modal="true" aria-labelledby="library-page-title">
+      <header class="library-topbar">
         <span class="profile-topbar-brand">
           <span class="brand-orb" aria-hidden="true"></span>
           <span class="brand-name">Riffle</span>
         </span>
-        <button type="button" class="chrome-pill" data-action="open-settings" data-section="account">Settings</button>
+        ${renderAppNavHtml('library')}
+        ${renderPageTopbarUtilsHtml()}
       </header>
-      <div class="profile-body">
-        <div class="profile-shell">
-          <div class="profile-header">
+      <div class="library-body">
+        <div class="library-shell">
+          <div class="profile-header library-header">
             <span class="profile-avatar" aria-hidden="true">${esc(monogramForUser(user))}</span>
             <div class="profile-meta">
-              <span class="profile-kicker">Reader profile</span>
-              <h1 id="profile-page-title" class="profile-name" dir="auto">${esc(displayName)}</h1>
+              <div class="profile-kicker-row">
+                <span class="profile-kicker">Library</span>
+                ${user.publicProfile ? '<span class="profile-owner-badge">Public profile</span>' : ''}
+              </div>
+              <h1 id="library-page-title" class="profile-name" dir="auto">${esc(displayName)}</h1>
               <p class="profile-handle">@${esc(username)}${joined ? ` · Joined ${esc(joined)}` : ''}${
                 user.isAdmin ? ' · Admin' : ''
               }</p>
@@ -12204,7 +11431,7 @@ function renderProfilePageHtml() {
                 }
               </div>
               <div class="profile-actions">
-                <button type="button" id="profile-edit-btn" class="btn-primary" data-action="open-profile-edit">Edit profile</button>
+                <button type="button" id="library-edit-btn" class="btn-primary" data-action="open-settings" data-section="profile" data-origin="library">Edit profile</button>
                 <button type="button" class="btn-secondary" data-action="share-profile" ${
                   profileShareBusy ? 'disabled' : ''
                 }>${profileShareBusy ? 'Sharing…' : 'Share profile'}</button>
@@ -12213,6 +11440,7 @@ function renderProfilePageHtml() {
                     ? `<button type="button" class="btn-secondary" data-action="view-public-profile">View public profile</button>`
                     : ''
                 }
+                <button type="button" class="btn-link" data-action="open-settings" data-section="profile" data-origin="library">Profile &amp; privacy</button>
               </div>
               <p class="profile-visibility-note">${
                 user.publicProfile
@@ -12238,85 +11466,203 @@ function renderProfilePageHtml() {
               }
             </div>
           </div>
-          ${
-            profileEditing
-              ? `<section class="profile-card profile-edit-panel" aria-label="Edit profile">
-                  ${renderSettingsSectionHeadHtml(
-                    'Edit profile',
-                    'profile-edit-title',
-                    'Edit profile',
-                    'Changes save to your account and update this page right away.'
-                  )}
-                  ${renderProfileFormHtml({ surface: 'profile' })}
-                </section>`
-              : ''
-          }
-          <div class="profile-layout">
-            <div class="profile-main">
-              <div class="profile-tabs" role="group" aria-label="Profile shelves">
-                ${tabMeta
-                  .map(
-                    (tab) => `<button
-                      type="button"
-                      class="profile-tab-btn"
-                      data-action="set-profile-tab"
-                      data-value="${tab.id}"
-                      aria-pressed="${profileTab === tab.id ? 'true' : 'false'}"
-                    >
-                      <span>${esc(tab.label)}</span>
-                      <span class="profile-tab-count">${tab.count}</span>
-                    </button>`
-                  )
-                  .join('')}
-              </div>
-              <div class="profile-tools">
-                <label class="search-input-wrap">
-                  ${icon('search', { size: 17 })}
-                  <input
-                    id="profile-search"
-                    class="search-input"
-                    type="search"
-                    placeholder="${searchPlaceholder}"
-                    value="${esc(savedQuery)}"
-                    autocomplete="off"
-                    aria-label="${searchPlaceholder.replace('…', '')}"
-                  />
-                </label>
-                ${
-                  profileTab === 'articles'
-                    ? `<div class="segmented-row profile-filter-row" role="group" aria-label="Filter saved posts">
-                        ${[
-                          ['all', 'All'],
-                          ['quick', 'Quick (<5m)'],
-                          ['deep', 'Long (5m+)']
-                        ]
-                          .map(
-                            ([val, label]) => `<button
-                              type="button"
-                              class="seg-btn"
-                              data-action="set-saved-filter"
-                              data-value="${val}"
-                              aria-pressed="${savedFilter === val ? 'true' : 'false'}"
-                            >${label}</button>`
-                          )
-                          .join('')}
-                      </div>`
-                    : ''
-                }
-              </div>
-              <div id="profile-tab-results" class="profile-results">
-                ${renderProfileTabResultsHtml()}
-              </div>
-            </div>
-            <aside class="profile-rail" aria-label="Profile overview">
-              ${renderProfileRailHtml()}
-            </aside>
+          ${renderLibraryContinueStripHtml()}
+          <div class="profile-tabs library-tabs" role="tablist" aria-label="Library sections">
+            ${LIBRARY_TABS.map(
+              ([id, label]) => `<button
+                type="button"
+                class="profile-tab-btn library-tab-btn"
+                data-action="set-library-tab"
+                data-value="${id}"
+                role="tab"
+                aria-selected="${savedView === id ? 'true' : 'false'}"
+                aria-pressed="${savedView === id ? 'true' : 'false'}"
+              >
+                <span>${esc(label)}</span>
+                <span class="profile-tab-count">${counts[id] || 0}</span>
+              </button>`
+            ).join('')}
           </div>
+          <div class="saved-page-tools library-tools">
+            <label class="search-input-wrap">
+              ${icon('search', { size: 17 })}
+              <input
+                id="saved-search"
+                class="search-input"
+                type="search"
+                placeholder="${searchPlaceholder}"
+                value="${esc(savedQuery)}"
+                autocomplete="off"
+                aria-label="${searchPlaceholder.replace('…', '')}"
+              />
+            </label>
+            ${
+              savedView !== 'highlights'
+                ? `<div class="segmented-row library-filter-row" role="group" aria-label="Filter by reading length">
+                    ${[
+                      ['all', 'All'],
+                      ['quick', 'Quick (<5m)'],
+                      ['deep', 'Long reads (5m+)']
+                    ]
+                      .map(
+                        ([val, label]) => `<button
+                          type="button"
+                          class="seg-btn"
+                          data-action="set-saved-filter"
+                          data-value="${val}"
+                          aria-pressed="${savedFilter === val ? 'true' : 'false'}"
+                        >${label}</button>`
+                      )
+                      .join('')}
+                  </div>`
+                : ''
+            }
+            ${
+              savedView === 'history' && filteredHistoryItems().length > 0
+                ? `<button type="button" class="btn-secondary saved-clear-history-btn" data-action="clear-history">Clear history</button>`
+                : ''
+            }
+          </div>
+          <div id="library-results" class="library-results">${renderLibraryResultsHtml()}</div>
         </div>
       </div>
-      ${renderMobileBottomTabsHtml('profile')}
+      ${renderMobileBottomTabsHtml('library')}
     </section>
   </div>`;
+}
+
+function openLibrary(view = 'articles', { replaceHistory = false } = {}) {
+  if (!isAuthenticatedStreamActive()) return;
+  captureFocusForModal();
+  if (readerState) closeReaderState();
+  if (creatorFeedId) clearCreatorProfileState();
+  if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
+  if (publicProfileUsername) closePublicProfileState();
+  if (searchOpen) searchOpen = false;
+  if (moreSheetArticleId) moreSheetArticleId = null;
+  if (browseOpen || packId || discoveryDeckOpen) clearDiscoveryPageState();
+  const nextView = ['articles', 'highlights', 'liked', 'history'].includes(view)
+    ? view
+    : view === 'continue'
+    ? 'history'
+    : 'articles';
+  pushOrReplaceUiLayer('saved', savedViewRoute(nextView), {
+    replace: replaceHistory
+  });
+  savedShelfOpen = true;
+  savedView = nextView;
+  savedQuery = '';
+  savedFilter = 'all';
+  profileShareUrl = '';
+  renderSheet();
+  syncBackgroundInert();
+  focusInsideModal(sheetMount);
+  refreshSavedShelf();
+  refreshHighlightsShelf();
+  refreshLikedShelf();
+  refreshContinueShelf();
+  refreshHistoryShelf();
+  hydrateReaderBlogs();
+}
+
+async function navigateAppDestination(destination) {
+  const dest = destination || 'stream';
+  if (dest === 'discover') {
+    if (browseOpen && !packId && !discoveryDeckOpen) {
+      const body = sheetMount.querySelector('.discovery-body');
+      if (body) body.scrollTo({ top: 0, behavior: scrollBehavior() });
+      return;
+    }
+    openBrowseHub();
+    return;
+  }
+  if (dest === 'library') {
+    if (savedShelfOpen) {
+      const body = sheetMount.querySelector('.library-body');
+      if (body) body.scrollTo({ top: 0, behavior: scrollBehavior() });
+      return;
+    }
+    openLibrary(savedView || 'articles');
+    return;
+  }
+  if (dest === 'settings') {
+    if (settingsOpen) {
+      setSettingsSection(settingsSection || 'reading');
+      const body = sheetMount.querySelector('.settings-body');
+      if (body) body.scrollTo({ top: 0, behavior: scrollBehavior() });
+      return;
+    }
+    openSettingsPage(settingsSection || 'reading', { origin: currentSettingsOrigin() });
+    return;
+  }
+  // Stream: return to the main stream root from any sheet or scoped blog stream.
+  if (readerState) closeReaderState();
+  if (savedShelfOpen) savedShelfOpen = false;
+  if (searchOpen) {
+    searchOpen = false;
+    clearTimeout(searchDebounceTimer);
+    searchDebounceTimer = null;
+    searchRequestToken += 1;
+    searchLoading = false;
+    searchLoadingMore = false;
+    searchBlogsLoadingMore = false;
+  }
+  if (creatorFeedId) clearCreatorProfileState();
+  if (moreSheetArticleId) moreSheetArticleId = null;
+  if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
+  settingsOrigin = { type: 'stream' };
+  if (publicProfileUsername) closePublicProfileState();
+  if (browseOpen || packId || discoveryDeckOpen) clearDiscoveryPageState();
+  renderSheet();
+  syncBackgroundInert();
+  try {
+    history.replaceState({ riffleLayer: 'base' }, '', '/');
+  } catch {}
+  if (scopedBlogId) {
+    scopedBlogId = null;
+    blogDeckCursor = null;
+    blogHistoryStack.length = 0;
+    const cached = streamCache[streamMode];
+    if (isStreamCacheValid(cached)) {
+      deck = [...cached.deck];
+      postIndex = Math.min(cached.postIndex || 0, Math.max(0, deck.length - 1));
+      slideIndex = cached.slideIndex || 0;
+      blogRelatedBlogs = [...(cached.blogRelatedBlogs || [])];
+      starterBlogs = [...(cached.starterBlogs || [])];
+      renderStream();
+    } else {
+      deck = [];
+      postIndex = 0;
+      slideIndex = 0;
+      await loadActiveDeck();
+    }
+  }
+  syncDocumentTitle();
+}
+
+function renderMobileBottomTabsHtml(active = '') {
+  const tabs = [
+    ['stream', 'Stream', 'home'],
+    ['discover', 'Discover', 'compass'],
+    ['library', 'Library', 'bookmark'],
+    ['settings', 'Settings', 'tune']
+  ];
+  return `<nav class="mobile-bottom-tabs" aria-label="Primary navigation">
+    ${tabs
+      .map(
+        ([id, label, iconName]) => `<button
+          type="button"
+          class="mobile-bottom-tab${active === id ? ' is-active' : ''}"
+          data-action="app-nav"
+          data-destination="${id}"
+          ${active === id ? 'aria-current="page"' : ''}
+        >
+          ${icon(iconName, { size: 20 })}
+          <span>${label}</span>
+        </button>`
+      )
+      .join('')}
+  </nav>`;
 }
 
 function deriveReaderTopics(data) {
@@ -12361,19 +11707,16 @@ async function loadPublicProfile(username) {
   }
 }
 
-async function openPublicProfile(username, { replaceHistory = false } = {}) {
+async function openPublicProfile(username, { replaceHistory = false, initialTab = 'saved' } = {}) {
   if (!isAuthenticatedStreamActive()) return;
   const clean = String(username || '').trim();
   if (!clean) return;
   captureFocusForModal();
   if (readerState) closeReaderState();
   if (savedShelfOpen) savedShelfOpen = false;
-  if (accountOpen) accountOpen = false;
   if (browseOpen || packId || discoveryDeckOpen) clearDiscoveryPageState();
-  if (moreBlogId) clearMoreBlogState();
   if (searchOpen) searchOpen = false;
   if (creatorFeedId) clearCreatorProfileState();
-  if (profileOpen) closeProfileState();
   if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
   pushOrReplaceUiLayer('public-profile', `/u/${encodeURIComponent(clean)}`, {
     replace: replaceHistory
@@ -12383,7 +11726,9 @@ async function openPublicProfile(username, { replaceHistory = false } = {}) {
   publicProfileLoading = true;
   publicProfileError = '';
   publicProfileErrorStatus = 0;
-  publicProfileTab = 'saved';
+  publicProfileTab = ['saved', 'highlights', 'following'].includes(initialTab)
+    ? initialTab
+    : 'saved';
   publicProfileFollowBusy = false;
   renderSheet();
   syncBackgroundInert();
@@ -12662,7 +12007,7 @@ function renderPublicProfileBodyHtml(data) {
         <div class="profile-actions">
           ${
             profile.isSelf
-              ? `<button type="button" class="btn-secondary" data-action="open-profile">Open your profile</button>`
+              ? `<button type="button" class="btn-secondary" data-action="open-library">Open your Library</button>`
               : `<button
                   type="button"
                   class="btn-primary ${profile.isFollowing ? 'is-following' : ''}"
@@ -12750,12 +12095,18 @@ function renderPublicProfilePageHtml() {
           <span class="brand-name">Riffle</span>
         </span>
         <span class="profile-topbar-handle">@${esc(username)}</span>
+        ${
+          publicProfileData?.profile?.isSelf
+            ? `<button type="button" class="chrome-pill" data-action="open-settings" data-section="profile" data-origin="profile">Settings</button>`
+            : ''
+        }
       </header>
       <div class="profile-body">
         <div class="profile-shell profile-shell-public">
           ${bodyHtml}
         </div>
       </div>
+      ${renderMobileBottomTabsHtml('')}
     </section>
   </div>`;
 }
@@ -12820,34 +12171,8 @@ function restoreDirtySheetFields(fields) {
   return restored;
 }
 
-function isProfileFormEditing() {
-  return Boolean(
-    profileOpen && profileEditing && sheetMount.querySelector('form[data-account-form="profile"]')
-  );
-}
-
-function patchProfileResultsAndCounts() {
-  patchProfileResults();
-  const counts = profileTabCounts();
-  sheetMount.querySelectorAll('.profile-tab-btn[data-action="set-profile-tab"]').forEach((btn) => {
-    const id = btn.getAttribute('data-value');
-    const countEl = btn.querySelector('.profile-tab-count');
-    if (countEl && id in counts) countEl.textContent = String(counts[id] || 0);
-  });
-}
-
-function renderSheetForShelfRefresh({ profile = false, saved = false } = {}) {
-  if (profile) {
-    if (isProfileFormEditing()) {
-      patchProfileResultsAndCounts();
-      return;
-    }
-    if (profileOpen) {
-      renderSheet();
-      return;
-    }
-  }
-  if (saved && savedShelfOpen) renderSheet();
+function renderSheetForShelfRefresh() {
+  if (savedShelfOpen) renderSheet();
 }
 
 function renderSheet() {
@@ -12874,20 +12199,12 @@ function renderSheet() {
 }
 
 function renderSheetInner() {
-  if (moreBlogId) {
-    sheetMount.innerHTML = renderMoreBlogSheetHtml();
-    return;
-  }
   if (creatorFeedId) {
     sheetMount.innerHTML = renderCreatorProfileSheetHtml();
     return;
   }
   if (settingsOpen) {
     sheetMount.innerHTML = renderSettingsPageHtml();
-    return;
-  }
-  if (profileOpen) {
-    sheetMount.innerHTML = renderProfilePageHtml();
     return;
   }
   if (publicProfileUsername) {
@@ -12904,10 +12221,6 @@ function renderSheetInner() {
   }
   if (browseOpen) {
     sheetMount.innerHTML = renderHubPageHtml();
-    return;
-  }
-  if (accountOpen) {
-    sheetMount.innerHTML = renderAccountSheetHtml();
     return;
   }
   if (searchOpen) {
@@ -13009,7 +12322,7 @@ function renderSheetInner() {
                 scopedBlogId !== blog.id
                   ? `<button type="button" class="list-row list-row-action" data-action="enter-blog-stream" data-blog-id="${esc(blog.id)}">
                        ${icon('grid', { size: 18 })}
-                       <span>Browse ${esc(blog.title)} →</span>
+                       <span>Read ${esc(blog.title)} stream →</span>
                      </button>`
                   : ''
               }
@@ -13022,129 +12335,7 @@ function renderSheetInner() {
   }
 
   if (savedShelfOpen) {
-    const savedCount = savedViewEntriesCount(savedView);
-    const countLabel = savedViewCountLabel(savedView, savedCount);
-    const searchPlaceholder =
-      savedView === 'highlights'
-        ? 'Search highlights…'
-        : savedView === 'liked'
-        ? 'Search liked articles…'
-        : savedView === 'continue'
-        ? 'Search reading positions…'
-        : savedView === 'history'
-        ? 'Search history…'
-        : 'Search saved articles…';
-    const searchLabel =
-      savedView === 'highlights'
-        ? 'Search highlights'
-        : savedView === 'liked'
-        ? 'Search liked articles'
-        : savedView === 'continue'
-        ? 'Search reading positions'
-        : savedView === 'history'
-        ? 'Search history'
-        : 'Search saved articles';
-    sheetMount.innerHTML = `
-      <div class="sheet-backdrop is-saved-page" data-action="close-backdrop">
-        <section class="sheet-panel saved-page-panel" role="dialog" aria-modal="true" aria-labelledby="sheet-saved-title">
-          <header class="sheet-header saved-page-header">
-            <button type="button" class="chrome-pill saved-back-btn" data-action="close-saved">
-              ${icon('back', { size: 16 })}
-              <span>Stream</span>
-            </button>
-            <div class="saved-page-heading">
-              <h2 id="sheet-saved-title" class="sheet-title">${
-                savedView === 'history' ? 'History' : 'Saved'
-              }</h2>
-              <span class="saved-page-count">${countLabel}</span>
-            </div>
-            <button type="button" class="sheet-close-btn" data-action="close-saved" aria-label="Close saved page">
-              ${icon('close', { size: 18 })}
-            </button>
-          </header>
-
-          <div class="sheet-body saved-page-body">
-            <div class="saved-page-tools">
-              <label class="search-input-wrap">
-                ${icon('search', { size: 17 })}
-                <input
-                  id="saved-search"
-                  class="search-input"
-                  type="search"
-                  placeholder="${searchPlaceholder}"
-                  value="${esc(savedQuery)}"
-                  autocomplete="off"
-                  aria-label="${searchLabel}"
-                />
-              </label>
-              <div class="segmented-row saved-view-tabs" role="group" aria-label="Saved view">
-                ${[
-                  ['articles', 'Articles'],
-                  ['highlights', 'Highlights'],
-                  ['liked', 'Liked'],
-                  ['continue', 'Continue'],
-                  ['history', 'History']
-                ]
-                  .map(
-                    ([val, label]) => `
-                  <button
-                    type="button"
-                    class="seg-btn"
-                    data-action="set-saved-view"
-                    data-value="${val}"
-                    aria-pressed="${savedView === val ? 'true' : 'false'}"
-                  >
-                    ${label}
-                  </button>
-                `
-                  )
-                  .join('')}
-              </div>
-              ${
-                savedView === 'history' && historyItemsList.length > 0
-                  ? `<button
-                       type="button"
-                       class="btn-secondary saved-clear-history-btn"
-                       data-action="clear-history"
-                     >
-                       Clear history
-                     </button>`
-                  : ''
-              }
-              ${
-                savedView === 'articles'
-                  ? `<div class="segmented-row" role="group" aria-label="Filter saved posts">
-                      ${[
-                        ['all', 'All'],
-                        ['quick', 'Quick (<5m)'],
-                        ['deep', 'Deep (5m+)']
-                      ]
-                        .map(
-                          ([val, label]) => `
-                        <button
-                          type="button"
-                          class="seg-btn"
-                          data-action="set-saved-filter"
-                          data-value="${val}"
-                          aria-pressed="${savedFilter === val ? 'true' : 'false'}"
-                        >
-                          ${label}
-                        </button>
-                      `
-                        )
-                        .join('')}
-                    </div>`
-                  : ''
-              }
-            </div>
-            <div id="saved-page-results">
-              ${renderSavedResultsHtml()}
-            </div>
-          </div>
-          ${renderMobileBottomTabsHtml('saved')}
-        </section>
-      </div>
-    `;
+    sheetMount.innerHTML = renderLibraryPageHtml();
     return;
   }
 
@@ -13246,23 +12437,88 @@ async function handlePopstateNavigation(event) {
     return;
   }
   const normalizedPath = location.pathname.replace(/\/+$/, '') || '/';
-  const targetPackMatch = normalizedPath.match(/^\/browse\/packs\/([^/]+)$/);
-  const targetDiscovery =
-    normalizedPath === '/browse' ||
-    normalizedPath === '/browse/deck' ||
-    Boolean(targetPackMatch);
-  if ((isModalOpen() || aaPopoverOpen) && targetDiscovery) {
-    if (normalizedPath === '/browse') {
+  const params = new URLSearchParams(location.search);
+  const layer =
+    event.state && typeof event.state.riffleLayer === 'string'
+      ? event.state.riffleLayer
+      : 'base';
+  const articleMatch = location.pathname.match(/^\/articles\/([^/]+)$/);
+  const blogMatch =
+    location.pathname.match(/^\/blogs\/([^/]+)$/) ||
+    location.pathname.match(/^\/feeds\/([^/]+)$/);
+  const publicMatch = location.pathname.match(/^\/u\/([^/]+)$/);
+  const settingsMatch = normalizedPath.match(/^\/settings(?:\/([^/]+))?$/);
+  const packMatch = normalizedPath.match(/^\/browse\/packs\/([^/]+)$/);
+  const deckRoute = normalizedPath === '/browse/deck';
+  const discoverRoute = normalizedPath === '/discover' || normalizedPath === '/browse';
+  const libraryRoute =
+    normalizedPath === '/library' ||
+    /^\/library\/[^/]+$/.test(normalizedPath) ||
+    normalizedPath === '/profile' ||
+    ['/saved', '/saved/highlights', '/saved/liked', '/saved/continue', '/saved/history'].includes(
+      normalizedPath
+    );
+
+  if (settingsOpen && settingsMatch) {
+    settingsSection = normalizeSettingsSection(settingsMatch[1] || 'reading');
+    settingsSectionSteps =
+      event.state && Number.isFinite(Number(event.state.settingsStep))
+        ? Math.max(0, Number(event.state.settingsStep))
+        : 0;
+    renderSheet();
+    const body = sheetMount.querySelector('.settings-body');
+    if (body) body.scrollTop = 0;
+    return;
+  }
+  if (savedShelfOpen && libraryRoute) {
+    savedView = savedViewFromPath(normalizedPath);
+    renderSheet();
+    return;
+  }
+  if (creatorFeedId && blogMatch && params.get('stream') !== '1') {
+    const currentId = safeDecodeRouteSegment(blogMatch[1]);
+    if (currentId && currentId === creatorFeedId) return;
+  }
+  if (
+    (isModalOpen() || aaPopoverOpen) &&
+    (discoverRoute || packMatch || deckRoute || settingsMatch || libraryRoute || blogMatch || publicMatch)
+  ) {
+    if (discoverRoute) {
       openBrowseHub({ replaceHistory: true });
-    } else if (normalizedPath === '/browse/deck') {
+      return;
+    }
+    if (deckRoute) {
       openDiscoveryDeckPage({ replaceHistory: true, from: 'browse' });
-    } else if (targetPackMatch) {
-      const targetPackId = safeDecodeRouteSegment(targetPackMatch[1]);
-      if (targetPackId) {
-        openPackPage(targetPackId, { replaceHistory: true, from: 'browse' });
+      return;
+    }
+    if (packMatch) {
+      const targetPackId = safeDecodeRouteSegment(packMatch[1]);
+      if (targetPackId) openPackPage(targetPackId, { replaceHistory: true, from: 'browse' });
+      return;
+    }
+    if (settingsMatch) {
+      openSettingsPage(settingsMatch[1] || 'reading', { replaceHistory: true });
+      return;
+    }
+    if (libraryRoute) {
+      openLibrary(savedViewFromPath(normalizedPath), { replaceHistory: true });
+      return;
+    }
+    if (blogMatch) {
+      const feedId = safeDecodeRouteSegment(blogMatch[1]);
+      if (feedId) {
+        if (params.get('stream') === '1') await enterBlogStream(feedId, { replaceHistory: true });
+        else await openCreatorProfile(feedId, { replaceHistory: true });
+      }
+      return;
+    }
+    if (publicMatch) {
+      const username = safeDecodeRouteSegment(publicMatch[1]);
+      if (username) {
+        await openPublicProfile(username, { replaceHistory: true });
+        return;
       }
     }
-    return;
   }
   if (isModalOpen() || aaPopoverOpen) {
     const hadSubmodal = Boolean(aaPopoverOpen || readerMoreOpen || readerLightbox);
@@ -13283,12 +12539,6 @@ async function handlePopstateNavigation(event) {
     }
     return;
   }
-  const layer =
-    event.state && typeof event.state.riffleLayer === 'string'
-      ? event.state.riffleLayer
-      : 'base';
-  const articleMatch = location.pathname.match(/^\/articles\/([^/]+)$/);
-  const feedMatch = location.pathname.match(/^\/feeds\/([^/]+)$/);
   if (layer === 'reader' && articleMatch) {
     const articleId = safeDecodeRouteSegment(articleMatch[1]);
     if (articleId) {
@@ -13306,61 +12556,52 @@ async function handlePopstateNavigation(event) {
         return;
       }
     }
-  } else if (layer === 'creator' && feedMatch) {
-    const feedId = safeDecodeRouteSegment(feedMatch[1]);
+  } else if (layer === 'creator' && blogMatch) {
+    const feedId = safeDecodeRouteSegment(blogMatch[1]);
     if (feedId) {
       await openCreatorProfile(feedId, { replaceHistory: true });
       return;
     }
-  } else if (layer === 'saved') {
-    openSavedPage(savedViewFromPath(location.pathname), { replaceHistory: true });
+  } else if (layer === 'saved' || libraryRoute) {
+    openLibrary(savedViewFromPath(normalizedPath), { replaceHistory: true });
     return;
   } else if (layer === 'tune') {
     openTuneDrawer();
     return;
-  } else if (layer === 'settings' && location.pathname === '/settings') {
-    openSettingsPage(settingsSection || 'reading', { replaceHistory: true });
+  } else if (layer === 'settings' && settingsMatch) {
+    openSettingsPage(settingsMatch[1] || 'reading', { replaceHistory: true });
     return;
-  } else if (layer === 'profile' && location.pathname === '/profile') {
-    openProfilePage({ replaceHistory: true });
-    return;
-  } else if (layer === 'public-profile') {
-    const publicMatch = location.pathname.match(/^\/u\/([^/]+)$/);
-    if (publicMatch) {
-      const username = safeDecodeRouteSegment(publicMatch[1]);
-      if (username) {
-        await openPublicProfile(username, { replaceHistory: true });
-        return;
-      }
+  } else if (layer === 'public-profile' && publicMatch) {
+    const username = safeDecodeRouteSegment(publicMatch[1]);
+    if (username) {
+      await openPublicProfile(username, { replaceHistory: true });
+      return;
     }
   } else if (layer === 'search') {
     openSearchSheet();
     return;
-  } else if (layer === 'browse') {
+  } else if (layer === 'browse' || discoverRoute) {
     openBrowseHub({ replaceHistory: true });
     return;
-  } else if (layer === 'pack') {
-    const packMatch = location.pathname.match(/^\/browse\/packs\/([^/]+)$/);
-    if (packMatch) {
-      const targetPackId = safeDecodeRouteSegment(packMatch[1]);
-      if (targetPackId) {
-        await openPackPage(targetPackId, { replaceHistory: true, from: 'browse' });
-        return;
-      }
+  } else if (layer === 'pack' && packMatch) {
+    const targetPackId = safeDecodeRouteSegment(packMatch[1]);
+    if (targetPackId) {
+      await openPackPage(targetPackId, { replaceHistory: true, from: 'browse' });
+      return;
     }
-  } else if (layer === 'deck' && location.pathname === '/browse/deck') {
+  } else if (layer === 'deck' && deckRoute) {
     openDiscoveryDeckPage({ replaceHistory: true, from: 'browse' });
     return;
-  } else if (layer === 'more-blog' && event.state?.moreBlogId) {
-    openMoreBlogSheet(event.state.moreBlogId, { replaceHistory: true });
-    return;
-  } else if (layer === 'account') {
-    openAccountSheet({ replaceHistory: true });
-    return;
-  } else if (layer === 'blog' && feedMatch && location.search.includes('stream=1')) {
-    const feedId = safeDecodeRouteSegment(feedMatch[1]);
+  } else if (layer === 'blog' && blogMatch && params.get('stream') === '1') {
+    const feedId = safeDecodeRouteSegment(blogMatch[1]);
     if (feedId) {
       await enterBlogStream(feedId, { replaceHistory: true });
+      return;
+    }
+  } else if (layer === 'blog' && blogMatch) {
+    const feedId = safeDecodeRouteSegment(blogMatch[1]);
+    if (feedId) {
+      await openCreatorProfile(feedId, { replaceHistory: true });
       return;
     }
   }
@@ -13947,7 +13188,7 @@ appEl.addEventListener('click', async (e) => {
       loadHubReaders({ refresh: true });
       break;
     case 'open-add-blog':
-      openSettingsPage('feeds');
+      openSettingsPage('feeds', { origin: currentSettingsOrigin() });
       break;
     case 'open-summary-article':
       await openSummaryArticle(trigger.getAttribute('data-article-id'), {
@@ -13992,7 +13233,7 @@ appEl.addEventListener('click', async (e) => {
       const username = trigger.getAttribute('data-username') || '';
       e.preventDefault();
       if (!username) break;
-      if (String(authState.user?.username || '') === username) openProfilePage();
+      if (String(authState.user?.username || '') === username) openLibrary();
       else await openPublicProfile(username);
       break;
     }
@@ -14022,8 +13263,14 @@ appEl.addEventListener('click', async (e) => {
       break;
     case 'set-creator-tab': {
       const next = trigger.getAttribute('data-value');
-      if (['latest', 'archive', 'about', 'related'].includes(next)) {
-        creatorTab = next;
+      const mapped =
+        next === 'blogroll' || next === 'related'
+          ? 'blogroll'
+          : next === 'posts' || next === 'latest' || next === 'archive'
+          ? 'posts'
+          : null;
+      if (mapped) {
+        creatorTab = mapped;
         renderSheet();
         const body = sheetMount.querySelector('.creator-profile-body');
         if (body) body.scrollTop = 0;
@@ -14063,53 +13310,32 @@ appEl.addEventListener('click', async (e) => {
       openReaderFor(article, null, { origin });
       break;
     }
-    case 'open-more-blog':
-      openMoreBlogSheet(trigger.getAttribute('data-blog-id'));
+    case 'open-discover':
+    case 'open-browse':
+      openBrowseHub();
       break;
-    case 'close-more-blog':
-      closeActiveModal();
-      break;
-    case 'retry-more-blog':
-      if (moreBlogId) loadMoreBlogData(moreBlogId);
-      break;
-    case 'more-blog-browse': {
-      const blogId = trigger.getAttribute('data-blog-id') || moreBlogId;
-      if (blogId) await openCreatorProfile(blogId, { initialTab: 'archive' });
-      break;
-    }
-    case 'more-blog-article': {
-      const articleId = trigger.getAttribute('data-article-id');
-      const article = articleById.get(articleId);
-      if (!article) {
-        showToast('Could not open article');
-        break;
-      }
-      clearMoreBlogState();
-      renderSheet();
-      openReaderFor(article, null);
-      break;
-    }
+    case 'open-library':
     case 'open-saved':
-      openSavedPage('articles');
+      openLibrary(savedView || 'articles');
       break;
     case 'close-saved':
       closeActiveModal();
       break;
     case 'set-saved-filter':
       savedFilter = trigger.getAttribute('data-value') || 'all';
-      refreshSavedShelf();
+      renderSheet();
       break;
-    case 'set-saved-view': {
+    case 'set-library-tab': {
       const next = trigger.getAttribute('data-value');
-      savedView = ['articles', 'highlights', 'liked', 'continue', 'history'].includes(next)
+      savedView = ['articles', 'highlights', 'liked', 'history'].includes(next)
         ? next
+        : next === 'continue'
+        ? 'history'
         : 'articles';
-      savedQuery = '';
       updateLayerUrl(savedViewRoute(savedView));
       renderSheet();
       if (savedView === 'highlights') refreshHighlightsShelf();
       else if (savedView === 'liked') refreshLikedShelf();
-      else if (savedView === 'continue') refreshContinueShelf();
       else if (savedView === 'history') refreshHistoryShelf();
       else refreshSavedShelf();
       break;
@@ -14320,8 +13546,7 @@ appEl.addEventListener('click', async (e) => {
         if (readerNoteEditingId === highlightId) readerNoteEditingId = null;
         savedHighlights = savedHighlights.filter((item) => item.id !== highlightId);
         readerHighlights = readerHighlights.filter((item) => item.id !== highlightId);
-        if (profileOpen) renderSheetForShelfRefresh({ profile: true });
-        else if (savedShelfOpen) patchSavedResultsAndCount();
+        if (savedShelfOpen) patchSavedResultsAndCount();
         if (readerState) {
           patchReaderHighlights();
           applyReaderHighlights();
@@ -14405,27 +13630,35 @@ appEl.addEventListener('click', async (e) => {
       break;
     }
     case 'open-account':
-      openAccountSheet();
+      if (settingsOpen) setSettingsSection('profile');
+      else openSettingsPage('profile', { origin: currentSettingsOrigin() });
       break;
-    case 'close-account':
-      closeActiveModal();
+    case 'open-following-blogs':
+      openSettingsPage('feeds', { origin: currentSettingsOrigin() });
       break;
-    case 'open-account-settings':
-      openSettingsPage('account');
+    case 'open-settings': {
+      const section = trigger.getAttribute('data-section') || 'reading';
+      const originAttr = trigger.getAttribute('data-origin');
+      const origin = originAttr
+        ? {
+            type: originAttr,
+            view: savedView,
+            query: savedQuery,
+            filter: savedFilter,
+            username: publicProfileUsername,
+            tab: publicProfileTab
+          }
+        : null;
+      openSettingsPage(section, origin ? { origin } : undefined);
       break;
-    case 'open-settings':
-      openSettingsPage(trigger.getAttribute('data-section') || 'reading');
-      break;
+    }
     case 'close-settings':
-      closeActiveModal();
+      closeSettingsPage();
       break;
     case 'set-settings-section': {
       const section = trigger.getAttribute('data-section');
       if (SETTINGS_SECTIONS.some(([id]) => id === section)) {
-        settingsSection = section;
-        renderSheet();
-        const body = sheetMount.querySelector('.settings-body');
-        if (body) body.scrollTop = 0;
+        setSettingsSection(section);
       }
       break;
     }
@@ -14442,23 +13675,8 @@ appEl.addEventListener('click', async (e) => {
       if (isTuneSurfaceOpen()) renderSheet();
       break;
     }
-    case 'open-profile':
-      openProfilePage();
-      break;
-    case 'close-profile':
-      closeActiveModal();
-      break;
-    case 'open-profile-edit':
-      profileEditing = true;
-      renderSheet();
-      requestAnimationFrame(() => {
-        const input = document.getElementById('profile-display-name');
-        if (input instanceof HTMLInputElement) input.focus({ preventScroll: true });
-      });
-      break;
-    case 'cancel-profile-edit':
-      profileEditing = false;
-      renderSheet();
+    case 'app-nav':
+      await navigateAppDestination(trigger.getAttribute('data-destination'));
       break;
     case 'share-profile':
       await handleShareProfile();
@@ -14492,74 +13710,6 @@ appEl.addEventListener('click', async (e) => {
         break;
       }
       await openPublicProfile(user.username);
-      break;
-    }
-    case 'set-profile-tab': {
-      const next = trigger.getAttribute('data-value');
-      if (PROFILE_TABS.some(([id]) => id === next)) {
-        profileTab = next;
-        renderSheet();
-      }
-      break;
-    }
-    case 'profile-bottom-nav': {
-      const target = trigger.getAttribute('data-target');
-      if (target === 'profile') {
-        if (profileOpen) {
-          const body = sheetMount.querySelector('.profile-body');
-          if (body) body.scrollTo({ top: 0, behavior: scrollBehavior() });
-          break;
-        }
-        openProfilePage();
-        break;
-      }
-      if (target === 'browse') {
-        if (browseOpen && !packId && !discoveryDeckOpen) {
-          const body = sheetMount.querySelector('.discovery-body');
-          if (body) body.scrollTo({ top: 0, behavior: scrollBehavior() });
-          break;
-        }
-        if (packId || discoveryDeckOpen) {
-          leaveDiscoverySubroute();
-          break;
-        }
-        openBrowseHub({ replaceHistory: profileOpen || savedShelfOpen });
-        break;
-      }
-      if (target === 'saved') {
-        if (savedShelfOpen && savedView === 'articles') {
-          const body = sheetMount.querySelector('.saved-page-body');
-          if (body) body.scrollTo({ top: 0, behavior: scrollBehavior() });
-          break;
-        }
-        openSavedPage('articles');
-        break;
-      }
-      // Feed tab: clear sheet surfaces and return to the stream root.
-      if (readerState) closeReaderState();
-      if (savedShelfOpen) savedShelfOpen = false;
-      if (accountOpen) accountOpen = false;
-      if (searchOpen) {
-        searchOpen = false;
-        clearTimeout(searchDebounceTimer);
-        searchDebounceTimer = null;
-        searchRequestToken += 1;
-        searchLoading = false;
-        searchLoadingMore = false;
-      }
-      if (creatorFeedId) clearCreatorProfileState();
-      if (moreSheetArticleId) moreSheetArticleId = null;
-      if (moreBlogId) clearMoreBlogState();
-      if (tuneDrawerOpen || settingsOpen) closeTuneDrawerState();
-      if (profileOpen) closeProfileState();
-      if (publicProfileUsername) closePublicProfileState();
-      clearDiscoveryPageState();
-      renderSheet();
-      syncBackgroundInert();
-      try {
-        history.replaceState({ riffleLayer: 'base' }, '', '/');
-      } catch {}
-      syncDocumentTitle();
       break;
     }
     case 'close-public-profile':

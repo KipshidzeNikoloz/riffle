@@ -50,7 +50,7 @@ Riffle takes the **zero-friction entry** of a swipe feed and connects it to the 
 Defining what the app will *never* include protects its soul:
 
 - **No unread counters or badges** — Not on the app icon, not in tabs, not per blog.
-- **No folder hierarchies or nested lists** — The feed is the primary surface; secondary surfaces stay intentionally minimal: a **Saved Shelf** (things you chose to keep), a **Tune Drawer** (stream controls), and a lightweight **More from this blog** sheet when you fall in love with a writer—never a tree of unread folders.
+- **No folder hierarchies or nested lists** — The feed is the primary surface; secondary surfaces stay intentionally minimal: a **Saved Shelf** (things you chose to keep), a **Tune Drawer** (stream controls), and a first-class routed **Blog page** (`/blogs/:id`) when you fall in love with a writer—never a tree of unread folders.
 - **No social comment sections, follower counts, or public likes** — Reading should feel private and unhurried, not performative.
 - **No infinite-scroll guilt or "streak" gamification** — No Duolingo-style streak anxiety. Optional gentle "caught a breather" cards after long sessions so the app respects your attention.
 - **No clickbait optimization** — The ranking engine must never reward short dwell + immediate rage-bounces or high-frequency posting spam.

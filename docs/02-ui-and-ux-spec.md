@@ -208,16 +208,16 @@ Triggered by tapping **Read Full**, tapping the `[⤢ Full]` button from any Car
 
 Riffle shouldn't look like a stretched mobile screen on desktop. On screens `>= 900px`:
 - A centered **editorial card stage** (max-width `560px`, aspect-balanced height) sits on a calm matte canvas with subtle left/right peek hints when adjacent carousel slides exist.
-- Minimal top bar: **Riffle** wordmark (left), **Saved** shelf button + **Tune** drawer trigger (right).
+- Consistent top bar: **Riffle** brand, **Stream / Discover / Library / Settings** navigation, search, sync status, account, plus Stream mode tabs and a compact Tune trigger.
 - Discreet keyboard shortcut hint in the bottom corner (`↑↓ Post · ←→ Slide · Enter Full · S Save · ? Help`), hideable once learned.
 - Scroll wheel / trackpad gesture maps cleanly (with snap debounce so one trackpad flick = one post, never skipping 5 posts at once).
 
 ---
 
-### Screen 6: The "Tune" Drawer & Saved Shelf
+### Screen 6: The Tune Quick Sheet & Library
 
-#### The Tune Drawer (Transparent Control + Honest Background Status)
-Slides in cleanly over the stream when tapping `[≡ Tune]`:
+#### The Tune Quick Sheet (Transparent Control + Honest Background Status)
+Opens as a compact sheet over the stream on desktop and mobile when tapping `[≡ Tune]` (never hijacking the full screen; Settings remains a full page):
 1. **Stream Mood Dials:**
    - *Familiar* `●───○────` *Surprise Me* (adjusts exploration ratio from 10% to 50%)
    - *Quick Bites (< 4 min)* `────○───●` *Deep Dives* (shifts length preference)
@@ -232,18 +232,18 @@ Slides in cleanly over the stream when tapping `[≡ Tune]`:
      - Live indicator when background feed polling or blogroll discovery is running (e.g., *"Refreshing 18 feeds… 12/18"* with elapsed time and a manual *Refresh now* button).
      - Clear recovery action if offline or a source failed (*"Offline — reading cached deck"*).
 
-#### The Saved Shelf
-Accessible from a single quiet bookmark icon in the top chrome (or `Saved` tab inside the top bar):
-- **No unread badge.** Just a clean, calm archive of posts you explicitly kept.
-- Filterable by *All* / *Quick (< 5 min)* / *Long reads* or search by title/blog.
-- Tap any saved item to open directly in **Full Reader** or **Carousel**.
-- One-tap *Remove* or *Open original URL*.
+#### The Library (`/library`; aliases `/saved*`, `/profile`)
+Accessible from the top navigation or the persistent mobile bottom tabs:
+- **No unread badge.** One calm editorial surface combines identity, a pinned Continue strip, and `Saved | Highlights | Liked | History` tabs.
+- Filterable by *All* / *Quick (< 5 min)* / *Long reads (5m+)* or search; the query persists across tabs.
+- Tap any saved item to open directly in **Full Reader** or **Carousel** and return to the same tab.
+- One-tap *Remove* (with Undo) or *Open original URL*.
 
 ---
 
-### Screen 7: "More from this blog" Sheet
+### Screen 7: Blog Page (`/blogs/:id`)
 
-When a writer hooks you, you shouldn't have to leave the app and hunt through their archives manually. Tapping the **blog header chip** (on Slide 0, any Carousel slide, or inside Full Reader) or the **Outtro CTA** slides up a calm, lightweight **More from this blog** sheet—without turning Riffle into a foldered inbox:
+When a writer hooks you, you shouldn't have to leave the app and hunt through their archives manually. Tapping the **blog header chip** (on Slide 0, any Carousel slide, or inside Full Reader) or the **Outtro CTA** opens a calm, first-class routed **Blog page** (`/blogs/:id`; `/feeds/:id` aliases it) with `Posts` and `Blogroll` tabs—without turning Riffle into a foldered inbox:
 
 ```text
 ┌────────────────────────────────────┐
@@ -255,7 +255,7 @@ When a writer hooks you, you shouldn't have to leave the app and hunt through th
 │   technology — solar-powered web." │
 │                                    │
 │  [ ♥ Follow ]   [ ⊘ Mute ]   [ ↗ ] │  ◄── ≥44px touch targets
-│  [ Browse all posts from blog → ]  │  ◄── Enters scoped vertical blog stream
+│  [ Read latest ] [ Read stream ]  │  ◄── Read stream enters scoped blog stream
 │                                    │
 │  RECENT & ARCHIVE PICKS            │  ◄── No unread counts or badges!
 │  ┌──────────────────────────────┐  │
@@ -274,44 +274,51 @@ When a writer hooks you, you shouldn't have to leave the app and hunt through th
 └────────────────────────────────────┘
 ```
 
-**Design Guardrails for "More from this blog":**
+**Design Guardrails for the Blog Page (`/blogs/:id`):**
 - **Zero unread badges or "3 unread" counts.** Posts are simply listed as calm titles + read time + subtle `Gem` / relative date label.
-- **Scoped Blog Stream (TikTok/Reels profile flow):** Tapping *"Browse all posts"* or tapping a post enters a **vertical swipeable stream scoped to that blog** (`← Main Stream · [Blog Title] · 1 of N`). Dismissing or tapping `← Main Stream` returns you to your exact card in the main river. Inside Full Reader, a *"Next from [Blog Title] →"* footer lets you keep reading through that writer's archive seamlessly.
-- **Organic rabbit holes:** Includes a small *"Linked by this blog"* chip strip at the bottom (from the Blogroll Graph) so falling in love with one writer can lead naturally to their peers.
+- **Blog Page (`/blogs/:id`; alias `/feeds/:id`):** A first-class routed page (not a floating sheet) with one masthead, Follow / Mute / Visit / Read latest / Read stream controls, and compact `Posts` (featured latest plus archive with excerpts and thumbnails) and `Blogroll` tabs. There is no redundant About tab or duplicate "More from this blog" modal.
+- **Scoped Blog Stream (`/feeds/:id?stream=1`):** The blog page's *Read stream* action (and deep links) enters a vertical swipeable stream scoped to that blog (`← Back to … · [Blog Title] · 1 of N`). Its header keeps Back, the blog page action and Follow, without global Tune/Saved controls. Dismissing returns to the previous stream; inside Full Reader, `Next from [Blog Title]` and `More from [Blog Title]` remain available.
+- **Organic rabbit holes:** The `Blogroll` tab lists related blogs from the Blogroll Graph so falling in love with one writer can lead naturally to their peers.
 
 ---
 
 ---
 
-## Amber Tide Surfaces (Settings, Profile, Social, Discovery & Reader Prefs)
+## Amber Tide Surfaces (Stream, Discover, Library, Settings & Reader Prefs)
 
-### Settings (`/settings`)
-Full-screen settings page with a section nav (`Account`, `Reading & Stream`, `Feeds & Blogs`, `Appearance`, `Data & Privacy`, `About`) and a context rail:
-- **Account:** shared profile form (`displayName`, `bio`, `website`, `publicProfile`, `showSaved`, `showHighlights`, `showFollowing`) plus live preview, session/password controls, and admin account management.
-- **Reading & Stream:** Familiar ↔ Surprise me exploration dial, article length preference, reader font, **Small / Medium / Large** reader text size, card metadata and reduce-motion switches, active topic chips.
-- **Feeds & Blogs:** add feed by URL / find feed, imported feed health with pause, remove and backfill progress, followed/muted blogs, admin catalog backfill (selecting a catalog feed loads its latest run and disables the button while queued/running).
+### Primary navigation
+- Four permanent destinations: **Stream** (`/`, `For You | Following`), **Discover** (`/discover`, alias `/browse`), **Library** (`/library`, aliases `/saved/*` and `/profile`), and **Settings** (`/settings/:section`).
+- Desktop uses one consistent top bar with the Riffle brand, the four destinations, search, sync status, and the account button. Stream keeps the For You / Following tabs, the Following/topics pill, and a compact Tune quick-sheet trigger; the account button opens Settings → Profile & Security directly (no intermediate Account sheet).
+- Mobile keeps a persistent 4-tab bottom bar (`Stream`, `Discover`, `Library`, `Settings`) on Stream and all top-level/hub pages, including Settings and the Blog page, with an active state and no teleporting when returning to the stream. Stream's floating dock is tightened so chrome stays within roughly 30% of a 390×844 viewport without overlapping the bottom tabs.
+- Tune opens a compact quick sheet on desktop and mobile; Settings is always a full page. Back buttons in Settings name their real origin (Stream, Discover, Library, or Profile).
+
+### Settings (`/settings/:section`)
+Section routes are deep-linkable and update the URL on navigation: `reading`, `feeds`, `appearance`, `profile`, `data`, `admin`. Mobile wraps the six section buttons so all remain visible.
+- **Reading:** Familiar ↔ Surprise me exploration dial, article length preference, reader font, **Small / Medium / Large** reader text size, card metadata and reduce-motion switches, active topic chips.
+- **Feeds & OPML:** add feed by URL / find feed, imported feed health with pause, remove and backfill progress, followed/muted blogs, OPML import/export, and admin catalog backfill.
 - **Appearance:** Archival Paper / Espresso theme cards with preview.
-- **Data & Privacy:** OPML/JSON export, public-profile privacy summary, backup controls.
+- **Profile & Security:** shared profile form (`displayName`, `bio`, `website`, `publicProfile`, `showSaved`, `showHighlights`, `showFollowing`) with live preview, one-click Share profile, `/u/:username` public preview link, password change, and logout controls.
+- **Data & Export:** server JSON export of feeds, saved items, highlights, likes and history with accurate copy that device-local reading positions are not included; privacy summary and honest About notes.
+- **Admin:** household account creation and management for admins (non-admins see an explanatory card).
 - Background feed/user/status refreshes must not wipe unsaved inputs: dirty fields are captured/restored across re-renders while preserving keyboard focus.
-- On mobile, the Back to stream button keeps an accessible name even when its visual label collapses to an icon.
 - **Topics (optional)** in Add a feed renders 12 labeled checkbox chips (44px hit targets), not bare 18px inputs.
-- Background stream/reader layers are marked `inert` + `aria-hidden` under overlays (settings, profile, public profile, browse/packs/deck, saved, search, account, tune, creator, more sheet, reader, lightbox); the active overlay is never inert.
-- **Stream health** "N feeds need attention" is a button that opens Settings → Feeds & Blogs. The exploration slider fill tracks the 10–50% value range with its thumb.
+- Background stream/reader layers are marked `inert` + `aria-hidden` under overlays (settings, library, public profile, discover/packs/deck, search, tune, blog page, more sheet, reader, lightbox); the active overlay is never inert.
+- **Stream health** "N feeds need attention" is a button that opens Settings → Feeds & OPML. The exploration slider fill tracks the 10–50% value range with its thumb.
 - Optimistic Save/Like/Follow actions roll back on 4xx; failed requests never silently diverge from UI state; undo restores only the affected item/feed; async bootstrap refreshes preserve newer local edits.
 
-### Profile, Public Profile & Social (`/profile`, `/u/:username`)
-- `/profile` shows the owner's profile header, Edit profile panel, shelf tabs (Articles, Highlights, Liked, Continue & History), profile search/filter, and a rail with reading rhythm and followed blogs (Continue reading is hidden while its tab is open; topics are not duplicated in the rail).
-- **Share profile** from `/profile` is one-click: enabling visibility shares only the profile card (`publicProfile: true` with saved shelf, highlights, and following off until explicitly enabled in Edit profile). The toast explains that shelves/following remain private. If clipboard copy fails (e.g. insecure HTTP), a persistent selectable share URL with a Copy link button stays visible until copied or the profile closes.
-- **Edit profile** exposes explicit toggles for Public profile, Show saved shelf, Show highlights & notes, and Show followed blogs; the live preview mirrors all four visibility choices.
-- **View public profile** is hidden while the profile is private. Opening your own `/u/:username` shows an **Owner preview** badge and note because the self API includes private shelves/details.
+### Library, Public Profile & Social (`/library`, `/u/:username`)
+- `/library` merges Saved and Profile into one calm surface (aliases `/saved`, `/saved/*`, `/profile` route/restore into the matching tab). It has a compact identity header (monogram, name, bio, topics, Edit profile / Share profile / public preview links), a pinned Continue strip, underline tabs `Saved | Highlights | Liked | History` (Continue positions stay in the pin and `/saved/continue` aliases restore History), and one search plus `All / Quick (<5m) / Long reads (5m+)` filter whose query persists across tabs.
+- **Share profile** from Library (or Settings → Profile & Security) is one-click: enabling visibility shares only the profile card (`publicProfile: true` with saved shelf, highlights, and following off until explicitly enabled in Edit profile). The toast explains that shelves/following remain private; on insecure HTTP a persistent selectable share URL and Copy link control stays visible.
+- **Edit profile** lives in Settings → Profile & Security and exposes explicit toggles for Public profile, Show saved shelf, Show highlights & notes, and Show followed blogs; the live preview mirrors all four visibility choices.
+- **View public profile** is hidden while the profile is private. Opening your own `/u/:username` shows an **Owner preview** badge and note because the self API includes private shelves/details; the owner preview links to Settings with a truthful Back to Profile label.
 - Public profiles show the Shared shelf, Highlights, and (only when allowed and non-empty) Following tab with no follower counts. Missing/private profiles return 404 with no retry; offline or server failures show Try again.
-- Background shelf refreshes patch result containers/counts instead of wiping an open Edit profile form.
+- Reader origin restoration returns to the exact Library tab/query/filter, search query, public profile tab, or blog page it came from.
 
-### Discovery Hub, Packs & Daily Deck (`/browse`, `/browse/packs/:id`, `/browse/deck`)
-- **Discover hub:** searchable blog directory with topic chips, curated pack cards, an algorithmic daily story card, Pick of the day, starter library, and Readers on this server. No follower counts.
-- **Pack detail:** pack theme, feed list with Follow pack (union follows / clears mutes) and OPML export.
+### Discover Hub, Packs & Daily Deck (`/discover`, `/browse/packs/:id`, `/browse/deck`)
+- **Discover hub:** searchable blog directory with topic chips, curated pack cards, an algorithmic daily story card, Pick of the day, starter library, and Readers on this server. No follower counts. "Add a blog" opens Settings → Feeds & OPML with a truthful Back to Discover origin.
+- **Pack detail:** pack theme, feed list with Follow pack (union follows / clears mutes) and Download pack OPML.
 - **Discovery deck:** one blog suggestion at a time with progress, topic/new/independent controls (persisted locally), Follow and Dismiss with Undo, keyboard shortcuts (`F` follow, `N` dismiss, `Enter` open blog), and a queue preview. Dismissals are private and undoable.
-- Profile, Browse (including pack/deck subroutes), and Saved surfaces share mobile **Hub navigation** bottom tabs (Feed, Browse, Saved, Profile) with an accurate "Hub navigation" label; the Account menu also exposes Profile on mobile.
+- Mobile **Primary navigation** bottom tabs (`Stream`, `Discover`, `Library`, `Settings`) persist across Stream, Discover (including pack/deck subroutes), Library, Settings, and the Blog page.
 
 ### Stream Health & Why This Post
 - The For You rail's **Stream Health** card reads live `/api/status` plus the local deck count (never the server's stale cached article count) and offers Refresh now.
