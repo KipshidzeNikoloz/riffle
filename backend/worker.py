@@ -411,7 +411,14 @@ async def _run_sync(
             # Adaptive polling interval: 2h for active feeds, 12h for quiet blogs
             posts_per_week = float(feed.get("postsPerWeekAvg") or 1.0)
             hours = 2 if posts_per_week >= 3.0 else 12
+            icon_raw = meta.get("icon_url") or meta.get("iconUrl") or ""
+            icon_url = config.clean_public_http_url(icon_raw) if icon_raw else None
             async with db_lock:
+                if icon_url:
+                    db.update_feed_metadata(
+                        feed_id,
+                        {"iconUrl": icon_url, "iconFetchedAt": _utc_iso(now)},
+                    )
                 db.update_feed_sync_state(
                     feed_id,
                     {

@@ -332,3 +332,210 @@ def test_auth_rate_limits_proxy_ip_spray_password_and_cleanup(tmp_path, monkeypa
         assert database.cleanup_auth_attempts() >= 1
         with database._connect() as conn:
             assert conn.execute("SELECT 1 FROM auth_attempts WHERE key = 'old-key'").fetchone() is None
+
+
+def test_setup_rate_limit_throttles_setup_token_bruteforce(tmp_path, monkeypatch):
+    _configure(tmp_path, monkeypatch)
+    monkeypatch.setenv("RIFFLE_SETUP_TOKEN", "setup-secret")
+    monkeypatch.setenv("RIFFLE_TRUST_PROXY_HEADERS", "1")
+    with TestClient(app_mod.app) as client:
+        headers = {"Origin": "http://testserver", "Content-Type": "application/json"}
+        for _ in range(5):
+            attempt = client.post(
+                "/api/auth/setup",
+                json={
+                    "username": "admin",
+                    "password": "test-password-123",
+                    "setupToken": "wrong-token",
+                },
+                headers={**headers, "X-Forwarded-For": "198.51.100.10"},
+            )
+            assert attempt.status_code == 403
+        blocked = client.post(
+            "/api/auth/setup",
+            json={
+                "username": "admin",
+                "password": "test-password-123",
+                "setupToken": "setup-secret",
+            },
+            headers={**headers, "X-Forwarded-For": "198.51.100.10"},
+        )
+        assert blocked.status_code == 429
+        # Another client IP is not affected and still sets up successfully.
+        setup = client.post(
+            "/api/auth/setup",
+            json={
+                "username": "admin",
+                "password": "test-password-123",
+                "setupToken": "setup-secret",
+            },
+            headers={**headers, "X-Forwarded-For": "203.0.113.20"},
+        )
+        assert setup.status_code == 200
+
+
+def test_oversized_password_is_rejected_before_scrypt(tmp_path, monkeypatch):
+    from backend import auth as auth_mod
+
+    _configure(tmp_path, monkeypatch)
+    oversized = "x" * (auth_mod.MAX_PASSWORD_LENGTH + 1)
+    scrypt_calls = []
+    real_scrypt = auth_mod.hashlib.scrypt
+
+    def spy_scrypt(*args, **kwargs):
+        scrypt_calls.append(1)
+        return real_scrypt(*args, **kwargs)
+
+    monkeypatch.setattr(auth_mod.hashlib, "scrypt", spy_scrypt)
+    valid_hash = auth_mod.hash_password("test-password-123")
+    assert len(scrypt_calls) == 1
+    scrypt_calls.clear()
+    assert auth_mod.verify_password(oversized, valid_hash) is False
+    assert scrypt_calls == []
+    assert auth_mod.validate_password(oversized) is False
+    import pytest
+
+    with pytest.raises(ValueError):
+        auth_mod.hash_password(oversized)
+    assert scrypt_calls == []
+
+    with TestClient(app_mod.app) as client:
+        headers = {"Origin": "http://testserver", "Content-Type": "application/json"}
+        assert (
+            client.post(
+                "/api/auth/setup",
+                json={"username": "admin", "password": "test-password-123"},
+                headers=headers,
+            ).status_code
+            == 200
+        )
+        client.post("/api/auth/logout", json={}, headers=headers)
+        scrypt_calls.clear()
+        rejected = client.post(
+            "/api/auth/login",
+            json={"username": "admin", "password": oversized},
+            headers=headers,
+        )
+        assert rejected.status_code == 401
+        assert scrypt_calls == []
+
+
+def test_trusted_proxy_https_sets_secure_cookie_and_security_headers(tmp_path, monkeypatch):
+    _configure(tmp_path, monkeypatch)
+    monkeypatch.setenv("RIFFLE_TRUST_PROXY_HEADERS", "1")
+    with TestClient(app_mod.app) as client:
+        headers = {"Origin": "http://testserver", "Content-Type": "application/json"}
+        setup = client.post(
+            "/api/auth/setup",
+            json={"username": "admin", "password": "test-password-123"},
+            headers=headers,
+        )
+        assert setup.status_code == 200
+        assert "Secure" not in setup.headers.get("set-cookie", "")
+
+        page = client.get("/", headers={"X-Forwarded-Proto": "https"})
+        assert page.status_code == 200
+        assert page.headers.get("strict-transport-security") == (
+            "max-age=31536000; includeSubDomains"
+        )
+        assert page.headers.get("x-frame-options") == "DENY"
+        assert page.headers.get("permissions-policy") == (
+            "camera=(), microphone=(), geolocation=()"
+        )
+        csp = page.headers.get("content-security-policy", "")
+        assert "form-action 'self'" in csp
+        plain_page = client.get("/")
+        assert "strict-transport-security" not in plain_page.headers
+
+        status = client.get("/api/status")
+        assert status.headers.get("cache-control") == "no-store"
+        auth_status = client.get("/api/auth/status")
+        assert auth_status.headers.get("cache-control") == "no-store"
+
+        client.post("/api/auth/logout", json={}, headers=headers)
+        proxied_login = client.post(
+            "/api/auth/login",
+            json={"username": "admin", "password": "test-password-123"},
+            headers={**headers, "Origin": "https://testserver", "X-Forwarded-Proto": "https"},
+        )
+        assert proxied_login.status_code == 200
+        assert "Secure" in proxied_login.headers.get("set-cookie", "")
+        # Restore a plain session for the remaining checks.
+        client.cookies.clear()
+        assert (
+            client.post(
+                "/api/auth/login",
+                json={"username": "admin", "password": "test-password-123"},
+                headers=headers,
+            ).status_code
+            == 200
+        )
+
+
+def test_non_admin_cannot_trigger_sync_and_status_is_scoped(tmp_path, monkeypatch):
+    _configure(tmp_path, monkeypatch)
+    with TestClient(app_mod.app) as client:
+        headers = {"Origin": "http://testserver", "Content-Type": "application/json"}
+        assert (
+            client.post(
+                "/api/auth/setup",
+                json={"username": "admin", "password": "test-password-123"},
+                headers=headers,
+            ).status_code
+            == 200
+        )
+        database = app_mod.app.state.db
+        private_feed = database.upsert_feed(
+            {
+                "id": "feed-admin-private-sync",
+                "title": "Admin Private Sync",
+                "domain": "adminsync.example",
+                "feedUrl": "https://adminsync.example/feed.xml",
+                "siteUrl": "https://adminsync.example",
+                "sourceTier": "imported",
+                "ownerUserId": 1,
+                "topics": ["indie-tech"],
+            }
+        )
+        database.upsert_article(
+            {
+                "id": "art-admin-private-sync",
+                "feedId": private_feed["id"],
+                "externalId": "admin-private-sync",
+                "canonicalUrl": "https://adminsync.example/post",
+                "title": "Admin Private Sync Article",
+                "author": "Admin",
+                "publishedAt": "2026-12-16T10:00:00Z",
+                "wordCount": 180,
+                "estimatedReadMinutes": 2,
+                "isEvergreen": True,
+                "topics": ["indie-tech"],
+            }
+        )
+        created = client.post(
+            "/api/users",
+            json={"username": "bob", "password": "bob-password-123"},
+            headers=headers,
+        )
+        assert created.status_code == 201
+        monkeypatch.setattr(app_mod.app.state.sync_manager, "status", "syncing", raising=False)
+        client.post("/api/auth/logout", json={}, headers=headers)
+        assert (
+            client.post(
+                "/api/auth/login",
+                json={"username": "bob", "password": "bob-password-123"},
+                headers=headers,
+            ).status_code
+            == 200
+        )
+        started = []
+        monkeypatch.setattr(app_mod, "_start_sync_task", lambda app: started.append(True))
+        refused = client.post("/api/sync/refresh", json={}, headers=headers)
+        assert refused.status_code == 403
+        assert started == []
+        status = client.get("/api/status").json()
+        assert status["cachedArticleCount"] == 0
+        assert status["cachedDeckCount"] == 0
+        assert status["degradedFeedCount"] == 0
+        assert status["activeJob"] is None
+        assert status["totalCount"] == 0

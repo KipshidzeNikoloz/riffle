@@ -327,17 +327,29 @@ def test_extractor_survives_surrogates_tables_deep_nesting_and_slow_footer():
     assert extractor._strip_boilerplate_text("Read more") == ""
 
 
-def test_extractor_svg_url_scheme_and_attr_hardening():
-    safe_svg = "data:image/svg+xml,%3Csvg%3E%3Crect/%3E%3C/svg%3E"
-    assert extractor._is_safe_svg_data_uri(safe_svg)
+def test_extractor_raster_data_uri_only_and_attr_hardening():
+    safe_png = "data:image/png;base64,iVBORw0KGgo="
+    safe_webp = "data:image/webp;base64,UklGRh4AAABXRUJQ"
+    assert extractor._is_safe_raster_data_uri(safe_png)
+    assert extractor._is_safe_raster_data_uri(safe_webp)
     for bad in (
+        "data:image/svg+xml,%3Csvg%3E%3Crect/%3E%3C/svg%3E",
         "data:image/svg+xml,<svg><script>alert(1)</script></svg>",
         "data:image/svg+xml,<svg><s\x00cript>alert(1)</s\x00cript></svg>",
         'data:image/svg+xml,<svg><animate href="&#x6a;avascript:alert(1)"/></svg>',
         "data:image/svg+xml,<svg><use href=\"https://evil.example/x.svg#id\"/></svg>",
         "data:image/svg+xml,<svg>" + ("x" * 400000) + "</svg>",
+        "data:image/png,<svg onload=alert(1)>",
     ):
-        assert not extractor._is_safe_svg_data_uri(bad)
+        assert not extractor._is_safe_raster_data_uri(bad)
+        assert not extractor._validate_url(bad, allow_raster_data=True)
+
+    clean = extractor.sanitize_html(
+        '<p><img src="data:image/svg+xml,%3Csvg%3E%3C/svg%3E" alt="svg">'
+        f'<img src="{safe_png}" alt="png"></p>'
+    )
+    assert "svg" not in clean.lower()
+    assert safe_png in clean
 
     dirty = """
     <p>
@@ -404,3 +416,116 @@ def test_extract_article_strips_ad_and_empty_comments_boilerplate_from_reader():
     assert any("Independent blogs reward slow reading" in t for t in texts)
     assert all("Subscribe to skip ads" not in t for t in texts)
     assert all("No comments yet" not in t for t in texts)
+
+
+def test_byline_boilerplate_preserves_prose_and_strips_real_byline_and_ctas():
+    for prose in (
+        "By the end of the afternoon the fog had lifted.",
+        "By morning the river had returned to its banks.",
+        "By the way, this argument matters for everyone reading.",
+    ):
+        assert extractor._strip_boilerplate_text(prose) == prose
+    for byline in (
+        "By Jane Doe",
+        "By Jane Doe | March 3, 2026",
+        "Written by Jane Q. Doe",
+        "Posted by Ada Lovelace on 2026-12-01",
+    ):
+        assert extractor._strip_boilerplate_text(byline) == "", byline
+    for cta in (
+        "Listen to this essay",
+        "Get rid of the ads!",
+        "Listen to this essay · 12 min",
+        "Support Aeon",
+        "Donate to Aeon",
+        "Become a member",
+        "Download the app",
+        "Subscribe to our newsletter",
+    ):
+        assert extractor._strip_boilerplate_text(cta) == "", cta
+    real = (
+        "Support for the proposal grew slowly among residents who had watched "
+        "the old bridge fail for years and wanted something safer."
+    )
+    assert extractor._strip_boilerplate_text(real) == real
+
+
+def test_extract_article_strips_aeon_ctas_and_preserves_byline_prose():
+    body = (
+        "Independent publications reward slow reading with careful paragraphs "
+        "about attention, craft, and the open web. "
+    )
+    raw_html = f"""
+    <html><head><title>Quiet Notes</title></head><body><article>
+      <h1>Quiet Notes</h1>
+      <p>By Jane Doe</p>
+      <p>Listen to this essay</p>
+      <p>Get rid of the ads!</p>
+      <p>Support Aeon</p>
+      <p>By the end of the afternoon the fog had lifted. {body * 8}</p>
+      <p>{body * 8}</p>
+    </article></body></html>
+    """
+    result = extractor.extract_article_from_html(raw_html, "https://example.org/quiet")
+    html = result["readerHtml"]
+    for boilerplate in (
+        "By Jane Doe",
+        "Listen to this essay",
+        "Get rid of the ads!",
+        "Support Aeon",
+    ):
+        assert boilerplate not in html
+    assert "By the end of the afternoon the fog had lifted." in html
+    block_texts = [b.get("text", "") for b in result["blocks"] if b.get("type") == "paragraph"]
+    assert any("By the end of the afternoon the fog had lifted." in text for text in block_texts)
+    assert all("Listen to this essay" not in text for text in block_texts)
+    assert all("Get rid of the ads!" not in text for text in block_texts)
+
+
+def test_highlight_trailer_slides_skip_ctas_and_hero_preview_and_pair_headings():
+    hero1 = "The first paragraph already appears in the hero card and should not repeat as slide one."
+    hero2 = "The second paragraph also appears in the hero card preview before the carousel starts."
+    blocks = [
+        {"type": "paragraph", "text": hero1, "wordCount": 15, "highlightScore": 0.95},
+        {"type": "paragraph", "text": hero2, "wordCount": 15, "highlightScore": 0.94},
+        {"type": "heading", "level": 2, "text": "tweets", "wordCount": 1, "highlightScore": 0.9},
+        {
+            "type": "paragraph",
+            "text": "A substantive middle paragraph explores how slow reading changes attention and memory over time.",
+            "wordCount": 14,
+            "highlightScore": 0.6,
+        },
+        {
+            "type": "paragraph",
+            "text": "Donate today to support our independent journalism and keep the ads away from every reader.",
+            "wordCount": 15,
+            "highlightScore": 0.9,
+        },
+        {"type": "heading", "level": 2, "text": "Notebooks", "wordCount": 1, "highlightScore": 0.2},
+        {
+            "type": "paragraph",
+            "text": "A second substantive passage explains why paper notebooks outlast fleeting feeds and algorithmic timelines.",
+            "wordCount": 14,
+            "highlightScore": 0.7,
+        },
+        {
+            "type": "blockquote",
+            "text": "A river does not ask you to drink every gallon that passes by your window.",
+            "wordCount": 14,
+            "highlightScore": 0.8,
+        },
+    ]
+    slides = extractor._build_slides(blocks, "highlight-trailer", 8)
+    content_slides = [slide for slide in slides if slide.get("kind") == "content"]
+    assert content_slides
+    for slide in content_slides:
+        non_headings = [blk for blk in slide["blocks"] if blk.get("type") != "heading"]
+        assert non_headings, slide
+    texts = [blk.get("text", "") for slide in content_slides for blk in slide["blocks"]]
+    assert hero1 not in texts and hero2 not in texts
+    assert all("Donate today" not in text for text in texts)
+    assert all("Listen to this essay" not in text for text in texts)
+    tweets_slide = next(
+        slide for slide in content_slides if any(blk.get("text") == "tweets" for blk in slide["blocks"])
+    )
+    assert any(blk.get("type") == "paragraph" for blk in tweets_slide["blocks"])

@@ -10,11 +10,12 @@ import logging
 import math
 import os
 import hmac
+import re
 import sqlite3
 import time
 from pathlib import Path
 from typing import Any
-from urllib.parse import quote, urlparse
+from urllib.parse import quote, urljoin, urlparse
 
 import httpx
 from starlette.applications import Starlette
@@ -56,8 +57,12 @@ CSP_HEADER = (
     "connect-src 'self'; "
     "object-src 'none'; "
     "base-uri 'self'; "
+    "form-action 'self'; "
     "frame-ancestors 'none'"
 )
+
+PERMISSIONS_POLICY = "camera=(), microphone=(), geolocation=()"
+HSTS_HEADER = "max-age=31536000; includeSubDomains"
 
 
 class SecurityHeadersMiddleware(BaseHTTPMiddleware):
@@ -65,9 +70,15 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         response = await call_next(request)
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("Referrer-Policy", "no-referrer")
+        response.headers.setdefault("X-Frame-Options", "DENY")
+        response.headers.setdefault("Permissions-Policy", PERMISSIONS_POLICY)
+        if request.url.path.startswith("/api/") and not response.headers.get("cache-control"):
+            response.headers["Cache-Control"] = "no-store"
         ctype = response.headers.get("content-type", "")
         if "text/html" in ctype:
             response.headers.setdefault("Content-Security-Policy", CSP_HEADER)
+        if _request_is_https(request):
+            response.headers.setdefault("Strict-Transport-Security", HSTS_HEADER)
         return response
 
 
@@ -352,6 +363,11 @@ def _auth_rate_keys(request: Request, username: str) -> tuple[str, str, str]:
 _LOGIN_CREDENTIAL_MAX_ATTEMPTS = 5
 _LOGIN_IP_MAX_ATTEMPTS = 20
 _LOGIN_USER_MAX_ATTEMPTS = 25
+_SETUP_MAX_ATTEMPTS = 5
+
+
+def _setup_rate_key(request: Request) -> str:
+    return f"setup-ip:{_client_ip(request)[:64]}"
 
 
 def _auth_rate_limited(database: db_mod.Database, keys: tuple[str, ...]) -> bool:
@@ -366,6 +382,12 @@ async def _json_object(request: Request) -> dict[str, Any] | None:
     return payload if isinstance(payload, dict) else None
 
 
+_RASTER_DATA_URI_RE = re.compile(
+    r"^data:image/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+$",
+    re.IGNORECASE,
+)
+
+
 def _proxied_media_url(raw: Any) -> str | None:
     if not isinstance(raw, str):
         return None
@@ -373,6 +395,8 @@ def _proxied_media_url(raw: Any) -> str | None:
     if not trimmed:
         return None
     if trimmed.startswith("data:"):
+        if len(trimmed) > 512 * 1024 or not _RASTER_DATA_URI_RE.fullmatch(trimmed):
+            return None
         return trimmed
     if trimmed.startswith("/") and not trimmed.startswith("//") and not trimmed.startswith("/\\"):
         return trimmed
@@ -454,8 +478,9 @@ def _utc_today() -> str:
 
 
 def _safe_blog_summary(feed: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "id": feed.get("id") or "",
+    feed_id = feed.get("id") or ""
+    summary = {
+        "id": feed_id,
         "title": feed.get("title") or feed.get("domain") or "",
         "domain": feed.get("domain") or "",
         "bio": feed.get("bio") or "",
@@ -463,6 +488,10 @@ def _safe_blog_summary(feed: dict[str, Any]) -> dict[str, Any]:
         "accentLight": feed.get("accentLight") or "#A33E1E",
         "accentDark": feed.get("accentDark") or "#E2835F",
     }
+    if feed.get("iconUrl"):
+        summary["iconUrl"] = feed["iconUrl"]
+        summary["iconEndpoint"] = f"/api/feeds/{feed_id}/icon" if feed_id else ""
+    return summary
 
 
 def _latest_summary_with_media(summary: dict[str, Any] | None) -> dict[str, Any] | None:
@@ -500,13 +529,31 @@ def _scoped_sync_status(request: Request) -> dict[str, Any]:
         count = database.count_articles(user_id=int(user["id"]))
         degraded = database.count_degraded_feeds(user_id=int(user["id"]))
         status = {
-            **status,
+            "status": status.get("status", "idle"),
+            "completedCount": 0,
+            "totalCount": 0,
+            "articlesAdded": 0,
             "cachedArticleCount": count,
             "cachedDeckCount": count,
+            "startedAt": None,
+            "lastCompletedAt": status.get("lastCompletedAt"),
             "degradedFeedCount": degraded,
+            "activeJob": None,
         }
     except Exception:
-        pass
+        if isinstance(user, dict) and not user.get("isAdmin"):
+            status = {
+                "status": status.get("status", "idle"),
+                "completedCount": 0,
+                "totalCount": 0,
+                "articlesAdded": 0,
+                "cachedArticleCount": 0,
+                "cachedDeckCount": 0,
+                "startedAt": None,
+                "lastCompletedAt": None,
+                "degradedFeedCount": 0,
+                "activeJob": None,
+            }
     return status
 
 
@@ -682,8 +729,10 @@ async def lifespan(app: Starlette):
     app.state.sync_pending = False
     app.state.scheduler_task = None
     app.state.image_cache = image_mod.ImageCache()
+    app.state.icon_cache = image_mod.ImageCache(max_items=256, max_bytes=8 * 1024 * 1024)
     app.state.image_semaphore = asyncio.Semaphore(4)
     app.state.image_inflight = {}
+    app.state.icon_inflight = {}
     app.state.rate_buckets = {}
     app.state.backfill_tasks = []
 
@@ -757,28 +806,36 @@ async def api_auth_setup(request: Request) -> JSONResponse:
     database: db_mod.Database = request.app.state.db
     if database.count_users() > 0:
         return JSONResponse({"error": "Setup already completed"}, status_code=403)
+    setup_rate_key = _setup_rate_key(request)
+    if database.auth_lock_until(setup_rate_key):
+        return JSONResponse({"error": "Too many setup attempts. Try again later."}, status_code=429)
     payload = await _json_object(request)
     if payload is None:
+        database.record_auth_failure(setup_rate_key, max_attempts=_SETUP_MAX_ATTEMPTS)
         return JSONResponse({"error": "JSON body must be an object"}, status_code=400)
     setup_token = os.environ.get(_SETUP_TOKEN_ENV, "")
     if setup_token:
         supplied = payload.get("setupToken") or request.headers.get("x-setup-token") or ""
         if not isinstance(supplied, str) or not hmac.compare_digest(supplied, setup_token):
+            database.record_auth_failure(setup_rate_key, max_attempts=_SETUP_MAX_ATTEMPTS)
             return JSONResponse({"error": "Invalid setup token"}, status_code=403)
     username = auth_mod.normalize_username(payload.get("username"))
     if username is None:
+        database.record_auth_failure(setup_rate_key, max_attempts=_SETUP_MAX_ATTEMPTS)
         return JSONResponse(
             {"error": "Username must be 2-32 characters using letters, numbers, dot, dash, or underscore."},
             status_code=400,
         )
     password = payload.get("password")
     if not auth_mod.validate_password(password):
+        database.record_auth_failure(setup_rate_key, max_attempts=_SETUP_MAX_ATTEMPTS)
         return JSONResponse(
             {"error": f"Password must be {auth_mod.MIN_PASSWORD_LENGTH}-{auth_mod.MAX_PASSWORD_LENGTH} characters."},
             status_code=400,
         )
     display_name = _optional_display_name(payload.get("displayName"))
     if display_name is None:
+        database.record_auth_failure(setup_rate_key, max_attempts=_SETUP_MAX_ATTEMPTS)
         return JSONResponse({"error": "displayName must be a string"}, status_code=400)
     password_hash = await asyncio.to_thread(auth_mod.hash_password, password)
     user = database.create_first_admin(
@@ -788,6 +845,7 @@ async def api_auth_setup(request: Request) -> JSONResponse:
     )
     if user is None:
         return JSONResponse({"error": "Setup already completed"}, status_code=403)
+    database.clear_auth_attempts(setup_rate_key)
     database.adopt_legacy_data(user["id"])
     response = JSONResponse({"user": user})
     _issue_session(database, user["id"], request, response)
@@ -2846,36 +2904,69 @@ _IMAGE_RESPONSE_HEADERS = {
     "Cache-Control": "private, max-age=86400",
     "Content-Disposition": "inline",
 }
+_ICON_RESPONSE_HEADERS = {
+    "Cache-Control": "private, max-age=86400",
+    "Content-Disposition": "inline",
+}
 
 
-async def _fetch_image_shared(request: Request, url: str) -> tuple[bytes, str]:
+async def _fetch_shared(
+    request: Request,
+    key: str,
+    *,
+    inflight_attr: str,
+    fetcher,
+) -> tuple[bytes, str]:
     app = request.app
-    inflight = getattr(app.state, "image_inflight", None)
+    inflight = getattr(app.state, inflight_attr, None)
     if not isinstance(inflight, dict):
         inflight = {}
-        app.state.image_inflight = inflight
-    existing = inflight.get(url)
+        setattr(app.state, inflight_attr, inflight)
+    existing = inflight.get(key)
     if existing is not None and not existing.done():
         return await asyncio.shield(existing)
     semaphore = getattr(app.state, "image_semaphore", None)
+    deadline = image_mod.IMAGE_DEADLINE_SECONDS
 
     async def _run() -> tuple[bytes, str]:
-        if isinstance(semaphore, asyncio.Semaphore):
-            async with semaphore:
-                return await image_mod.fetch_image(url)
-        return await image_mod.fetch_image(url)
+        try:
+            async with asyncio.timeout(deadline):
+                if isinstance(semaphore, asyncio.Semaphore):
+                    async with semaphore:
+                        return await fetcher(deadline)
+                return await fetcher(deadline)
+        except TimeoutError as exc:
+            raise image_mod.ImageProxyError(504, "Image fetch timed out") from exc
 
     task = asyncio.create_task(_run())
-    inflight[url] = task
+    inflight[key] = task
 
     def _finish(finished: asyncio.Task) -> None:
-        if inflight.get(url) is finished:
-            inflight.pop(url, None)
+        if inflight.get(key) is finished:
+            inflight.pop(key, None)
         if not finished.cancelled():
             finished.exception()
 
     task.add_done_callback(_finish)
     return await asyncio.shield(task)
+
+
+async def _fetch_image_shared(request: Request, url: str) -> tuple[bytes, str]:
+    return await _fetch_shared(
+        request,
+        url,
+        inflight_attr="image_inflight",
+        fetcher=lambda deadline: image_mod.fetch_image(url, deadline_seconds=deadline),
+    )
+
+
+async def _fetch_icon_shared(request: Request, url: str) -> tuple[bytes, str]:
+    return await _fetch_shared(
+        request,
+        url,
+        inflight_attr="icon_inflight",
+        fetcher=lambda deadline: image_mod.fetch_icon(url, deadline_seconds=deadline),
+    )
 
 
 async def api_image(request: Request) -> Response:
@@ -2904,12 +2995,70 @@ async def api_image(request: Request) -> Response:
     return Response(content=data, media_type=content_type, headers=_IMAGE_RESPONSE_HEADERS)
 
 
+def _feed_icon_candidates(feed: dict[str, Any]) -> list[str]:
+    candidates: list[str] = []
+    site_url = str(feed.get("siteUrl") or "").strip()
+    stored = str(feed.get("iconUrl") or "").strip()
+    if stored:
+        try:
+            joined = urljoin(site_url, stored) if site_url else stored
+            safe = config.clean_public_http_url(joined)
+        except ValueError:
+            safe = None
+        if safe and safe not in candidates:
+            candidates.append(safe)
+    if site_url:
+        site_clean = config.clean_http_url(site_url)
+        if site_clean:
+            try:
+                favicon_url = urljoin(site_clean, "/favicon.ico")
+            except ValueError:
+                favicon_url = ""
+            favicon = config.clean_public_http_url(favicon_url) if favicon_url else None
+            if favicon and favicon not in candidates:
+                candidates.append(favicon)
+    return candidates
+
+
+async def api_feed_icon(request: Request) -> Response:
+    database: db_mod.Database = request.app.state.db
+    user_id = int(request.state.user["id"])
+    feed_id = request.path_params.get("feed_id", "")
+    feed = database.get_feed(feed_id)
+    if not _feed_visible_to_user(feed, user_id):
+        return JSONResponse({"error": "Feed not found"}, status_code=404)
+    if not _consume_rate_limit(request.app, user_id, "feed-icon", 120, 60):
+        return JSONResponse(_RATE_LIMIT_ERROR, status_code=429)
+    candidates = _feed_icon_candidates(feed)
+    if not candidates:
+        return JSONResponse({"error": "Icon not available"}, status_code=404)
+    cache = getattr(request.app.state, "icon_cache", None)
+    for url in candidates:
+        if cache is not None:
+            cached = cache.get(url)
+            if cached is not None:
+                data, content_type = cached
+                return Response(
+                    content=data, media_type=content_type, headers=_ICON_RESPONSE_HEADERS
+                )
+        try:
+            data, content_type = await _fetch_icon_shared(request, url)
+        except image_mod.ImageProxyError:
+            continue
+        if cache is not None:
+            cache.set(url, data, content_type)
+        return Response(content=data, media_type=content_type, headers=_ICON_RESPONSE_HEADERS)
+    return JSONResponse({"error": "Icon not available"}, status_code=404)
+
+
 async def api_status(request: Request) -> JSONResponse:
     return JSONResponse(_scoped_sync_status(request))
 
 
 async def api_sync_refresh(request: Request) -> JSONResponse:
     user_id = int(request.state.user["id"])
+    if not request.state.user.get("isAdmin"):
+        return JSONResponse({"error": "Admin access required"}, status_code=403)
     if not _consume_rate_limit(request.app, user_id, "sync-refresh", 2, 10):
         return JSONResponse(_RATE_LIMIT_ERROR, status_code=429)
     _start_sync_task(request.app)
@@ -2941,6 +3090,7 @@ routes = [
     Route("/api/feeds/{feed_id}/backfill", api_feed_backfill_list, methods=["GET"]),
     Route("/api/feeds/{feed_id}/backfill", api_feed_backfill_start, methods=["POST"]),
     Route("/api/feeds/{feed_id}/articles", api_feed_articles, methods=["GET"]),
+    Route("/api/feeds/{feed_id}/icon", api_feed_icon, methods=["GET"]),
     Route("/api/articles/{article_id}", api_article_detail, methods=["GET"]),
     Route("/api/events", api_events, methods=["POST"]),
     Route("/api/history", api_history, methods=["GET"]),

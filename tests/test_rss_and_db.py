@@ -820,3 +820,23 @@ def test_article_upsert_prevents_cross_feed_overwrite_and_duplicate_rows(tmp_pat
     assert row_a["id"] == row_b["id"] == "candidate-a"
     assert database.get_article("candidate-b") is None
     assert database.get_article("candidate-a")["title"] == "Title B"
+
+
+def test_ssrf_transport_uses_pinned_backend_and_requirements_are_pinned():
+    transport = config.create_ssrf_safe_transport()
+    assert isinstance(transport._pool._network_backend, config.SSRFAsyncNetworkBackend)
+    req_path = Path(__file__).resolve().parent.parent / "requirements.txt"
+    lines = [
+        line.strip()
+        for line in req_path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    assert lines
+    assert all("==" in line for line in lines), lines
+    dev_path = Path(__file__).resolve().parent.parent / "requirements-dev.txt"
+    dev_lines = [
+        line.strip()
+        for line in dev_path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith(("#", "-r"))
+    ]
+    assert dev_lines and all("==" in line for line in dev_lines), dev_lines

@@ -474,7 +474,12 @@ _MIGRATION_14_SQL = """
 ALTER TABLE users ADD COLUMN show_following INTEGER NOT NULL DEFAULT 1;
 """
 
-SCHEMA_VERSION = 14
+_MIGRATION_15_SQL = """
+ALTER TABLE feeds ADD COLUMN icon_url TEXT NOT NULL DEFAULT '';
+ALTER TABLE feeds ADD COLUMN icon_fetched_at TEXT;
+"""
+
+SCHEMA_VERSION = 15
 
 # Ordered, append-only schema migrations. Each entry runs once and bumps
 # PRAGMA user_version, so existing deployed databases gain new schema safely.
@@ -493,6 +498,7 @@ _MIGRATIONS: tuple[tuple[int, str], ...] = (
     (12, _MIGRATION_12_SQL),
     (13, _MIGRATION_13_SQL),
     (14, _MIGRATION_14_SQL),
+    (15, _MIGRATION_15_SQL),
 )
 
 
@@ -657,7 +663,8 @@ COMMIT;
                     self._upsert_article_row(conn, article, now)
 
     def _row_to_feed(self, row: sqlite3.Row, blogroll_ids: list[str]) -> dict[str, Any]:
-        return {
+        icon_url = row["icon_url"] if "icon_url" in row.keys() else ""
+        result = {
             "id": row["id"],
             "title": row["title"],
             "domain": row["domain"],
@@ -682,7 +689,12 @@ COMMIT;
             "status": row["status"],
             "lastError": row["last_error"] if "last_error" in row.keys() else "",
             "ownerUserId": row["owner_user_id"] if "owner_user_id" in row.keys() else None,
+            "iconUrl": icon_url,
+            "iconFetchedAt": row["icon_fetched_at"] if "icon_fetched_at" in row.keys() else None,
         }
+        if icon_url:
+            result["iconEndpoint"] = f"/api/feeds/{row['id']}/icon"
+        return result
 
     def _load_blogroll_map(self, conn: sqlite3.Connection) -> dict[str, list[str]]:
         edges: dict[str, list[str]] = {}
@@ -750,6 +762,50 @@ COMMIT;
                 status = excluded.status,"""
         )
 
+        feed_columns = {str(col[1]) for col in conn.execute("PRAGMA table_info(feeds)").fetchall()}
+        has_icon_columns = "icon_url" in feed_columns
+        icon_columns = ", icon_url, icon_fetched_at" if has_icon_columns else ""
+        icon_placeholders = ", ?, ?" if has_icon_columns else ""
+        icon_updates = (
+            ",\n                icon_url = CASE WHEN excluded.icon_url != '' THEN excluded.icon_url "
+            "ELSE feeds.icon_url END,\n                icon_fetched_at = COALESCE(excluded.icon_fetched_at, "
+            "feeds.icon_fetched_at)"
+            if has_icon_columns
+            else ""
+        )
+        insert_values = (
+            feed_id,
+            feed.get("title", domain or feed_url),
+            domain,
+            feed_url,
+            site_url,
+            feed.get("author", ""),
+            feed.get("bio", ""),
+            feed.get("accentLight", feed.get("accent_light", "#A33E1E")),
+            feed.get("accentDark", feed.get("accent_dark", "#E2835F")),
+            feed.get("typographyStyle", feed.get("typography_style", "editorial")),
+            json.dumps(topics),
+            float(feed.get("postsPerWeekAvg", feed.get("posts_per_week_avg", 1.0))),
+            feed.get("sourceTier", feed.get("source_tier", "curated")),
+            float(feed.get("qualityScore", feed.get("quality_score", 0.9))),
+            1 if feed.get("isFullTextFeed", feed.get("is_full_text", True)) else 0,
+            feed.get("etag"),
+            feed.get("lastModified", feed.get("last_modified")),
+            feed.get("lastFetchedAt", feed.get("last_fetched_at")),
+            feed.get("nextFetchAt", feed.get("next_fetch_at")),
+            int(feed.get("consecutiveFailures", feed.get("consecutive_failures", 0))),
+            feed.get("status", "active"),
+            now,
+            now,
+            int(owner_user_id) if owner_user_id is not None else None,
+        )
+        if has_icon_columns:
+            insert_values = (
+                *insert_values,
+                feed.get("iconUrl", feed.get("icon_url", "")) or "",
+                feed.get("iconFetchedAt", feed.get("icon_fetched_at")),
+            )
+        placeholders = ", ".join(["?"] * len(insert_values))
         conn.execute(
             f"""
             INSERT INTO feeds (
@@ -757,8 +813,8 @@ COMMIT;
                 accent_light, accent_dark, typography_style, topics_json,
                 posts_per_week_avg, source_tier, quality_score, is_full_text,
                 etag, last_modified, last_fetched_at, next_fetch_at,
-                consecutive_failures, status, created_at, updated_at, owner_user_id
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                consecutive_failures, status, created_at, updated_at, owner_user_id{icon_columns}
+            ) VALUES ({placeholders})
             ON CONFLICT(id) DO UPDATE SET
                 title = excluded.title,
                 domain = excluded.domain,
@@ -774,35 +830,10 @@ COMMIT;
                 source_tier = excluded.source_tier,
                 quality_score = excluded.quality_score,
                 is_full_text = excluded.is_full_text,
-                owner_user_id = COALESCE(feeds.owner_user_id, excluded.owner_user_id),{runtime_update_sql}
+                owner_user_id = COALESCE(feeds.owner_user_id, excluded.owner_user_id){icon_updates},{runtime_update_sql}
                 updated_at = excluded.updated_at
             """,
-            (
-                feed_id,
-                feed.get("title", domain or feed_url),
-                domain,
-                feed_url,
-                site_url,
-                feed.get("author", ""),
-                feed.get("bio", ""),
-                feed.get("accentLight", feed.get("accent_light", "#A33E1E")),
-                feed.get("accentDark", feed.get("accent_dark", "#E2835F")),
-                feed.get("typographyStyle", feed.get("typography_style", "editorial")),
-                json.dumps(topics),
-                float(feed.get("postsPerWeekAvg", feed.get("posts_per_week_avg", 1.0))),
-                feed.get("sourceTier", feed.get("source_tier", "curated")),
-                float(feed.get("qualityScore", feed.get("quality_score", 0.9))),
-                1 if feed.get("isFullTextFeed", feed.get("is_full_text", True)) else 0,
-                feed.get("etag"),
-                feed.get("lastModified", feed.get("last_modified")),
-                feed.get("lastFetchedAt", feed.get("last_fetched_at")),
-                feed.get("nextFetchAt", feed.get("next_fetch_at")),
-                int(feed.get("consecutiveFailures", feed.get("consecutive_failures", 0))),
-                feed.get("status", "active"),
-                now,
-                now,
-                int(owner_user_id) if owner_user_id is not None else None,
-            ),
+            insert_values,
         )
         return feed_id
 
@@ -1448,6 +1479,10 @@ COMMIT;
             "bio": "bio",
             "status": "status",
             "topics": "topics_json",
+            "iconUrl": "icon_url",
+            "icon_url": "icon_url",
+            "iconFetchedAt": "icon_fetched_at",
+            "icon_fetched_at": "icon_fetched_at",
         }
         assignments: list[str] = []
         values: list[Any] = []
