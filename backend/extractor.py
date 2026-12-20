@@ -2,21 +2,20 @@
 
 from __future__ import annotations
 
-import base64
 import hashlib
 import html
 import ipaddress
 import re
 import socket
 from typing import Any
-from urllib.parse import unquote, urljoin, urlparse
+from urllib.parse import urljoin, urlparse
 
 from bs4 import BeautifulSoup, Comment, NavigableString, Tag
 import trafilatura
 
 from . import config as _config
 
-MAX_SVG_DATA_URI_CHARS = 64 * 1024
+MAX_RASTER_DATA_URI_CHARS = 512 * 1024
 MAX_BLOCKS = 500
 MAX_TABLE_CELLS = 160
 MAX_WALK_DEPTH = 64
@@ -134,9 +133,47 @@ BOILERPLATE_BLOCK_RE = re.compile(
     re.IGNORECASE,
 )
 
-BYLINE_BOILERPLATE_RE = re.compile(
-    r"^\s*(?:by|written\s+by|posted\s+by)\s+[A-Z][\w\s.'-]{1,45}(?:\s*(?:\||•|·|—|-|on)\s*.{3,40})?$",
+BOILERPLATE_CTA_RE = re.compile(
+    r"^\s*(?:"
+    r"(?:listen|hear)\s+to\s+(?:this|the)\s+(?:essay|article|story|post|podcast|episode)"
+    r"(?:\s*(?:[·•|—–-]|\()\s*.{0,40}\)?|\s+on\s+.{1,40})?\s*[.!]?|"
+    r"(?:get\s+rid\s+of|remove|hide|turn\s+off)\s+(?:the\s+)?ads?"
+    r"(?:\s+on\s+(?:aeon|this\s+site))?\s*!?|"
+    r"(?:support|donate\s+to|give\s+to|fund)\s+"
+    r"(?:aeon|our\s+work|our\s+journalism|independent\s+(?:writing|journalism)|"
+    r"this\s+(?:site|publication)|us)(?:\s+today)?\s*!?|"
+    r"(?:become\s+a\s+(?:member|supporter|patron|subscriber)|"
+    r"join\s+(?:today\s+)?(?:our|the)\s+(?:community|newsletter|subscriber))\s*!?|"
+    r"(?:make\s+a\s+)?donat(?:e|ion)\s+now\s*!?|"
+    r"(?:download|get)\s+(?:the|our)\s+app(?:\s+now)?\s*!?|"
+    r"(?:follow|join)\s+us\s+on\s+.{1,30}|"
+    r"(?:share|email)\s+this\s+(?:article|essay|post|story)\s*!?|"
+    r"(?:read|view)\s+(?:the\s+)?transcript\s*[→›»]?|"
+    r"(?:click|tap)\s+here\s+to\s+(?:listen|read|subscribe|support).{0,30}|"
+    r"subscribe\s+(?:now|today)\s*!?|"
+    r"(?:sign\s+up|subscribe)\s+for\s+(?:our|the)\s+newsletter.{0,30}"
+    r")",
     re.IGNORECASE,
+)
+
+HIGHLIGHT_CTA_RE = re.compile(
+    r"\b(?:donate|donation|support\s+(?:us|our\s+work|our\s+journalism|aeon|independent|journalism)|"
+    r"reader[- ]supported|readers\s+like\s+you|help\s+us\s+(?:keep|continue)|"
+    r"keep\s+(?:our|this)\s+(?:journalism|writing|site)|your\s+support|"
+    r"become\s+a\s+(?:member|supporter|patron|subscriber)|fund(?:ing)?\s+(?:our|the|independent)|"
+    r"tip\s+jar|patron|contribut(?:e|ion)|give\s+now|subscribe|newsletter|"
+    r"patreon|buy\s+me\s+a\s+coffee|get\s+rid\s+of\s+(?:the\s+)?ads|ad[- ]free|remove\s+ads|"
+    r"listen\s+to\s+this\s+(?:essay|article|story|podcast)|advertisement|sponsored)\b",
+    re.IGNORECASE,
+)
+
+_BYLINE_NAME_TOKEN = r"(?:[A-Z][\w.'’\-]*|[A-Z]\.)"
+_BYLINE_PARTICLE = r"(?:de|del|della|der|den|di|da|du|la|le|van|von|bin|ibn|al|y|e)"
+BYLINE_BOILERPLATE_RE = re.compile(
+    r"^\s*(?:(?i:by|written\s+by|posted\s+by))\s+"
+    rf"(?:{_BYLINE_NAME_TOKEN}|{_BYLINE_PARTICLE})"
+    rf"(?:\s+(?:{_BYLINE_NAME_TOKEN}|{_BYLINE_PARTICLE}|&|and)){{0,6}}"
+    r"(?:\s*(?:\||•|·|—|–|-|,|(?i:on|at))\s*.{3,40})?\s*$"
 )
 
 STYLE_DIM_RE = {
@@ -147,7 +184,10 @@ STYLE_DIM_RE = {
 GRAVATAR_SIZE_RE = re.compile(r"[?&](?:s|size)=([0-9]+)\b", re.IGNORECASE)
 
 LANG_CLASS_RE = re.compile(r"^(?:lang|language)-([a-z0-9_+-]+)$", re.IGNORECASE)
-SVG_DANGER_RE = re.compile(r"(?:<script\b|<foreignobject\b|javascript:|vbscript:|\bon[a-z]+\s*=)", re.IGNORECASE)
+RASTER_DATA_URI_RE = re.compile(
+    r"^data:image/(?:png|jpe?g|gif|webp);base64,[A-Za-z0-9+/=\s]+$",
+    re.IGNORECASE,
+)
 WS_RE = re.compile(r"\s+")
 SENTENCE_END_RE = re.compile(r"[.!?][\"'”’)\]]*(?=\s|$)")
 NUMERIC_HOST_PART_RE = re.compile(r"(?:0x[0-9a-f]+|[0-9]+)", re.IGNORECASE)
@@ -178,36 +218,15 @@ def _word_count(text: str) -> int:
     return len(re.findall(r"\S+", text))
 
 
+def _is_safe_raster_data_uri(uri: str) -> bool:
+    if not isinstance(uri, str) or len(uri) > MAX_RASTER_DATA_URI_CHARS:
+        return False
+    return bool(RASTER_DATA_URI_RE.fullmatch(uri))
+
+
 def _is_safe_svg_data_uri(uri: str) -> bool:
-    if not isinstance(uri, str) or len(uri) > MAX_SVG_DATA_URI_CHARS:
-        return False
-    if not uri.lower().startswith("data:image/svg+xml"):
-        return False
-    comma_idx = uri.find(",")
-    if comma_idx < 0:
-        return False
-    header = uri[:comma_idx].lower()
-    payload = uri[comma_idx + 1 :]
-    if ";base64" in header:
-        try:
-            raw_bytes = base64.b64decode(payload, validate=False)
-        except Exception:
-            return False
-        if len(raw_bytes) > MAX_SVG_DATA_URI_CHARS:
-            return False
-        decoded = raw_bytes.decode("utf-8", errors="ignore")
-    else:
-        decoded = unquote(payload)
-    if "\x00" in decoded or "\x00" in payload:
-        return False
-    normalized = html.unescape(decoded)
-    if SVG_DANGER_RE.search(normalized) or re.search(
-        r"<\s*(?:use|animate|animatemotion|animatetransform|set)\b",
-        normalized,
-        re.IGNORECASE,
-    ):
-        return False
-    return "<svg" in normalized.lower()
+    """SVG data URIs are never accepted; retained so callers cannot re-enable them."""
+    return False
 
 
 def _looks_numeric_host(host: str) -> bool:
@@ -242,15 +261,22 @@ def _is_private_host(hostname: str) -> bool:
     return "." not in host
 
 
-def _validate_url(raw_url: str | None, *, allow_svg_data: bool = False) -> str | None:
+def _validate_url(
+    raw_url: str | None,
+    *,
+    allow_raster_data: bool = False,
+    allow_svg_data: bool = False,
+) -> str | None:
     if not isinstance(raw_url, str):
         return None
     cleaned = raw_url.strip()
     if not cleaned or any(ord(ch) < 32 for ch in cleaned):
         return None
     lower = cleaned.lower()
-    if allow_svg_data and lower.startswith("data:image/svg+xml"):
-        return cleaned if _is_safe_svg_data_uri(cleaned) else None
+    if lower.startswith("data:"):
+        if allow_raster_data or allow_svg_data:
+            return cleaned if _is_safe_raster_data_uri(cleaned) else None
+        return None
     try:
         parsed = urlparse(cleaned)
     except ValueError:
@@ -310,7 +336,7 @@ def _is_junk_image(
     lower = url.strip().lower()
     if lower.startswith("data:image/gif"):
         return True
-    if lower.startswith("data:") and not lower.startswith("data:image/svg+xml"):
+    if lower.startswith("data:") and not _is_safe_raster_data_uri(url):
         return True
     if BAD_IMAGE_HINT_RE.search(lower):
         return True
@@ -489,7 +515,7 @@ def sanitize_html(raw_html: str) -> str:
             new_attrs["dir"] = raw_dir.strip().lower()
 
         if name == "a":
-            safe_href = _validate_url(orig_attrs.get("href"), allow_svg_data=False)
+            safe_href = _validate_url(orig_attrs.get("href"), allow_raster_data=False)
             if not safe_href:
                 tag.unwrap()
                 continue
@@ -499,7 +525,7 @@ def sanitize_html(raw_html: str) -> str:
             new_attrs["rel"] = "noopener noreferrer"
 
         elif name == "img":
-            safe_src = _validate_url(orig_attrs.get("src"), allow_svg_data=True)
+            safe_src = _validate_url(orig_attrs.get("src"), allow_raster_data=True)
             if not safe_src or _is_junk_image(
                 safe_src,
                 orig_attrs.get("width"),
@@ -547,6 +573,37 @@ def sanitize_html(raw_html: str) -> str:
 
 def _is_meta_opener(text: str) -> bool:
     return bool(META_OPENER_RE.search(text or ""))
+
+
+def _is_highlight_substantive(block: dict[str, Any]) -> bool:
+    if not isinstance(block, dict):
+        return False
+    if block.get("type") not in ("paragraph", "blockquote"):
+        return False
+    text = str(block.get("text") or "").strip()
+    if not text or _is_meta_opener(text):
+        return False
+    words = _word_count(text)
+    if int(block.get("wordCount") or words) < 8:
+        return False
+    if HIGHLIGHT_CTA_RE.search(text):
+        return False
+    cleaned = _strip_boilerplate_text(text)
+    return bool(cleaned) and cleaned == text
+
+
+def _hero_preview_indices(blocks: list[dict[str, Any]]) -> set[int]:
+    indices: set[int] = set()
+    for i, block in enumerate(blocks):
+        if block.get("type") not in ("paragraph", "blockquote"):
+            continue
+        text = str(block.get("text") or "").strip()
+        if not text or _is_meta_opener(text) or _word_count(text) < 4:
+            continue
+        indices.add(i)
+        if len(indices) >= 2:
+            break
+    return indices
 
 
 def _score_block(block: dict[str, Any], index: int, total: int, first_substantive_idx: int | None) -> float:
@@ -724,9 +781,12 @@ def _strip_boilerplate_text(text: str) -> str:
         return ""
     if BOILERPLATE_BLOCK_RE.search(cleaned):
         return ""
-    if _word_count(cleaned) <= 18 and BOILERPLATE_LINE_RE.search(cleaned):
+    words = _word_count(cleaned)
+    if words <= 18 and (
+        BOILERPLATE_LINE_RE.search(cleaned) or BOILERPLATE_CTA_RE.search(cleaned)
+    ):
         return ""
-    if _word_count(cleaned) <= 14 and BYLINE_BOILERPLATE_RE.match(cleaned):
+    if words <= 14 and BYLINE_BOILERPLATE_RE.match(cleaned):
         return ""
     return cleaned
 
@@ -812,7 +872,7 @@ def _html_to_blocks_with_nodes(clean_html: str) -> tuple[list[dict[str, Any]], i
 
     def _emit_img(img_tag: Tag, node_for_ref: Tag, caption_override: str = "", *, from_figure: bool = False) -> bool:
         url = (img_tag.get("src") or "").strip()
-        if not url or not _validate_url(url, allow_svg_data=True):
+        if not url or not _validate_url(url, allow_raster_data=True):
             return False
         if _is_junk_image(url, img_tag.get("width"), img_tag.get("height"), img_tag.get("style")):
             return False
@@ -1115,7 +1175,7 @@ def _is_acceptable_hero_image(
     height: str | None = None,
     style: str | None = None,
 ) -> bool:
-    if not _validate_url(img_url, allow_svg_data=True):
+    if not _validate_url(img_url, allow_raster_data=True):
         return False
     if _is_junk_image(img_url, width, height, style):
         return False
@@ -1369,33 +1429,54 @@ def _build_slides(blocks: list[dict[str, Any]], carousel_mode: str, estimated_mi
     if carousel_mode == "highlight-trailer":
         anchor_idx = next((i for i, b in enumerate(blocks) if b.get("isResumeAnchor")), len(blocks))
         prefix = blocks[:anchor_idx]
-        picked: list[dict[str, Any]] = []
+        hero_indices = _hero_preview_indices(blocks)
+        eligible = [
+            i
+            for i, block in enumerate(prefix)
+            if _is_highlight_substantive(block)
+        ]
+        candidates = [i for i in eligible if i not in hero_indices]
+        if not candidates:
+            candidates = eligible
+        picked_idx: list[int] = []
         used: set[int] = set()
-        # Pick up to 3 high-scoring beats in original order
+        # Pick up to 3 high-scoring substantive beats in original order
         ranked = sorted(
-            [
-                (b["highlightScore"], i)
-                for i, b in enumerate(prefix)
-                if (b["type"] != "heading" or i < len(prefix) - 1)
-                and not _is_meta_opener(b.get("text", ""))
-            ],
+            candidates,
+            key=lambda i: (float(prefix[i].get("highlightScore") or 0.0), i),
             reverse=True,
         )
-        for _, idx in ranked:
-            if len(picked) >= 3:
+        for idx in ranked:
+            if len(picked_idx) >= 3:
                 break
-            used.add(idx)
-            picked.append((idx, prefix[idx]))
-        picked.sort(key=lambda x: x[0])
-        slides = [
-            {
-                "index": idx + 1,
+            picked_idx.append(idx)
+        picked_idx.sort()
+        slides: list[dict[str, Any]] = []
+        for idx in picked_idx:
+            slide_blocks: list[dict[str, Any]] = []
+            prev_idx = idx - 1
+            if 0 <= prev_idx < len(prefix) and prev_idx not in used and prev_idx not in hero_indices:
+                prev = prefix[prev_idx]
+                heading_text = str(prev.get("text") or "").strip()
+                if (
+                    prev.get("type") == "heading"
+                    and heading_text
+                    and not _is_meta_opener(heading_text)
+                    and not GENERIC_HEADING_RE.match(heading_text)
+                    and not HIGHLIGHT_CTA_RE.search(heading_text)
+                    and _word_count(heading_text) <= 12
+                ):
+                    slide_blocks.append(prev)
+                    used.add(prev_idx)
+            if idx not in used:
+                slide_blocks.append(prefix[idx])
+                used.add(idx)
+            slides.append({
+                "index": len(slides) + 1,
                 "kind": "content",
-                "eyebrow": f"Highlight {idx + 1} of {len(picked)}",
-                "blocks": [blk],
-            }
-            for idx, (_, blk) in enumerate(picked)
-        ]
+                "eyebrow": f"Highlight {len(slides) + 1} of {len(picked_idx)}",
+                "blocks": slide_blocks,
+            })
         slides.append({
             "index": len(slides) + 1,
             "kind": "reader-handoff",

@@ -59,6 +59,11 @@ export interface Feed {
   nextFetchAt?: string;
   consecutiveFailures: number;
   status: 'active' | 'paused' | 'degraded' | 'dead' | 'removed';
+
+  // Favicon metadata (best-effort from feed/HTML discovery)
+  iconUrl: string;                // Stored source icon URL, or "" when unknown
+  iconFetchedAt?: string | null;
+  iconEndpoint?: string;          // "/api/feeds/:id/icon" when an icon URL is known
 }
 ```
 
@@ -323,6 +328,7 @@ Because there is no multi-tenant commercial bloat, the server API stays tiny and
 | `GET /api/search` | Searches visible cached articles via FTS5/search_text with bounded pagination. |
 | `GET/POST /api/feeds` & `PATCH/DELETE /api/feeds/:id` | List/search with limit/offset pagination, probe/add (duplicate-safe), edit (title/topics/pause), and remove owned imported feeds; curated/shared feeds are read-only through this API. |
 | `GET /api/feeds/:id/articles` | Paginated creator/archive stream for a blog. |
+| `GET /api/feeds/:id/icon` | SSRF-safe, cached favicon proxy. Uses the feed's stored `iconUrl` (Atom `<icon>`, RSS `<image>`, JSON Feed `icon`, or HTML `<link rel="icon">`/`apple-touch-icon` discovery) and falls back to the site's `/favicon.ico`; sniffs ICO/PNG/JPEG/GIF/WebP with a 256 KB cap and returns `404` when unavailable. Feed summaries include `iconUrl`/`iconEndpoint` when an icon URL is known. |
 | `GET/POST /api/feeds/:id/backfill` | List and queue opt-in sitemap backfill runs for owned/admin feeds. |
 | `POST /api/events` | Batch-ingests interaction signals (dwell, carousel depth, like, save, follow, mute, less-like-this, open-original) atomically into the user's taste. |
 | `PUT /api/taste` | Update Tune Drawer dials, topics, followed/muted feeds, and reader prefs (`fontFamily`, `fontSize`, `showCardMeta`, `reduceMotion`); current taste is returned by `/api/bootstrap`. |
@@ -334,8 +340,10 @@ Because there is no multi-tenant commercial bloat, the server API stays tiny and
 | `GET/DELETE /api/history` | Recent per-user viewing/opening history and clear (also resets seen-for-recommendations state). |
 | `GET /api/export` | Per-user JSON data export (taste, saved, highlights, reading history, imported feeds). |
 | `POST /api/opml/import` & `GET /api/opml/export` | Import/export OPML subscriptions and blogrolls. |
-| `GET /api/status` & `POST /api/sync/refresh` | Scoped sync state and manual refresh trigger. |
-| `GET /api/image` | SSRF-safe image proxy with magic-byte validation, bounded concurrency, and cache. |
-| `/api/auth/*`, `GET/POST/DELETE /api/users*` | Login/setup/logout/password rotation, profile updates (`PATCH /api/auth/profile`), and admin account management; `/api/auth/status` reports `needsSetup` and `setupTokenRequired`. |
+| `GET /api/status` & `POST /api/sync/refresh` | Scoped sync state for the signed-in reader; manual refresh trigger is admin-only (`403` for non-admin accounts). |
+| `GET /api/image` | SSRF-safe image proxy with magic-byte validation (including AVIF `mif1`/`msf1`), HTTPS→HTTP redirect downgrade blocking, wall-clock fetch deadlines, bounded concurrency, and private cache. |
+| `/api/auth/*`, `GET/POST/DELETE /api/users*` | Login/setup/logout/password rotation, profile updates (`PATCH /api/auth/profile`), and admin account management; `/api/auth/status` reports `needsSetup` and `setupTokenRequired`. Setup attempts are IP rate-limited, passwords over 128 characters are rejected before `scrypt`, and session cookies get `Secure` when HTTPS is detected (including trusted `X-Forwarded-Proto`). |
+
+API JSON responses are served with `Cache-Control: no-store` and `X-Frame-Options: DENY`; proxied media/icons opt into `private, max-age=86400` caching instead.
 
 SPA deep links `/articles/:id`, `/feeds/:id`, `/saved/*`, `/profile`, `/settings`, `/browse`, `/browse/packs/:id`, `/browse/deck`, and `/u/:username` all serve `index.html`; new social/pack/discovery API routes inherit the session-cookie authentication and same-origin/JSON CSRF guards under `/api/*`.

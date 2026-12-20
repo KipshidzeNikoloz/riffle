@@ -10,7 +10,7 @@ from urllib.parse import urljoin
 import httpx
 from bs4 import BeautifulSoup
 
-from . import config
+from . import config, rss
 
 MAX_DISCOVERY_BYTES = 1024 * 1024
 MAX_DISCOVERY_REDIRECTS = 4
@@ -100,6 +100,30 @@ def _extract_link_candidates(html: str, base_url: str) -> list[dict[str, str]]:
     return candidates
 
 
+def _extract_icon_url(html: str, base_url: str) -> str:
+    """Best-effort site favicon/apple-touch-icon discovery from HTML <link> tags."""
+    soup = BeautifulSoup(html, "html.parser")
+    apple_icon = ""
+    for link in soup.find_all("link", limit=400):
+        rel_raw = link.get("rel") or []
+        rels = (
+            {str(r).lower() for r in rel_raw}
+            if isinstance(rel_raw, list)
+            else {str(rel_raw).lower()}
+        )
+        if "icon" in rels:
+            href = str(link.get("href") or "").strip()
+            absolute = _safe_urljoin(base_url, href) if href else None
+            if absolute:
+                return absolute
+        elif not apple_icon and rels & {"apple-touch-icon", "apple-touch-icon-precomposed"}:
+            href = str(link.get("href") or "").strip()
+            absolute = _safe_urljoin(base_url, href) if href else None
+            if absolute:
+                apple_icon = absolute
+    return apple_icon
+
+
 async def discover_feeds(
     url: str,
     *,
@@ -168,20 +192,29 @@ async def discover_feeds(
                     if content_type.strip()
                     else "application/xml"
                 )
+                icon_url = ""
+                try:
+                    _, icon_url, _ = await asyncio.to_thread(
+                        rss._parse_feed_document, body, current_url
+                    )
+                except Exception:
+                    icon_url = ""
                 return {
                     "url": current_url,
                     "candidates": [{"feedUrl": current_url, "title": "", "type": ctype}],
+                    "iconUrl": icon_url,
                 }
 
             html = await asyncio.to_thread(body.decode, "utf-8", "replace")
             raw_candidates = await asyncio.to_thread(
                 _extract_link_candidates, html, current_url
             )
+            icon_url = await asyncio.to_thread(_extract_icon_url, html, current_url)
             candidates = []
             for candidate in raw_candidates[:MAX_DISCOVERY_CANDIDATES]:
                 if await _allowed(candidate["feedUrl"]):
                     candidates.append(candidate)
-            return {"url": current_url, "candidates": candidates}
+            return {"url": current_url, "candidates": candidates, "iconUrl": icon_url}
     except DiscoveryError:
         raise
     except httpx.HTTPError as exc:

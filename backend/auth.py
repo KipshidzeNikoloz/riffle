@@ -58,6 +58,8 @@ def _b64decode(raw: str) -> bytes:
 
 
 def hash_password(password: str) -> str:
+    if not isinstance(password, str) or len(password) > MAX_PASSWORD_LENGTH:
+        raise ValueError("Password exceeds maximum length")
     salt = secrets.token_bytes(16)
     digest = hashlib.scrypt(
         password.encode("utf-8"),
@@ -71,7 +73,11 @@ def hash_password(password: str) -> str:
 
 
 def verify_password(password: object, stored_hash: object) -> bool:
-    if not isinstance(password, str) or not isinstance(stored_hash, str):
+    if (
+        not isinstance(password, str)
+        or not isinstance(stored_hash, str)
+        or len(password) > MAX_PASSWORD_LENGTH
+    ):
         return False
     try:
         scheme, n_raw, r_raw, p_raw, salt_raw, digest_raw = stored_hash.split("$")

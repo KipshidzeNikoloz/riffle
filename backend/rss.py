@@ -393,33 +393,77 @@ def parse_feed_bytes(data: bytes, feed_url: str) -> list[dict[str, str]]:
     return _parse_rss(root, feed_url)
 
 
-def parse_feed_payload(data: bytes, feed_url: str) -> tuple[list[dict[str, str]], str | None]:
-    """Strictly parse feed bytes, returning (entries, error_message)."""
+def _resolve_icon_url(feed_url: str, raw: Any) -> str:
+    if not isinstance(raw, str) or not raw.strip():
+        return ""
+    return _safe_urljoin(feed_url, raw.strip())
+
+
+def _extract_feed_icon(root: etree._Element, feed_url: str, local_root: str) -> str:
+    if local_root == "feed" or root.tag.startswith(f"{{{ATOM_NS}}}"):
+        icon_el = _child_by_local(root, "icon")
+        if icon_el is None:
+            icon_el = _child_by_local(root, "logo")
+        raw = _element_text(icon_el) if icon_el is not None else ""
+        return _resolve_icon_url(feed_url, raw)
+
+    channel = root.find("channel")
+    scope = channel if channel is not None else root
+    image_el = scope.find("image")
+    if image_el is not None:
+        url_el = image_el.find("url")
+        if url_el is None:
+            url_el = _child_by_local(image_el, "url")
+        resolved = _resolve_icon_url(feed_url, _element_text(url_el))
+        if resolved:
+            return resolved
+    for node in scope.iter():
+        if not isinstance(node.tag, str):
+            continue
+        if _localname(node) == "image":
+            resolved = _resolve_icon_url(feed_url, node.get("href"))
+            if resolved:
+                return resolved
+    return ""
+
+
+def _parse_feed_document(
+    data: bytes, feed_url: str
+) -> tuple[list[dict[str, str]], str, str | None]:
     if not data or not data.strip():
-        return [], "Empty feed response"
+        return [], "", "Empty feed response"
     stripped = data.lstrip(b"\xef\xbb\xbf \t\r\n")
     if stripped.startswith(b"{"):
         try:
             doc = json.loads(stripped.decode("utf-8-sig"))
         except (UnicodeDecodeError, UnicodeError, json.JSONDecodeError, ValueError, RecursionError):
-            return [], "Invalid JSON feed"
+            return [], "", "Invalid JSON feed"
         if not isinstance(doc, dict) or not isinstance(doc.get("items"), list):
-            return [], "Invalid JSON Feed document"
-        return _parse_json_items(doc, feed_url), None
+            return [], "", "Invalid JSON Feed document"
+        icon_raw = doc.get("icon") or doc.get("favicon") or ""
+        icon_url = _resolve_icon_url(feed_url, icon_raw)
+        return _parse_json_items(doc, feed_url), icon_url, None
 
     parser = etree.XMLParser(resolve_entities=False, no_network=True, recover=False)
     try:
         root = etree.fromstring(data, parser=parser)
     except (etree.XMLSyntaxError, ValueError):
-        return [], "Invalid XML feed"
+        return [], "", "Invalid XML feed"
     if root is None or not isinstance(root.tag, str):
-        return [], "Invalid XML feed"
+        return [], "", "Invalid XML feed"
     local_root = etree.QName(root).localname.lower()
+    icon_url = _extract_feed_icon(root, feed_url, local_root)
     if local_root == "feed" or root.tag.startswith(f"{{{ATOM_NS}}}"):
-        return _parse_atom(root, feed_url), None
+        return _parse_atom(root, feed_url), icon_url, None
     if local_root in ("rss", "rdf"):
-        return _parse_rss(root, feed_url), None
-    return [], f"Unrecognized feed document root: {local_root}"
+        return _parse_rss(root, feed_url), icon_url, None
+    return [], "", f"Unrecognized feed document root: {local_root}"
+
+
+def parse_feed_payload(data: bytes, feed_url: str) -> tuple[list[dict[str, str]], str | None]:
+    """Strictly parse feed bytes, returning (entries, error_message)."""
+    entries, _, error = _parse_feed_document(data, feed_url)
+    return entries, error
 
 
 def _looks_like_html_document(content: bytes) -> bool:
@@ -560,16 +604,17 @@ async def fetch_feed(client: httpx.AsyncClient, feed: dict[str, Any]) -> dict[st
         return _feed_error("Feed URL returned an HTML page", prev_etag, prev_last_modified)
 
     try:
-        entries, parse_error = await asyncio.to_thread(
-            parse_feed_payload, content, current_url
+        entries, icon_url, parse_error = await asyncio.to_thread(
+            _parse_feed_document, content, current_url
         )
     except Exception:
-        entries, parse_error = [], "Feed parse failed"
+        entries, icon_url, parse_error = [], "", "Feed parse failed"
     if parse_error:
         return _feed_error(parse_error, prev_etag, prev_last_modified)
     return {
         "status": "ok",
         "etag": response_headers.get("etag") or prev_etag,
         "last_modified": response_headers.get("last-modified") or prev_last_modified,
+        "icon_url": icon_url,
         "entries": entries,
     }

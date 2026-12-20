@@ -86,6 +86,10 @@ def test_image_proxy_api_auth_cache_errors_media_and_csp(tmp_path, monkeypatch):
         assert deck_hit["heroImage"]["proxiedUrl"].startswith("/api/image?url=")
 
         assert app_mod._proxied_media_url("data:image/png;base64,abc") == "data:image/png;base64,abc"
+        assert app_mod._proxied_media_url("data:image/webp;base64,UklGRh4AAABXRUJQ") is not None
+        assert app_mod._proxied_media_url("data:image/svg+xml,%3Csvg%3E%3C/svg%3E") is None
+        assert app_mod._proxied_media_url("data:image/svg+xml,<svg/>") is None
+        assert app_mod._proxied_media_url("data:text/html,<script>alert(1)</script>") is None
         assert app_mod._proxied_media_url("/api/image?url=x") == "/api/image?url=x"
         assert app_mod._proxied_media_url("//evil.example/pic.png") is None
         assert app_mod._proxied_media_url("/\\evil.example/pic.png") is None
@@ -109,21 +113,43 @@ def test_image_proxy_api_auth_cache_errors_media_and_csp(tmp_path, monkeypatch):
 
 def test_fetch_image_guardrails_with_mock_transport(monkeypatch):
     def allow(url):
-        return url.startswith("https://allowed.example/")
+        return url.startswith(("https://allowed.example/", "http://allowed.example/"))
 
     monkeypatch.setattr(images.config, "is_safe_public_url", allow)
 
-    def run(handler, url="https://allowed.example/pic.png", max_bytes=None):
+    avif_mif1 = b"\x00\x00\x00\x18ftypmif1\x00\x00\x00\x00mif1avif"
+    avif_msf1 = b"\x00\x00\x00\x18ftypmsf1\x00\x00\x00\x00msf1avif"
+    ico_bytes = b"\x00\x00\x01\x00\x01\x00\x01\x01\x00\x00\x01\x00\x18\x00\x30\x00\x00\x00\x16\x00\x00\x00"
+
+    def run(handler, url="https://allowed.example/pic.png", max_bytes=None, deadline=None):
         transport = httpx.MockTransport(handler)
-        return asyncio.run(images.fetch_image(url, transport=transport, max_bytes=max_bytes))
+        return asyncio.run(
+            images.fetch_image(
+                url, transport=transport, max_bytes=max_bytes, deadline_seconds=deadline
+            )
+        )
 
     def ok_handler(request):
         if request.url.path == "/redirect":
             return httpx.Response(302, headers={"location": "/final"})
+        if request.url.path == "/downgrade":
+            return httpx.Response(302, headers={"location": "http://allowed.example/pic.png"})
         if request.url.path == "/redirect-bad":
             return httpx.Response(302, headers={"location": "http://127.0.0.1/secret.png"})
         if request.url.path == "/redirect-missing":
             return httpx.Response(302)
+        if request.url.path == "/avif-mif1":
+            return httpx.Response(
+                200, headers={"content-type": "image/avif"}, content=avif_mif1
+            )
+        if request.url.path == "/avif-msf1":
+            return httpx.Response(
+                200, headers={"content-type": "application/octet-stream"}, content=avif_msf1
+            )
+        if request.url.path == "/ico":
+            return httpx.Response(
+                200, headers={"content-type": "image/x-icon"}, content=ico_bytes
+            )
         if request.url.path == "/missing":
             return httpx.Response(404, content=b"nope")
         if request.url.path == "/html":
@@ -167,7 +193,12 @@ def test_fetch_image_guardrails_with_mock_transport(monkeypatch):
     assert sniffed_jpg == b"\xff\xd8\xffJPEGDATA"
     assert sniffed_jpg_ctype == "image/jpeg"
 
-    redirected, ctype = run(ok_handler, url="https://allowed.example/redirect")
+    for path in ("/avif-mif1", "/avif-msf1"):
+        avif_data, avif_ctype = run(ok_handler, url=f"https://allowed.example{path}")
+        assert avif_ctype == "image/avif"
+        assert avif_data.startswith(b"\x00\x00\x00\x18ftyp")
+
+    redirected, _ = run(ok_handler, url="https://allowed.example/redirect")
     assert redirected == b"\x89PNG\r\n\x1a\nPNGDATA"
 
     with pytest.raises(images.ImageProxyError) as exc:
@@ -177,6 +208,11 @@ def test_fetch_image_guardrails_with_mock_transport(monkeypatch):
     with pytest.raises(images.ImageProxyError) as exc:
         run(ok_handler, url="https://allowed.example/redirect-bad")
     assert exc.value.status_code == 400
+
+    with pytest.raises(images.ImageProxyError) as exc:
+        run(ok_handler, url="https://allowed.example/downgrade")
+    assert exc.value.status_code == 400
+    assert "downgrade" in exc.value.message
 
     with pytest.raises(images.ImageProxyError) as exc:
         run(ok_handler, url="https://allowed.example/redirect-missing")
@@ -197,6 +233,97 @@ def test_fetch_image_guardrails_with_mock_transport(monkeypatch):
     with pytest.raises(images.ImageProxyError) as exc:
         run(ok_handler, max_bytes=3)
     assert exc.value.status_code == 413
+
+    # Icons accept ICO bytes capped at 256 KB and reject mismatched/SVG payloads.
+    def icon_run(path, max_bytes=None):
+        transport = httpx.MockTransport(ok_handler)
+        return asyncio.run(
+            images.fetch_icon(
+                f"https://allowed.example{path}", transport=transport, max_bytes=max_bytes
+            )
+        )
+
+    icon_data, icon_ctype = icon_run("/ico")
+    assert icon_data == ico_bytes
+    assert icon_ctype == "image/x-icon"
+    with pytest.raises(images.ImageProxyError) as exc:
+        icon_run("/ico", max_bytes=4)
+    assert exc.value.status_code == 413
+    with pytest.raises(images.ImageProxyError) as exc:
+        icon_run("/svg")
+    assert exc.value.status_code == 415
+    with pytest.raises(images.ImageProxyError) as exc:
+        icon_run("/downgrade")
+    assert exc.value.status_code == 400
+
+
+def test_fetch_image_deadline_closes_slow_drip_stream(monkeypatch):
+    monkeypatch.setattr(images.config, "is_safe_public_url", lambda url: True)
+    streams = []
+
+    class SlowStream(httpx.AsyncByteStream):
+        def __init__(self):
+            self.closed = False
+
+        async def __aiter__(self):
+            yield b"\x89PNG\r\n\x1a\n"
+            await asyncio.sleep(5)
+            yield b"never"
+
+        async def aclose(self):
+            self.closed = True
+
+    def handler(request):
+        stream = SlowStream()
+        streams.append(stream)
+        return httpx.Response(
+            200, headers={"content-type": "image/png"}, stream=stream
+        )
+
+    async def main():
+        with pytest.raises(images.ImageProxyError) as exc:
+            await images.fetch_image(
+                "https://allowed.example/slow.png",
+                transport=httpx.MockTransport(handler),
+                deadline_seconds=0.05,
+            )
+        assert exc.value.status_code == 504
+        assert "timed out" in exc.value.message
+        assert streams and streams[0].closed is True
+
+    asyncio.run(main())
+
+
+def test_image_shared_deadline_releases_semaphore_and_returns_504(monkeypatch):
+    from types import SimpleNamespace
+
+    state = SimpleNamespace(image_semaphore=asyncio.Semaphore(1), image_inflight={})
+    request = SimpleNamespace(app=SimpleNamespace(state=state))
+    monkeypatch.setattr(image_mod, "IMAGE_DEADLINE_SECONDS", 0.05)
+
+    async def slow_fetch(url, **kwargs):
+        await asyncio.sleep(1)
+        return b"\x89PNG\r\n\x1a\n", "image/png"
+
+    monkeypatch.setattr(image_mod, "fetch_image", slow_fetch)
+
+    async def main():
+        with pytest.raises(image_mod.ImageProxyError) as exc:
+            await app_mod._fetch_image_shared(request, "https://images.example/slow.png")
+        assert exc.value.status_code == 504
+        assert state.image_inflight == {}
+        # Permit must be released after timeout so other URLs still fetch.
+        async def fast_fetch(url, **kwargs):
+            return b"\x89PNG\r\n\x1a\nFAST", "image/png"
+
+        monkeypatch.setattr(image_mod, "fetch_image", fast_fetch)
+        data, ctype = await app_mod._fetch_image_shared(
+            request, "https://images.example/fast.png"
+        )
+        assert data == b"\x89PNG\r\n\x1a\nFAST"
+        assert ctype == "image/png"
+
+    asyncio.run(main())
 
 
 def test_image_proxy_singleflight_and_semaphore(monkeypatch):

@@ -343,7 +343,7 @@ def test_migration_13_adds_profile_social_and_discovery_schema_with_legacy_defau
     assert "discovery_dismissals" not in tables
 
     monkeypatch.setattr(db_mod, "_MIGRATIONS", real_migrations)
-    assert database.migrate() == db_mod.SCHEMA_VERSION == 14
+    assert database.migrate() == db_mod.SCHEMA_VERSION == 15
     migrated = database.get_user(legacy["id"])
     assert migrated["bio"] == ""
     assert migrated["website"] == ""
